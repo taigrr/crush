@@ -81,9 +81,9 @@ func TestSidebar_ScheduledCountsAndDot(t *testing.T) {
 	t.Run("dot", func(t *testing.T) {
 		t.Parallel()
 		sty := s.com.Styles
-		sched := s.renderSessionRow(sty, proto.SessionOverview{ID: "x", Title: "x", Scheduled: true, Unread: true}, 30, false, false, false, "")
+		sched := s.renderSessionRow(sty, proto.SessionOverview{ID: "x", Title: "x", Scheduled: true, Unread: true}, 30, false, false, false, "", nil)
 		require.Contains(t, sched, sty.Resource.ScheduledIcon.String())
-		busy := s.renderSessionRow(sty, proto.SessionOverview{ID: "y", Title: "y", Scheduled: true, IsBusy: true}, 30, false, false, false, "")
+		busy := s.renderSessionRow(sty, proto.SessionOverview{ID: "y", Title: "y", Scheduled: true, IsBusy: true}, 30, false, false, false, "", nil)
 		require.Contains(t, busy, sty.Resource.BusyIcon.String())
 		require.NotContains(t, busy, sty.Resource.ScheduledIcon.String())
 	})
