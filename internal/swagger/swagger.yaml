@@ -3655,7 +3655,7 @@ paths:
       summary: List scheduled wake-ups
       tags:
       - schedules
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /schedules/{jid}:
     delete:
       parameters:
@@ -3675,6 +3675,25 @@ paths:
       tags:
       - schedules
       x-crush-scope: never
+  /schedules/{jid}/delete:
+    post:
+      parameters:
+      - description: Schedule ID
+        in: path
+        name: jid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Delete scheduled wake-up (POST)
+      tags:
+      - schedules
+      x-crush-scope: sessions:prompt
   /schedules/{jid}/pause:
     post:
       consumes:
@@ -3705,7 +3724,7 @@ paths:
       summary: Pause or resume scheduled wake-up
       tags:
       - schedules
-      x-crush-scope: never
+      x-crush-scope: sessions:prompt
   /session-bundle:
     post:
       consumes:
@@ -5415,7 +5434,7 @@ paths:
       summary: Fork conversation
       tags:
       - forks
-      x-crush-scope: never
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/git/branches:
     get:
       parameters:
@@ -5444,7 +5463,7 @@ paths:
       summary: List git branches
       tags:
       - git
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/history/search:
     post:
       consumes:
@@ -5921,7 +5940,7 @@ paths:
       summary: Get snapshot by message
       tags:
       - snapshots
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/messages/user:
     get:
       parameters:
@@ -6898,7 +6917,7 @@ paths:
       summary: List snapshots
       tags:
       - snapshots
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/sessions/{sid}/unarchive:
     post:
       parameters:
@@ -6964,7 +6983,7 @@ paths:
       summary: List worktrees
       tags:
       - worktrees
-      x-crush-scope: never
+      x-crush-scope: sessions:read
     post:
       consumes:
       - application/json
@@ -7072,7 +7091,7 @@ paths:
       summary: Get active worktree
       tags:
       - worktrees
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/sessions/archived:
     get:
       parameters:
@@ -7134,7 +7153,7 @@ paths:
       summary: List visible skills
       tags:
       - skills
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/skills/read:
     post:
       consumes:
@@ -7202,7 +7221,7 @@ paths:
       summary: Get skill discovery states
       tags:
       - skills
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/snapshots/{snapid}:
     get:
       parameters:
@@ -7234,7 +7253,7 @@ paths:
       summary: Get snapshot
       tags:
       - snapshots
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/snapshots/{snapid}/diff:
     get:
       parameters:
@@ -7266,7 +7285,7 @@ paths:
       summary: Get snapshot diff
       tags:
       - snapshots
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/snapshots/{snapid}/restore:
     post:
       parameters:
@@ -7321,7 +7340,7 @@ paths:
       summary: Check if snapshots are enabled
       tags:
       - snapshots
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/snapshots/gc:
     post:
       parameters:
@@ -7404,7 +7423,7 @@ paths:
       summary: List all worktrees
       tags:
       - worktrees
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/worktrees/{wtid}:
     delete:
       parameters:
@@ -7463,7 +7482,7 @@ paths:
       summary: Get worktree
       tags:
       - worktrees
-      x-crush-scope: never
+      x-crush-scope: sessions:read
   /workspaces/{id}/worktrees/{wtid}/merge:
     post:
       consumes:
@@ -7530,5 +7549,5 @@ paths:
       summary: Check if worktrees are enabled
       tags:
       - worktrees
-      x-crush-scope: never
+      x-crush-scope: sessions:read
 swagger: "2.0"
