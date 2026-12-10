@@ -121,10 +121,12 @@ type (
 	// lspStateChangedMsg is sent when there is a change in LSP client states.
 	lspStateChangedMsg struct {
 		states map[string]workspace.LSPClientInfo
+		seq    uint64
 	}
 	// mcpStateChangedMsg is sent when there is a change in MCP client states.
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
+		seq    uint64
 	}
 	// sendMessageMsg is sent to send a message.
 	// currently only used for mcp prompts.
@@ -385,9 +387,16 @@ type UI struct {
 
 	// lsp
 	lspStates map[string]workspace.LSPClientInfo
+	// lspFetchSeq numbers LSP snapshot fetches; lspAppliedSeq is the
+	// newest one applied. Fetches run concurrently and can finish out
+	// of order, so an older snapshot must never replace a newer one.
+	lspFetchSeq   uint64
+	lspAppliedSeq uint64
 
 	// mcp
-	mcpStates map[string]mcp.ClientInfo
+	mcpStates     map[string]mcp.ClientInfo
+	mcpFetchSeq   uint64
+	mcpAppliedSeq uint64
 
 	// skills
 	skillStates []*skills.SkillState
