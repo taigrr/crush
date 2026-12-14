@@ -7758,6 +7758,10 @@ const docTemplate = `{
                     "description": "LowBandwidth, when true, swaps the animated spinner for a simple\n\"Generating .\", \"..\", \"...\" cycle, halves the renderer FPS, and\ndisables the session-title reveal animation. Useful over slow\nlinks or when the user wants reduced motion. Toggleable from the\ncommand palette and forced on by the CRUSH_LOW_BANDWIDTH env var.",
                     "type": "boolean"
                 },
+                "minimal_mode": {
+                    "description": "MinimalMode is a visual mode, distinct from compact mode. When\nenabled the TUI drops the outer window frame: no screen margin,\nno top header band, and no attention outline.",
+                    "type": "boolean"
+                },
                 "persist_sessions_sidebar": {
                     "description": "PersistSessionsSidebar keeps the left session navigator open after\nswitching chats. Off by default, so selecting a session still\ncloses it.",
                     "type": "boolean"
@@ -9130,6 +9134,10 @@ const docTemplate = `{
                 "attached": {
                     "type": "boolean"
                 },
+                "backgrounded": {
+                    "description": "Backgrounded is true when the session owns a running background job\nbut no LLM turn is in flight.",
+                    "type": "boolean"
+                },
                 "color": {
                     "type": "string"
                 },
@@ -10279,6 +10287,10 @@ const docTemplate = `{
             "properties": {
                 "animal": {
                     "type": "string"
+                },
+                "backgrounded": {
+                    "description": "Backgrounded is true when no LLM turn is running but the session\nstill owns at least one running background job on this node.",
+                    "type": "boolean"
                 },
                 "color": {
                     "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; the picker/sidebar should fall\nback to no color square in that case.",
