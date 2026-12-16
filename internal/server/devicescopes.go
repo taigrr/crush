@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/taigrr/crush/internal/fork"
 	"github.com/taigrr/crush/internal/pairing"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/server/devicescope"
@@ -22,6 +23,8 @@ const (
 	routePostAgent       = "POST /v1/workspaces/{id}/agent"
 	routePermissionGrant = "POST /v1/workspaces/{id}/permissions/grant"
 	routeCreateSession   = "POST /v1/sessions"
+	routeWorkspaceFork   = "POST /v1/workspaces/{id}/fork"
+	routeAgentShell      = "POST /v1/workspaces/{id}/agent/sessions/{sid}/shell"
 	routeWorkspaceEvents = "GET /v1/workspaces/{id}/events"
 	routeGlobalEvents    = "GET /v1/events"
 )
@@ -149,6 +152,31 @@ func applyBodyRules(pattern string, d pairing.Device, body []byte) ([]byte, *bri
 				return nil, scopeDenied(devicescope.PermissionsAlways)
 			}
 		}
+	case routeWorkspaceFork:
+		var params fork.ForkParams
+		if !isJSONObject(body) || json.Unmarshal(body, &params) != nil {
+			return nil, newBridgeError(codeBadRequest, "body must be a JSON object")
+		}
+		// Worktree creation is blocked for devices everywhere else; strip both
+		// fields so a forked session stays in the existing workspace.
+		params.CreateWorktree = false
+		params.WorktreeName = ""
+		out, err := json.Marshal(params)
+		if err != nil {
+			return nil, newBridgeError(codeBadRequest, "invalid body")
+		}
+		return out, nil
+	case routeAgentShell:
+		var req proto.ShellCommandRequest
+		if !isJSONObject(body) || json.Unmarshal(body, &req) != nil {
+			return nil, newBridgeError(codeBadRequest, "body must be a JSON object")
+		}
+		req.ClientID = deviceClientPrefix + d.DeviceID
+		out, err := json.Marshal(req)
+		if err != nil {
+			return nil, newBridgeError(codeBadRequest, "invalid body")
+		}
+		return out, nil
 	}
 	return body, nil
 }

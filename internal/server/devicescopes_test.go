@@ -118,6 +118,30 @@ func TestDeviceRouterAllowList(t *testing.T) {
 	_, e = r.authorize("POST", "/v1/workspaces/w/history/search", nil)
 	require.Equal(t, devicescope.SessionsRead, e.Scope)
 	require.Equal(t, codeDeviceScopeDenied, e.Code)
+	// Snapshots, diffs, schedules, branches, worktrees, skills, and forks.
+	for _, p := range []string{
+		"/v1/schedules",
+		"/v1/workspaces/w/sessions/s/snapshots",
+		"/v1/workspaces/w/snapshots/sn1/diff",
+		"/v1/workspaces/w/messages/m1/snapshot",
+		"/v1/workspaces/w/sessions/s/worktrees",
+		"/v1/workspaces/w/sessions/s/worktrees/active",
+		"/v1/workspaces/w/git/branches",
+		"/v1/workspaces/w/skills",
+		"/v1/workspaces/w/skills/states",
+	} {
+		require.Empty(t, code("GET", p, viewer), p)
+	}
+	for _, p := range []string{
+		"/v1/schedules/j1/pause",
+		"/v1/schedules/j1/delete",
+		"/v1/workspaces/w/fork",
+	} {
+		require.Equal(t, codeDeviceScopeDenied, code("POST", p, viewer), p)
+		require.Empty(t, code("POST", p, operator), p)
+	}
+	// Snapshot restore rewrites the working tree and stays blocked for devices.
+	require.Equal(t, codeRouteNotAllowed, code("POST", "/v1/workspaces/w/snapshots/sn1/restore", everything))
 	// Devices authorize with every scope: move and shell are reachable, never
 	// routes are not.
 	full := pairing.Device{Role: pairing.RoleViewer}.EffectiveScopes()
@@ -188,6 +212,23 @@ func TestApplyBodyRules(t *testing.T) {
 	require.Nil(t, e, "persistent grants are allowed for every device")
 	_, e = applyBodyRules(routePermissionGrant, op, []byte(`nope`))
 	require.Equal(t, codeBadRequest, e.Code)
+
+	// Fork strips worktree creation parameters regardless of key casing.
+	out, e = applyBodyRules(routeWorkspaceFork, op, []byte(`{"SessionID":"s1","MessageID":"m1","createworktree":true,"WORKTREENAME":"evil","Title":"branch"}`))
+	require.Nil(t, e)
+	var forked map[string]any
+	require.NoError(t, json.Unmarshal(out, &forked))
+	require.Equal(t, false, forked["CreateWorktree"])
+	require.Equal(t, "", forked["WorktreeName"])
+	require.Equal(t, "branch", forked["Title"])
+
+	// Shell stamps the device's own client identity.
+	out, e = applyBodyRules(routeAgentShell, op, []byte(`{"command":"pwd","client_id":"victim"}`))
+	require.Nil(t, e)
+	var shellReq proto.ShellCommandRequest
+	require.NoError(t, json.Unmarshal(out, &shellReq))
+	require.Equal(t, "device:dev1", shellReq.ClientID)
+	require.Equal(t, "pwd", shellReq.Command)
 
 	// Other routes pass bodies through untouched.
 	out, e = applyBodyRules("POST /v1/workspaces/{id}/sessions", op, []byte(`{"title":"t"}`))
