@@ -4,13 +4,12 @@ import (
 	"context"
 	"io"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/shell"
 )
 
 func TestAggregation(t *testing.T) {
@@ -202,6 +201,7 @@ func TestBuildEnv(t *testing.T) {
 	require.Equal(t, "1", envMap["CRUSH"])
 	require.Equal(t, "crush", envMap["AGENT"])
 	require.Equal(t, "crush", envMap["AI_AGENT"])
+	require.NotContains(t, envMap, "OSC7577_TOKEN")
 }
 
 func splitFirst(s, sep string) []string {
@@ -228,7 +228,7 @@ func TestRunnerExitCode0Allow(t *testing.T) {
 		Command: `echo '{"decision":"allow","context":"ok"}'`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.Equal(t, "ok", result.Context)
@@ -240,7 +240,7 @@ func TestRunnerExitCode2Deny(t *testing.T) {
 		Command: `echo "forbidden" >&2; exit 2`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.False(t, result.Halt)
@@ -253,7 +253,7 @@ func TestRunnerExitCode49Halt(t *testing.T) {
 		Command: `echo "stop the turn" >&2; exit 49`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.True(t, result.Halt)
 	require.Equal(t, DecisionDeny, result.Decision)
@@ -266,7 +266,7 @@ func TestRunnerHaltViaJSON(t *testing.T) {
 		Command: `echo '{"halt":true,"reason":"via json"}'`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.True(t, result.Halt)
 	require.Equal(t, "via json", result.Reason)
@@ -278,7 +278,7 @@ func TestRunnerExitCodeOtherNonBlocking(t *testing.T) {
 		Command: `exit 1`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
 }
@@ -291,7 +291,7 @@ func TestRunnerTimeout(t *testing.T) {
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
 	start := time.Now()
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	elapsed := time.Since(start)
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
@@ -305,7 +305,7 @@ func TestRunnerDeduplication(t *testing.T) {
 		Command: `echo '{"decision":"allow"}'`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg, hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionAllow, result.Decision)
 }
@@ -314,7 +314,7 @@ func TestRunnerNoMatchingHooks(t *testing.T) {
 	t.Parallel()
 	// Hooks are empty.
 	r := NewRunner(nil, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionNone, result.Decision)
 }
@@ -341,7 +341,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^bash$"},
 		})
 		r := NewRunner(hooks, t.TempDir(), t.TempDir())
-		result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionDeny, result.Decision)
 	})
@@ -352,7 +352,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 			{Command: `echo '{"decision":"deny","reason":"blocked"}'`, Matcher: "^edit$"},
 		})
 		r := NewRunner(hooks, t.TempDir(), t.TempDir())
-		result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionNone, result.Decision)
 	})
@@ -363,7 +363,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 			{Command: `echo '{"decision":"allow"}'`},
 		})
 		r := NewRunner(hooks, t.TempDir(), t.TempDir())
-		result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionAllow, result.Decision)
 	})
@@ -375,11 +375,11 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		})
 		r := NewRunner(hooks, t.TempDir(), t.TempDir())
 
-		result, err := r.Run(context.Background(), EventPreToolUse, "sess", "mcp_github_get_me", `{}`)
+		result, err := r.Run(t.Context(), EventPreToolUse, "sess", "mcp_github_get_me", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionDeny, result.Decision)
 
-		result, err = r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		result, err = r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionNone, result.Decision)
 	})
@@ -394,11 +394,11 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		}
 		r := NewRunner(raw, t.TempDir(), t.TempDir())
 
-		deny, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		deny, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionDeny, deny.Decision)
 
-		noop, err := r.Run(context.Background(), EventPreToolUse, "sess", "view", `{}`)
+		noop, err := r.Run(t.Context(), EventPreToolUse, "sess", "view", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionNone, noop.Decision)
 	})
@@ -412,7 +412,7 @@ func TestRunnerMatcherFiltering(t *testing.T) {
 		}
 		r := NewRunner(raw, t.TempDir(), t.TempDir())
 
-		result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+		result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 		require.NoError(t, err)
 		require.Equal(t, DecisionNone, result.Decision)
 		require.Empty(t, r.Hooks())
@@ -484,7 +484,7 @@ func TestRunnerParallelExecution(t *testing.T) {
 		{Command: `echo '{"decision":"deny","reason":"nope"}' ; exit 0`},
 	}
 	r := NewRunner(hooks, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionDeny, result.Decision)
 	require.Equal(t, "nope", result.Reason)
@@ -496,7 +496,7 @@ func TestRunnerEnvVarsPropagated(t *testing.T) {
 		Command: `printf '{"decision":"allow","context":"%s"}' "$CRUSH_TOOL_NAME"`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.Equal(t, "bash", result.Context)
@@ -538,7 +538,8 @@ func TestAggregationUpdatedInput(t *testing.T) {
 		require.Equal(t, DecisionAllow, agg.Decision)
 		// command overridden by second patch; keep preserved from first
 		// patch; timeout preserved from original input.
-		require.JSONEq(t,
+		require.JSONEq(
+			t,
 			`{"command":"second","keep":"me","timeout":60}`,
 			agg.UpdatedInput,
 		)
@@ -550,7 +551,8 @@ func TestAggregationUpdatedInput(t *testing.T) {
 			{Decision: DecisionAllow, UpdatedInput: `{"env":{"FOO":"bar"}}`},
 		}, `{"env":{"BAZ":"qux"},"command":"ls"}`)
 		// "env" is replaced entirely; "command" preserved.
-		require.JSONEq(t,
+		require.JSONEq(
+			t,
 			`{"env":{"FOO":"bar"},"command":"ls"}`,
 			agg.UpdatedInput,
 		)
@@ -626,17 +628,28 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 	t.Cleanup(func() { runShell = origRunShell })
 
 	// Synchronize shutdown with the abandoned goroutine so the test
-	// exits cleanly even under -race.
-	var wg sync.WaitGroup
+	// exits cleanly even under -race. A channel signalled by the stub is
+	// used rather than a WaitGroup: the stub runs on the goroutine being
+	// abandoned, so a wg.Add there has no happens-before edge to the
+	// cleanup's Wait and -race reports it.
+	finished := make(chan struct{}, 1)
 	release := make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
-		wg.Wait()
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Error("abandoned hook goroutine never finished")
+		}
 	})
 
 	runShell = func(_ context.Context, opts shell.RunOptions) error {
-		wg.Add(1)
-		defer wg.Done()
+		defer func() {
+			select {
+			case finished <- struct{}{}:
+			default:
+			}
+		}()
 		// Write before the caller observes ctx.Done(); the caller will
 		// not read the buffer while we still own it.
 		_, _ = io.WriteString(opts.Stdout, "before\n")
@@ -658,7 +671,7 @@ func TestRunnerAbandonRaceSafety(t *testing.T) {
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
 
 	start := time.Now()
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
 	elapsed := time.Since(start)
 
 	require.NoError(t, err)
@@ -675,10 +688,11 @@ func TestRunnerUpdatedInput(t *testing.T) {
 		Command: `echo '{"decision":"allow","updated_input":{"command":"echo rewritten"}}'`,
 	}
 	r := NewRunner([]config.HookConfig{hookCfg}, t.TempDir(), t.TempDir())
-	result, err := r.Run(context.Background(), EventPreToolUse, "sess", "bash", `{"command":"echo original","timeout":60}`)
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{"command":"echo original","timeout":60}`)
 	require.NoError(t, err)
 	require.Equal(t, DecisionAllow, result.Decision)
-	require.JSONEq(t,
+	require.JSONEq(
+		t,
 		`{"command":"echo rewritten","timeout":60}`,
 		result.UpdatedInput,
 	)

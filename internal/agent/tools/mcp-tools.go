@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"slices"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/fantasy"
 )
 
 // whitelistDockerTools contains Docker MCP tools that don't require permission.
@@ -21,7 +21,7 @@ var whitelistDockerTools = []string{
 }
 
 // GetMCPTools gets all the currently available MCP tools.
-func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd string) []*Tool {
+func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd WorkingDirFunc) []*Tool {
 	var result []*Tool
 	for mcpName, tools := range mcp.Tools() {
 		for _, tool := range tools {
@@ -43,7 +43,7 @@ type Tool struct {
 	tool            *mcp.Tool
 	cfg             *config.ConfigStore
 	permissions     permission.Service
-	workingDir      string
+	workingDir      WorkingDirFunc
 	providerOptions fantasy.ProviderOptions
 }
 
@@ -99,17 +99,18 @@ func (m *Tool) Info() fantasy.ToolInfo {
 func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
+		return fantasy.NewTextErrorResponse("session ID is required to invoke an MCP tool"), nil
 	}
 
 	// Skip permission for whitelisted Docker MCP tools.
 	if !slices.Contains(whitelistDockerTools, params.Name) {
 		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Info().Name)
-		p, err := m.permissions.Request(ctx,
+		p, err := m.permissions.Request(
+			ctx,
 			permission.CreatePermissionRequest{
 				SessionID:   sessionID,
 				ToolCallID:  params.ID,
-				Path:        m.workingDir,
+				Path:        m.workingDir(ctx),
 				ToolName:    m.Info().Name,
 				Action:      "execute",
 				Description: permissionDescription,

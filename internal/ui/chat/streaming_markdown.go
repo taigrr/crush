@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"charm.land/glamour/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/common"
 )
 
 // streamingMarkdown caches a "stable prefix" glamour render so each
@@ -560,31 +560,31 @@ func isListItemMarker(line string) bool {
 	if line == "" {
 		return false
 	}
-	c := line[0]
-	if c == '-' || c == '*' || c == '+' {
-		if len(line) >= 2 && (line[1] == ' ' || line[1] == '\t') {
-			return true
-		}
-		return false
+	if c := line[0]; c == '-' || c == '*' || c == '+' {
+		return len(line) >= 2 && isSpaceOrTab(line[1])
 	}
-	// Ordered list: digits followed by '.' or ')' and a space.
+	return isOrderedListMarker(line)
+}
+
+// isOrderedListMarker reports whether line starts with an ordered-list marker:
+// 1-9 digits, then '.' or ')', then a space or tab.
+func isOrderedListMarker(line string) bool {
 	i := 0
 	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
 		i++
 	}
-	if i == 0 || i > 9 {
-		return false
-	}
-	if i >= len(line) {
+	if i == 0 || i > 9 || i >= len(line) {
 		return false
 	}
 	if line[i] != '.' && line[i] != ')' {
 		return false
 	}
-	if i+1 >= len(line) {
-		return false
-	}
-	return line[i+1] == ' ' || line[i+1] == '\t'
+	return i+1 < len(line) && isSpaceOrTab(line[i+1])
+}
+
+// isSpaceOrTab reports whether b is a space or tab.
+func isSpaceOrTab(b byte) bool {
+	return b == ' ' || b == '\t'
 }
 
 // isSetextUnderlineCandidate reports whether line (with optional
@@ -596,7 +596,7 @@ func isListItemMarker(line string) bool {
 func isSetextUnderlineCandidate(line string) bool {
 	// Strip leading whitespace.
 	i := 0
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+	for i < len(line) && isSpaceOrTab(line[i]) {
 		i++
 	}
 	if i == len(line) {
@@ -612,7 +612,7 @@ func isSetextUnderlineCandidate(line string) bool {
 	}
 	// Allow trailing whitespace.
 	for j < len(line) {
-		if line[j] != ' ' && line[j] != '\t' {
+		if !isSpaceOrTab(line[j]) {
 			return false
 		}
 		j++
@@ -639,58 +639,56 @@ func isHTMLBlockOpener(line string) bool {
 		return false
 	}
 
-	// Type 2: HTML comment "<!--".
-	if strings.HasPrefix(rest, "<!--") {
+	return htmlBlockTypes1to5(rest) || htmlBlockGenericTag(rest)
+}
+
+// htmlBlockTypes1to5 matches CommonMark HTML block types 1-5: the
+// script/pre/style/textarea family, comments, processing instructions,
+// declarations, and CDATA. rest is the line with leading indentation stripped
+// and is known to start with '<'.
+func htmlBlockTypes1to5(rest string) bool {
+	switch {
+	case strings.HasPrefix(rest, "<!--"): // Type 2: comment.
 		return true
-	}
-	// Type 3: processing instruction "<?".
-	if strings.HasPrefix(rest, "<?") {
+	case strings.HasPrefix(rest, "<?"): // Type 3: processing instruction.
 		return true
-	}
-	// Type 5: CDATA "<![CDATA[".
-	if strings.HasPrefix(rest, "<![CDATA[") {
+	case strings.HasPrefix(rest, "<![CDATA["): // Type 5: CDATA.
 		return true
-	}
-	// Type 4: declaration "<!" followed by an ASCII letter.
-	if len(rest) >= 3 && rest[1] == '!' && isASCIILetter(rest[2]) {
+	case len(rest) >= 3 && rest[1] == '!' && isASCIILetter(rest[2]): // Type 4: declaration.
 		return true
 	}
 
 	// Type 1: <script | <pre | <style | <textarea (case-insensitive)
-	// followed by whitespace, '>', end-of-line, or other non-name
-	// terminators. Use a permissive HasPrefix check on lowercase.
+	// followed by whitespace, '>', or end-of-line.
 	low := strings.ToLower(rest)
 	for _, t := range []string{"<script", "<pre", "<style", "<textarea"} {
-		if strings.HasPrefix(low, t) {
-			next := byte(0)
-			if len(low) > len(t) {
-				next = low[len(t)]
-			}
-			if next == 0 || next == ' ' || next == '\t' || next == '>' {
-				return true
-			}
+		if !strings.HasPrefix(low, t) {
+			continue
+		}
+		next := byte(0)
+		if len(low) > len(t) {
+			next = low[len(t)]
+		}
+		if next == 0 || next == ' ' || next == '\t' || next == '>' {
+			return true
 		}
 	}
+	return false
+}
 
-	// Types 6 & 7: open or close of a block-level tag.
-	//
-	// Type 6 matches a fixed CommonMark tag set; type 7 matches any
-	// otherwise-valid open/close tag whose name is not in the
-	// script/pre/style/textarea family. We collapse both into a
-	// single check: the line must start with '<' or '</' followed
-	// by an ASCII letter. This deliberately mirrors the other
-	// hazards — when in doubt, forfeit the boundary. Lines like
-	// "<3", "<-", "<<", or mid-line "<foo>" do NOT trigger because
-	// we require the line to *start* (after up to 3 spaces) with
-	// '<letter' or '</letter'.
+// htmlBlockGenericTag matches CommonMark HTML block types 6 & 7: the open or
+// close of a block-level tag. Both collapse into one check — the line must
+// start with '<' or '</' followed by an ASCII letter. This deliberately
+// mirrors the other hazards: when in doubt, forfeit the boundary. Lines like
+// "<3", "<-", "<<", or mid-line "<foo>" do NOT trigger because we require the
+// line to start (after up to 3 spaces) with '<letter' or '</letter'. rest is
+// known to start with '<'.
+func htmlBlockGenericTag(rest string) bool {
 	j := 1 // past '<'
 	if j < len(rest) && rest[j] == '/' {
 		j++
 	}
-	if j >= len(rest) || !isASCIILetter(rest[j]) {
-		return false
-	}
-	return true
+	return j < len(rest) && isASCIILetter(rest[j])
 }
 
 // isASCIILetter reports whether b is an ASCII letter.
@@ -709,32 +707,44 @@ func isASCIILetter(b byte) bool {
 // presence of a ref-def opener anywhere in the prefix is enough
 // to forfeit the boundary.
 func isLinkRefDefinition(line string) bool {
+	// Up to 3 spaces of indentation.
 	i := 0
 	for i < len(line) && i < 3 && line[i] == ' ' {
 		i++
 	}
-	if i >= len(line) || line[i] != '[' {
+	// Non-empty bracketed label "[...]".
+	labelEnd, ok := scanLinkRefLabel(line, i)
+	if !ok {
+		return false
+	}
+	i = labelEnd
+	// Colon immediately after the label.
+	if i >= len(line) || line[i] != ':' {
 		return false
 	}
 	i++
+	// Optional whitespace, then at least one char of destination.
+	for i < len(line) && isSpaceOrTab(line[i]) {
+		i++
+	}
+	return i < len(line)
+}
+
+// scanLinkRefLabel scans a "[label]" starting at start (which must be '['),
+// requiring a non-empty label with no nested ']'. It returns the index just
+// past the closing ']' and whether a valid label was found.
+func scanLinkRefLabel(line string, start int) (int, bool) {
+	if start >= len(line) || line[start] != '[' {
+		return 0, false
+	}
+	i := start + 1
 	labelStart := i
 	for i < len(line) && line[i] != ']' {
 		i++
 	}
 	if i >= len(line) || i == labelStart {
 		// No closing bracket, or empty label.
-		return false
+		return 0, false
 	}
-	// i points at ']'.
-	i++
-	if i >= len(line) || line[i] != ':' {
-		return false
-	}
-	i++
-	// Skip required whitespace.
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		i++
-	}
-	// At least one non-whitespace character of destination.
-	return i < len(line)
+	return i + 1, true // Past the ']'.
 }

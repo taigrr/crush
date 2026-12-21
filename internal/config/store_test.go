@@ -1,16 +1,17 @@
 package config
 
 import (
-	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/oauth"
+	"github.com/tidwall/gjson"
 )
 
 func TestConfigStore_ConfigPath_GlobalAlwaysWorks(t *testing.T) {
@@ -53,11 +54,10 @@ func TestConfigStore_ConfigPath_WorkspaceErrorsWhenEmpty(t *testing.T) {
 func TestConfigStore_SetConfigField_WorkspaceScopeGuard(t *testing.T) {
 	t.Parallel()
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: filepath.Join(t.TempDir(), "global.json"),
 		workspacePath:  "",
-	}
+	}, &Config{})
 
 	err := store.SetConfigField(ScopeWorkspace, "foo", "bar")
 	require.Error(t, err)
@@ -69,10 +69,9 @@ func TestConfigStore_SetConfigField_GlobalScopeAlwaysWorks(t *testing.T) {
 
 	dir := t.TempDir()
 	globalPath := filepath.Join(dir, "crush.json")
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: globalPath,
-	}
+	}, &Config{})
 
 	err := store.SetConfigField(ScopeGlobal, "foo", "bar")
 	require.NoError(t, err)
@@ -85,11 +84,10 @@ func TestConfigStore_SetConfigField_GlobalScopeAlwaysWorks(t *testing.T) {
 func TestConfigStore_RemoveConfigField_WorkspaceScopeGuard(t *testing.T) {
 	t.Parallel()
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: filepath.Join(t.TempDir(), "global.json"),
 		workspacePath:  "",
-	}
+	}, &Config{})
 
 	err := store.RemoveConfigField(ScopeWorkspace, "foo")
 	require.Error(t, err)
@@ -99,11 +97,10 @@ func TestConfigStore_RemoveConfigField_WorkspaceScopeGuard(t *testing.T) {
 func TestConfigStore_HasConfigField_WorkspaceScopeGuard(t *testing.T) {
 	t.Parallel()
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: filepath.Join(t.TempDir(), "global.json"),
 		workspacePath:  "",
-	}
+	}, &Config{})
 
 	has := store.HasConfigField(ScopeWorkspace, "foo")
 	require.False(t, has)
@@ -112,8 +109,8 @@ func TestConfigStore_HasConfigField_WorkspaceScopeGuard(t *testing.T) {
 func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 	t.Parallel()
 
-	store1 := &ConfigStore{config: &Config{}}
-	store2 := &ConfigStore{config: &Config{}}
+	store1 := withConfig(&ConfigStore{}, &Config{})
+	store2 := withConfig(&ConfigStore{}, &Config{})
 
 	require.False(t, store1.Overrides().SkipPermissionRequests)
 	require.False(t, store2.Overrides().SkipPermissionRequests)
@@ -127,7 +124,7 @@ func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 func TestConfigStore_RuntimeOverrides_MutableViaPointer(t *testing.T) {
 	t.Parallel()
 
-	store := &ConfigStore{config: &Config{}}
+	store := withConfig(&ConfigStore{}, &Config{})
 	overrides := store.Overrides()
 
 	require.False(t, overrides.SkipPermissionRequests)
@@ -165,10 +162,9 @@ func TestConfigStaleness_CleanImmediatelyAfterSnapshot(t *testing.T) {
 	content := []byte(`{"options": {"debug": true}}`)
 	require.NoError(t, os.WriteFile(configPath, content, 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 	store.captureStalenessSnapshot([]string{configPath})
 
 	result := store.ConfigStaleness()
@@ -186,10 +182,9 @@ func TestConfigStaleness_DetectsFileContentChange(t *testing.T) {
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": false}`), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 	store.captureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
@@ -211,10 +206,9 @@ func TestConfigStaleness_DetectsFileDeletion(t *testing.T) {
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 	store.captureStalenessSnapshot([]string{configPath})
 
 	// Delete the file
@@ -233,10 +227,9 @@ func TestConfigStaleness_DetectsNewFile(t *testing.T) {
 	configPath := filepath.Join(dir, "crush.json")
 
 	// Don't create file initially
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 	store.captureStalenessSnapshot([]string{configPath})
 
 	// Now create the file
@@ -262,10 +255,9 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 		require.NoError(t, os.WriteFile(p, []byte(`{}`), 0o600))
 	}
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: pathA,
-	}
+	}, &Config{})
 	// Add in reverse order to test sorting
 	store.captureStalenessSnapshot([]string{pathC, pathA, pathB})
 
@@ -290,10 +282,9 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 	// Create initial config file
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": false}`), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 	store.captureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
@@ -318,10 +309,13 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 // ReloadFromDisk updates store state BEFORE running model/agent setup,
 // so the new config values are used rather than stale pre-reload values.
 func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
-	t.Parallel()
-
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "crush.json")
+
+	// Isolate from the host's global config so only test-provided
+	// providers are visible.
+	t.Setenv("CRUSH_GLOBAL_CONFIG", dir)
+	t.Setenv("CRUSH_GLOBAL_DATA", dir)
 
 	// Create initial config with one model preference
 	initialConfig := `{
@@ -346,8 +340,8 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Verify initial model
-	require.Equal(t, "openai", store.config.Models[SelectedModelTypeLarge].Provider)
-	require.Equal(t, "gpt-4", store.config.Models[SelectedModelTypeLarge].Model)
+	require.Equal(t, "openai", store.Config().Models[SelectedModelTypeLarge].Provider)
+	require.Equal(t, "gpt-4", store.Config().Models[SelectedModelTypeLarge].Model)
 
 	// Modify config on disk to change model
 	updatedConfig := `{
@@ -369,13 +363,13 @@ func TestReloadFromDisk_UsesNewConfigValues(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(updatedConfig), 0o600))
 
 	// Reload from disk
-	ctx := context.Background()
+	ctx := t.Context()
 	err = store.ReloadFromDisk(ctx)
 	require.NoError(t, err)
 
 	// Verify the NEW config values are now in effect (regression check)
-	require.Equal(t, "anthropic", store.config.Models[SelectedModelTypeLarge].Provider)
-	require.Equal(t, "claude-3", store.config.Models[SelectedModelTypeLarge].Model)
+	require.Equal(t, "anthropic", store.Config().Models[SelectedModelTypeLarge].Provider)
+	require.Equal(t, "claude-3", store.Config().Models[SelectedModelTypeLarge].Model)
 }
 
 // TestSetConfigField_AutoReloads verifies that SetConfigField automatically
@@ -395,7 +389,7 @@ func TestSetConfigField_AutoReloads(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify initial state
-	require.False(t, store.config.Options.Debug)
+	require.False(t, store.Config().Options.Debug)
 
 	// Set globalDataPath and capture snapshot for staleness tracking
 	store.globalDataPath = configPath
@@ -406,7 +400,7 @@ func TestSetConfigField_AutoReloads(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify in-memory state was automatically reloaded and reflects the change
-	require.True(t, store.config.Options.Debug, "Expected config to auto-reload and show debug = true")
+	require.True(t, store.Config().Options.Debug, "Expected config to auto-reload and show debug = true")
 
 	// Verify staleness is clean after the reload
 	staleness := store.ConfigStaleness()
@@ -434,7 +428,7 @@ func TestRemoveConfigField_AutoReloads(t *testing.T) {
 	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Verify the field exists initially (indirectly - store loaded successfully)
-	require.True(t, store.config.Options.Debug)
+	require.True(t, store.Config().Options.Debug)
 
 	// Remove the debug field
 	err = store.RemoveConfigField(ScopeGlobal, "options.debug")
@@ -454,11 +448,10 @@ func TestSetConfigField_AutoReloadSkipsWhenNoWorkingDir(t *testing.T) {
 	configPath := filepath.Join(dir, "crush.json")
 
 	// Create a store without working directory (like some test setups)
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
 		// workingDir is empty
-	}
+	}, &Config{})
 
 	// SetConfigField should succeed even without workingDir (auto-reload skips)
 	err := store.SetConfigField(ScopeGlobal, "foo", "bar")
@@ -490,27 +483,21 @@ func TestAutoReloadDisabledDuringReload(t *testing.T) {
 	}`
 	require.NoError(t, os.WriteFile(configPath, []byte(initialConfig), 0o600))
 
-	// Load will trigger configureProviders which removes anthropic OAuth config
-	// This should NOT cause infinite recursion thanks to autoReloadDisabled guard
+	// Load will trigger configureProviders which removes anthropic OAuth config.
+	// This should NOT cause infinite recursion — reloadMu prevents re-entrant reloads.
 	store, err := Load(dir, dir, false)
 	require.NoError(t, err)
-
-	// Verify the store loaded successfully and autoReloadDisabled was unset
-	require.False(t, store.autoReloadDisabled)
 
 	// Capture snapshot and verify reload also works without recursion
 	store.globalDataPath = configPath
 	store.CaptureStalenessSnapshot([]string{configPath})
 
-	// Modify file and reload - this should work without re-entrancy issues
+	// Modify file and reload — this should work without re-entrancy issues
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"options": {"debug": true}}`), 0o600))
 
-	err = store.ReloadFromDisk(context.Background())
+	err = store.ReloadFromDisk(t.Context())
 	require.NoError(t, err)
-
-	// Verify reload completed successfully
-	require.False(t, store.autoReloadDisabled, "autoReloadDisabled should be false after ReloadFromDisk")
 }
 
 // TestSetConfigFields_AutoReloadsAtomically verifies that SetConfigFields writes
@@ -542,7 +529,7 @@ func TestSetConfigFields_AutoReloadsAtomically(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify both fields are reflected in memory.
-	require.True(t, store.config.Options.Debug)
+	require.True(t, store.Config().Options.Debug)
 }
 
 func TestLoadTokenFromDisk_ReturnsNewerToken(t *testing.T) {
@@ -566,10 +553,9 @@ func TestLoadTokenFromDisk_ReturnsNewerToken(t *testing.T) {
 	}`
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 
 	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
 	require.NoError(t, err)
@@ -601,10 +587,9 @@ func TestLoadTokenFromDisk_ReturnsNilWhenSameToken(t *testing.T) {
 	}`
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 
 	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
 	require.NoError(t, err)
@@ -618,10 +603,9 @@ func TestLoadTokenFromDisk_ReturnsNilWhenFileMissing(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "nonexistent.json")
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 
 	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
 	require.NoError(t, err)
@@ -638,10 +622,9 @@ func TestLoadTokenFromDisk_ReturnsNilWhenProviderMissing(t *testing.T) {
 	configContent := `{"providers": {"openai": {"api_key": "test-key"}}}`
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 
 	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
 	require.NoError(t, err)
@@ -658,10 +641,9 @@ func TestLoadTokenFromDisk_ReturnsNilWhenOAuthMissing(t *testing.T) {
 	configContent := `{"providers": {"hyper": {"api_key": "test-key"}}}`
 	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0o600))
 
-	store := &ConfigStore{
-		config:         &Config{},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{})
 
 	token, err := store.loadTokenFromDisk(ScopeGlobal, "hyper")
 	require.NoError(t, err)
@@ -706,21 +688,76 @@ func TestRefreshOAuthToken_UsesDiskTokenWhenDifferent(t *testing.T) {
 		OAuthToken: oldToken,
 	})
 
-	store := &ConfigStore{
-		config: &Config{
-			Providers: providers,
-		},
+	store := withConfig(&ConfigStore{
 		globalDataPath: configPath,
-	}
+	}, &Config{
+		Providers: providers,
+	})
 
 	// Refresh should use the disk token without making an external call
-	err := store.RefreshOAuthToken(context.Background(), ScopeGlobal, "hyper")
+	err := store.RefreshOAuthToken(t.Context(), ScopeGlobal, "hyper")
 	require.NoError(t, err)
 
 	// Verify the in-memory token was updated to the disk token
-	updatedConfig, ok := store.config.Providers.Get("hyper")
+	updatedConfig, ok := store.Config().Providers.Get("hyper")
 	require.True(t, ok)
 	require.Equal(t, "newer-access-token", updatedConfig.APIKey)
 	require.Equal(t, "newer-access-token", updatedConfig.OAuthToken.AccessToken)
 	require.Equal(t, "refresh-abc", updatedConfig.OAuthToken.RefreshToken)
+}
+
+// TestConfigStore_SetConfigFields_concurrentInProcess verifies that
+// concurrent in-process writes do not lose data when serialized by the
+// s.mu mutex. This does not exercise the cross-process flock; testing
+// that would require spawning a separate OS process.
+func TestConfigStore_SetConfigFields_concurrentInProcess(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "crush.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+	require.NoError(t, os.WriteFile(configPath, []byte("{}"), 0o600))
+
+	store := withConfig(&ConfigStore{
+		globalDataPath: configPath,
+		workingDir:     dir,
+	}, &Config{
+		Providers: csync.NewMap[string, ProviderConfig](),
+		Models:    make(map[SelectedModelType]SelectedModel),
+	})
+
+	const (
+		numGoroutines    = 20
+		fieldsPerRoutine = 5
+	)
+
+	errs := make(chan error, numGoroutines)
+	for i := range numGoroutines {
+		go func(id int) {
+			kv := make(map[string]any, fieldsPerRoutine)
+			for j := range fieldsPerRoutine {
+				key := fmt.Sprintf("goroutine_%d_field_%d", id, j)
+				kv[key] = fmt.Sprintf("value_%d_%d", id, j)
+			}
+			errs <- store.SetConfigFields(ScopeGlobal, kv)
+		}(i)
+	}
+
+	for range numGoroutines {
+		require.NoError(t, <-errs)
+	}
+
+	// Verify all fields are present in the config file.
+	data, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+
+	for i := range numGoroutines {
+		for j := range fieldsPerRoutine {
+			key := fmt.Sprintf("goroutine_%d_field_%d", i, j)
+			expectedValue := fmt.Sprintf("value_%d_%d", i, j)
+			result := gjson.Get(string(data), key)
+			require.True(t, result.Exists(), "key %s should exist", key)
+			require.Equal(t, expectedValue, result.String(), "key %s should have the correct value", key)
+		}
+	}
 }

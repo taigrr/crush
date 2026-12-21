@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/history"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/crush/internal/pubsub"
 )
 
 type mockPermissionService struct {
@@ -20,17 +20,37 @@ func (m *mockPermissionService) Request(ctx context.Context, req permission.Crea
 	return true, nil
 }
 
-func (m *mockPermissionService) Grant(req permission.PermissionRequest) {}
+func (m *mockPermissionService) Grant(req permission.PermissionRequest) bool { return true }
 
-func (m *mockPermissionService) Deny(req permission.PermissionRequest) {}
+func (m *mockPermissionService) Deny(req permission.PermissionRequest) bool { return true }
 
-func (m *mockPermissionService) GrantPersistent(req permission.PermissionRequest) {}
+func (m *mockPermissionService) CancelAll() {}
+
+func (m *mockPermissionService) RepublishPending(sessionID string) {}
+
+func (m *mockPermissionService) GrantPersistent(req permission.PermissionRequest) bool {
+	return true
+}
 
 func (m *mockPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockPermissionService) SetSkipRequests(skip bool) {}
 
+func (m *mockPermissionService) SetSessionPolicy(string, permission.SessionPolicy) {}
+
+func (m *mockPermissionService) SessionPolicy(string) permission.SessionPolicy {
+	return permission.SessionPolicyPrompt
+}
+
+func (m *mockPermissionService) PendingRequests(string) []permission.PermissionRequest { return nil }
+
 func (m *mockPermissionService) SkipRequests() bool {
+	return false
+}
+
+func (m *mockPermissionService) SetSysadminMode(enabled bool) {}
+
+func (m *mockPermissionService) SysadminMode() bool {
 	return false
 }
 
@@ -95,6 +115,67 @@ func TestApplyEditToContentPartialSuccess(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not found")
+}
+
+func TestApplyEditToContentEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("noop when both strings empty", func(t *testing.T) {
+		t.Parallel()
+		content := "unchanged"
+		got, err := applyEditToContent(content, MultiEditOperation{})
+		require.NoError(t, err)
+		require.Equal(t, content, got)
+	})
+
+	t.Run("empty old string with new string errors", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyEditToContent("abc", MultiEditOperation{NewString: "x"})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "old_string cannot be empty")
+	})
+
+	t.Run("single occurrence replaced", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEditToContent("a-b-c", MultiEditOperation{OldString: "-b-", NewString: "+B+"})
+		require.NoError(t, err)
+		require.Equal(t, "a+B+c", got)
+	})
+
+	t.Run("multiple occurrences without replace_all errors", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyEditToContent("x x x", MultiEditOperation{OldString: "x", NewString: "y"})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "appears multiple times")
+	})
+
+	t.Run("replace_all replaces every occurrence", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEditToContent("x x x", MultiEditOperation{OldString: "x", NewString: "y", ReplaceAll: true})
+		require.NoError(t, err)
+		require.Equal(t, "y y y", got)
+	})
+
+	t.Run("replace_all not found errors", func(t *testing.T) {
+		t.Parallel()
+		_, err := applyEditToContent("abc", MultiEditOperation{OldString: "z", NewString: "y", ReplaceAll: true})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "not found")
+	})
+
+	t.Run("delete via empty new string", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEditToContent("hello world", MultiEditOperation{OldString: " world"})
+		require.NoError(t, err)
+		require.Equal(t, "hello", got)
+	})
+
+	t.Run("replace_all with empty new string deletes all", func(t *testing.T) {
+		t.Parallel()
+		got, err := applyEditToContent("a,b,c", MultiEditOperation{OldString: ",", ReplaceAll: true})
+		require.NoError(t, err)
+		require.Equal(t, "abc", got)
+	})
 }
 
 func TestMultiEditSequentialApplication(t *testing.T) {

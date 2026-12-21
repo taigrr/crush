@@ -4,10 +4,18 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/taigrr/crush/internal/startuptrace"
 )
 
 func (s *Server) loggingHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if startuptrace.Enabled() {
+			start := time.Now()
+			defer func() {
+				startuptrace.Count("srv.http_us:"+r.Pattern, int(time.Since(start).Microseconds()))
+			}()
+		}
 		if s.logger == nil {
 			next.ServeHTTP(w, r)
 			return
@@ -15,7 +23,8 @@ func (s *Server) loggingHandler(next http.Handler) http.Handler {
 
 		start := time.Now()
 		lrw := &loggingResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
-		s.logger.Debug("HTTP request",
+		s.logger.Debug(
+			"HTTP request",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.String("remote_addr", r.RemoteAddr),
@@ -25,7 +34,8 @@ func (s *Server) loggingHandler(next http.Handler) http.Handler {
 		next.ServeHTTP(lrw, r)
 		duration := time.Since(start)
 
-		s.logger.Debug("HTTP response",
+		s.logger.Debug(
+			"HTTP response",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", lrw.statusCode),

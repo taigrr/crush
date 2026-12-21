@@ -16,12 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/taigrr/crush/internal/filepathext"
+	"github.com/taigrr/crush/internal/filetracker"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/crush/internal/skills"
+	"github.com/taigrr/fantasy"
 )
 
 //go:embed view.md.tpl
@@ -47,7 +47,7 @@ func viewDescription() string {
 type ViewParams struct {
 	FilePath string `json:"file_path" description:"The path to the file to read"`
 	Offset   int    `json:"offset,omitempty" description:"The line number to start reading from (0-based)"`
-	Limit    int    `json:"limit,omitempty" description:"The number of lines to read (defaults to 2000)"`
+	Limit    int    `json:"limit,omitempty" description:"The number of lines to read (defaults to 200)"`
 }
 
 type ViewPermissionsParams struct {
@@ -74,7 +74,7 @@ type ViewResponseMetadata struct {
 const (
 	ViewToolName     = "view"
 	MaxViewSize      = 200 * 1024 // 200KB
-	DefaultReadLimit = 2000
+	DefaultReadLimit = 200
 	MaxLineLength    = 2000
 )
 
@@ -92,7 +92,7 @@ func NewViewTool(
 	permissions permission.Service,
 	filetracker filetracker.Service,
 	skillTracker *skills.Tracker,
-	workingDir string,
+	workingDir WorkingDirFunc,
 	skillsPaths ...string,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
@@ -109,18 +109,19 @@ func NewViewTool(
 				return resp, err
 			}
 
+			wd := workingDir(ctx)
 			// Handle relative paths
-			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
+			filePath := filepathext.SmartJoin(wd, params.FilePath)
 
 			// Check if file is outside working directory and request permission if needed
-			absWorkingDir, err := filepath.Abs(workingDir)
+			absWorkingDir, err := filepath.Abs(wd)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error resolving working directory: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error resolving working directory: %s", err)), nil
 			}
 
 			absFilePath, err := filepath.Abs(filePath)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error resolving file path: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error resolving file path: %s", err)), nil
 			}
 
 			relPath, err := filepath.Rel(absWorkingDir, absFilePath)
@@ -129,12 +130,13 @@ func NewViewTool(
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing files outside working directory")
+				return fantasy.NewTextErrorResponse("session ID is required for accessing files outside working directory"), nil
 			}
 
 			// Request permission for files outside working directory, unless it's a skill file.
 			if isOutsideWorkDir && !isSkillFile {
-				granted, permReqErr := permissions.Request(ctx,
+				granted, permReqErr := permissions.Request(
+					ctx,
 					permission.CreatePermissionRequest{
 						SessionID:   sessionID,
 						Path:        absFilePath,
@@ -182,7 +184,7 @@ func NewViewTool(
 
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("File not found: %s", filePath)), nil
 				}
-				return fantasy.ToolResponse{}, fmt.Errorf("error accessing file: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error accessing file: %s", err)), nil
 			}
 
 			// Check if it's a directory
@@ -212,7 +214,7 @@ func NewViewTool(
 
 				imageData, readErr := os.ReadFile(filePath)
 				if readErr != nil {
-					return fantasy.ToolResponse{}, fmt.Errorf("error reading image file: %w", readErr)
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("error reading image file: %s", readErr)), nil
 				}
 
 				// Some tools save files with a mismatched extension
@@ -233,12 +235,11 @@ func NewViewTool(
 			}
 			content, hasMore, err := readTextFile(filePath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
-				var tooLarge contentTooLargeError
-				if errors.As(err, &tooLarge) {
+				if tooLarge, ok := errors.AsType[contentTooLargeError](err); ok {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Content section is too large (%d bytes). Maximum size is %d bytes",
 						tooLarge.Size, tooLarge.Max)), nil
 				}
-				return fantasy.ToolResponse{}, fmt.Errorf("error reading file: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error reading file: %s", err)), nil
 			}
 			if !utf8.ValidString(content) {
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
@@ -251,7 +252,7 @@ func NewViewTool(
 
 			if hasMore {
 				output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
-					params.Offset+len(strings.Split(content, "\n")))
+					params.Offset+strings.Count(content, "\n")+1)
 			}
 			output += "\n</file>\n"
 			output += getDiagnostics(filePath, lspManager)
@@ -274,7 +275,8 @@ func NewViewTool(
 				fantasy.NewTextResponse(output),
 				meta,
 			), nil
-		})
+		},
+	)
 }
 
 func addLineNumbers(content string, startLine int) string {

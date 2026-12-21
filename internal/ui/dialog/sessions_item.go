@@ -9,13 +9,14 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dustin/go-humanize"
 	"github.com/rivo/uniseg"
 	"github.com/sahilm/fuzzy"
+	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/list"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // sameFuzzyMatch reports whether two fuzzy.Match values are
@@ -51,6 +52,9 @@ type SessionItem struct {
 	cache            map[int]string
 	updateTitleInput textinput.Model
 	focused          bool
+	// marked reports whether this session is in the popup's multi-select
+	// set; when true the row renders a ✓ prefix instead of the swarm square.
+	marked bool
 }
 
 // Finished implements list.Item. Session items are render-stable
@@ -93,6 +97,9 @@ func (s *SessionItem) InputValue() string {
 func (s *SessionItem) HandleInput(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	s.updateTitleInput, cmd = s.updateTitleInput.Update(msg)
+	if s.Versioned != nil {
+		s.Bump()
+	}
 	return cmd
 }
 
@@ -115,6 +122,9 @@ func (s *SessionItem) Render(width int) string {
 	case sessionsModeDeleting:
 		styles.ItemBlurred = s.t.Dialog.Sessions.DeletingItemBlurred
 		styles.ItemFocused = s.t.Dialog.Sessions.DeletingItemFocused
+	case sessionsModeArchiving:
+		styles.ItemBlurred = s.t.Dialog.Sessions.ArchivingItemBlurred
+		styles.ItemFocused = s.t.Dialog.Sessions.ArchivingItemFocused
 	case sessionsModeUpdating:
 		styles.ItemBlurred = s.t.Dialog.Sessions.RenamingItemBlurred
 		styles.ItemFocused = s.t.Dialog.Sessions.RenamingingItemFocused
@@ -127,7 +137,43 @@ func (s *SessionItem) Render(width int) string {
 		}
 	}
 
-	return renderItem(styles, s.Title, info, s.focused, width, s.cache, &s.m)
+	// Single-line row matching the left session sidebar: the swarm
+	// color square prefixes the title. The square is passed as a
+	// separate rendered prefix (not concatenated into the title) so
+	// the fuzzy-match highlight byte offsets — computed against the
+	// bare s.Title — stay correctly anchored. When the row is
+	// multi-selected, a ✓ replaces the square for a clear, consistent
+	// selection treatment (matching the sidebar).
+	prefix := sessionTitlePrefix(s.Color)
+	if s.marked {
+		prefix = s.t.Tool.IconSuccess.String() + " "
+	}
+	return renderItemWithPrefix(styles, s.Title, prefix, info, s.focused, width, s.cache, &s.m)
+}
+
+// SetMarked sets whether this session is in the multi-select set, clearing
+// the render cache and bumping the version when it changes.
+func (s *SessionItem) SetMarked(marked bool) {
+	if s.marked == marked {
+		return
+	}
+	s.cache = nil
+	s.marked = marked
+	if s.Versioned != nil {
+		s.Bump()
+	}
+}
+
+// sessionTitlePrefix returns the inline prefix rendered before a
+// session title in the picker: the swarm color square + space,
+// matching the left session sidebar. Sessions without an assigned
+// color get a two-space pad so titles stay column-aligned.
+func sessionTitlePrefix(color string) string {
+	sq := common.SwarmSquare(color)
+	if sq == "" {
+		return "  "
+	}
+	return sq + " "
 }
 
 type ListItemStyles struct {
@@ -138,6 +184,15 @@ type ListItemStyles struct {
 }
 
 func renderItem(t ListItemStyles, title string, info string, focused bool, width int, cache map[int]string, m *fuzzy.Match) string {
+	return renderItemWithPrefix(t, title, "", info, focused, width, cache, m)
+}
+
+// renderItemWithPrefix is renderItem with an optional inline prefix
+// (e.g. a swarm color square) rendered before the title. The prefix
+// is NOT part of the fuzzy-match highlight computation, so match byte
+// offsets stay anchored to the bare title; the prefix's display width
+// is deducted from the space available for the (truncated) title.
+func renderItemWithPrefix(t ListItemStyles, title, prefix string, info string, focused bool, width int, cache map[int]string, m *fuzzy.Match) string {
 	if cache == nil {
 		cache = make(map[int]string)
 	}
@@ -166,9 +221,10 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 		infoWidth = lipgloss.Width(infoText)
 	}
 
-	title = ansi.Truncate(title, max(0, lineWidth-infoWidth), "…")
+	prefixWidth := lipgloss.Width(prefix)
+	title = ansi.Truncate(title, max(0, lineWidth-infoWidth-prefixWidth), "…")
 	titleWidth := lipgloss.Width(title)
-	gap := strings.Repeat(" ", max(0, lineWidth-titleWidth-infoWidth))
+	gap := strings.Repeat(" ", max(0, lineWidth-titleWidth-infoWidth-prefixWidth))
 	content := title
 	if m != nil && len(m.MatchedIndexes) > 0 {
 		var lastPos int
@@ -184,7 +240,8 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 			// precisely via [ansi.AttrUnderline] and [ansi.AttrNoUnderline]
 			// which only affect the underline attribute without interfering
 			// with other style attributes.
-			parts = append(parts,
+			parts = append(
+				parts,
 				ansi.NewStyle().Underline(true).String(),
 				ansi.Cut(title, start, stop+1),
 				ansi.NewStyle().Underline(false).String(),
@@ -198,7 +255,7 @@ func renderItem(t ListItemStyles, title string, info string, focused bool, width
 		content = strings.Join(parts, "")
 	}
 
-	content = style.Render(content + gap + infoText)
+	content = style.Render(prefix + content + gap + infoText)
 	cache[width] = content
 	return content
 }
@@ -213,6 +270,42 @@ func (s *SessionItem) SetFocused(focused bool) {
 	if s.Versioned != nil {
 		s.Bump()
 	}
+}
+
+// SeparatorItem is a non-selectable separator in the sessions list.
+type SeparatorItem struct {
+	*list.Versioned
+	t     *styles.Styles
+	label string
+}
+
+var _ list.FilterableItem = &SeparatorItem{Versioned: list.NewVersioned()}
+
+// NewSeparatorItem creates a new separator item with the given label.
+func NewSeparatorItem(t *styles.Styles, label string) *SeparatorItem {
+	return &SeparatorItem{Versioned: list.NewVersioned(), t: t, label: label}
+}
+
+// Filter returns empty string so separator is always visible.
+func (s *SeparatorItem) Filter() string {
+	return ""
+}
+
+// Render renders the separator.
+func (s *SeparatorItem) Render(width int) string {
+	label := s.label
+	if label == "" {
+		label = "Archived"
+	}
+	// Create a centered label with dashes on both sides
+	labelLen := len(label) + 2 // space on each side
+	if width <= labelLen {
+		return s.t.Dialog.Sessions.SeparatorStyle.Render(label)
+	}
+	dashCount := (width - labelLen) / 2
+	left := strings.Repeat("─", dashCount)
+	right := strings.Repeat("─", width-dashCount-labelLen)
+	return s.t.Dialog.Sessions.SeparatorStyle.Render(left + " " + label + " " + right)
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
@@ -278,3 +371,6 @@ func bytePosToVisibleCharPos(str string, rng [2]int) (int, int) {
 	stop = pos
 	return start, stop
 }
+
+// Finished implements list.Item.
+func (s *SeparatorItem) Finished() bool { return true }

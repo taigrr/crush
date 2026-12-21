@@ -5,24 +5,33 @@ import (
 	"errors"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/bedrock"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/fantasy"
+	"github.com/taigrr/fantasy/providers/anthropic"
+	"github.com/taigrr/fantasy/providers/bedrock"
+	"github.com/taigrr/fantasy/providers/google"
+	"github.com/taigrr/fantasy/providers/openrouter"
+	"github.com/taigrr/fantasy/providers/vercel"
 )
 
 // mockSessionAgent is a minimal mock for the SessionAgent interface.
 type mockSessionAgent struct {
 	model     Model
 	runFunc   func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error)
+	advance   func(ctx context.Context, sessionID string) (bool, string)
 	cancelled []string
 }
 
 func (m *mockSessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	return m.runFunc(ctx, call)
+}
+
+func (m *mockSessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
+	return &AcceptedRun{sessionID: sessionID}
 }
 
 func (m *mockSessionAgent) Model() Model                        { return m.model }
@@ -35,11 +44,32 @@ func (m *mockSessionAgent) Cancel(sessionID string) {
 func (m *mockSessionAgent) CancelAll()                                  {}
 func (m *mockSessionAgent) IsSessionBusy(sessionID string) bool         { return false }
 func (m *mockSessionAgent) IsBusy() bool                                { return false }
+func (m *mockSessionAgent) WaitForIdle(ctx context.Context) error       { return nil }
 func (m *mockSessionAgent) QueuedPrompts(sessionID string) int          { return 0 }
 func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []string { return nil }
 func (m *mockSessionAgent) ClearQueue(sessionID string)                 {}
-func (m *mockSessionAgent) Summarize(context.Context, string, fantasy.ProviderOptions) error {
+func (m *mockSessionAgent) DropQueued(string, string) bool              { return false }
+func (m *mockSessionAgent) PromoteNextQueuedToBTW(string) bool          { return false }
+func (m *mockSessionAgent) CancelToolCalls(string) int                  { return 0 }
+func (m *mockSessionAgent) Summarize(context.Context, string, *Model, fantasy.ProviderOptions) error {
 	return nil
+}
+
+func (m *mockSessionAgent) RegenerateTitle(context.Context, string) error {
+	return nil
+}
+
+func (m *mockSessionAgent) SetGoal(sessionID, condition string) {}
+func (m *mockSessionAgent) ClearGoal(sessionID string)          {}
+func (m *mockSessionAgent) GoalStatus(sessionID string) (string, int, int, bool) {
+	return "", 0, 0, false
+}
+
+func (m *mockSessionAgent) AdvanceGoal(ctx context.Context, sessionID string) (bool, string) {
+	if m.advance != nil {
+		return m.advance(ctx, sessionID)
+	}
+	return false, ""
 }
 
 // newTestCoordinator creates a minimal coordinator for unit testing runSubAgent.
@@ -399,7 +429,11 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			model := Model{
-				CatwalkCfg: catwalk.Model{ID: "claude-opus-4-7", CanReason: true},
+				CatwalkCfg: catwalk.Model{
+					ID:              "claude-opus-4-7",
+					CanReason:       true,
+					ReasoningLevels: []string{"max"},
+				},
 				ModelCfg: config.SelectedModel{
 					Provider:        "test",
 					ReasoningEffort: "max",
@@ -415,6 +449,103 @@ func TestGetProviderOptionsReasoningEffort(t *testing.T) {
 			require.True(t, ok)
 			require.NotNil(t, parsed.Effort)
 			assert.Equal(t, anthropic.Effort("max"), *parsed.Effort)
+		})
+	}
+}
+
+func reasoningModel() Model {
+	return Model{
+		CatwalkCfg: catwalk.Model{
+			ID:              "some-model",
+			CanReason:       true,
+			ReasoningLevels: []string{"high"},
+		},
+		ModelCfg: config.SelectedModel{
+			Provider:        "test",
+			ReasoningEffort: "high",
+		},
+	}
+}
+
+func TestGetProviderOptionsOpenRouter(t *testing.T) {
+	opts := getProviderOptions(reasoningModel(), config.ProviderConfig{ID: "test", Type: catwalk.Type(openrouter.Name)})
+	raw, ok := opts[openrouter.Name]
+	require.True(t, ok)
+	parsed, ok := raw.(*openrouter.ProviderOptions)
+	require.True(t, ok)
+	require.NotNil(t, parsed.Reasoning)
+}
+
+func TestGetProviderOptionsVercel(t *testing.T) {
+	opts := getProviderOptions(reasoningModel(), config.ProviderConfig{ID: "test", Type: catwalk.Type(vercel.Name)})
+	raw, ok := opts[vercel.Name]
+	require.True(t, ok)
+	_, ok = raw.(*vercel.ProviderOptions)
+	require.True(t, ok)
+}
+
+func TestGetProviderOptionsGoogleThinkingConfig(t *testing.T) {
+	model := reasoningModel()
+	model.CatwalkCfg.ID = "gemini-3-pro"
+	opts := getProviderOptions(model, config.ProviderConfig{ID: "test", Type: catwalk.Type(google.Name)})
+	raw, ok := opts[google.Name]
+	require.True(t, ok)
+	parsed, ok := raw.(*google.ProviderOptions)
+	require.True(t, ok)
+	require.NotNil(t, parsed.ThinkingConfig)
+}
+
+func TestGetProviderOptionsRespectsExistingReasoning(t *testing.T) {
+	// When the user already set reasoning, we must not overwrite it.
+	model := reasoningModel()
+	model.ModelCfg.ProviderOptions = map[string]any{"reasoning": map[string]any{"effort": "low"}}
+	opts := getProviderOptions(model, config.ProviderConfig{ID: "test", Type: catwalk.Type(openrouter.Name)})
+	parsed := opts[openrouter.Name].(*openrouter.ProviderOptions)
+	require.NotNil(t, parsed.Reasoning)
+}
+
+func TestRunSubAgent_InheritsRunPermissionPolicy(t *testing.T) {
+	const providerID = "test-provider"
+	providerCfg := config.ProviderConfig{ID: providerID}
+
+	for _, policy := range []permission.SessionPolicy{
+		permission.SessionPolicyDeny,
+		permission.SessionPolicyAllow,
+		permission.SessionPolicyPrompt,
+		"",
+	} {
+		name := string(policy)
+		if name == "" {
+			name = "none"
+		}
+		t.Run(name, func(t *testing.T) {
+			env := testEnv(t)
+			coord := newTestCoordinator(t, env, providerID, providerCfg)
+
+			parent, err := env.sessions.Create(t.Context(), "Parent")
+			require.NoError(t, err)
+
+			var got permission.SessionPolicy
+			agent := newMockAgent(providerID, 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+				require.NotEqual(t, parent.ID, call.SessionID)
+				got = call.PermissionPolicy
+				return agentResultWithText("ok"), nil
+			})
+
+			ctx := t.Context()
+			if policy != "" {
+				ctx = permission.WithPolicy(ctx, policy)
+			}
+			_, err = coord.runSubAgent(ctx, subAgentParams{
+				Agent:          agent,
+				SessionID:      parent.ID,
+				AgentMessageID: "msg-" + name,
+				ToolCallID:     "call-" + name,
+				Prompt:         "child work",
+				SessionTitle:   "Child",
+			})
+			require.NoError(t, err)
+			require.Equal(t, policy, got)
 		})
 	}
 }

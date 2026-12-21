@@ -15,6 +15,7 @@ const (
 	MCPStateStarting
 	MCPStateConnected
 	MCPStateError
+	MCPStateNeedsAuth
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -33,6 +34,8 @@ func (s *MCPState) UnmarshalText(data []byte) error {
 		*s = MCPStateConnected
 	case "error":
 		*s = MCPStateError
+	case "needs auth":
+		*s = MCPStateNeedsAuth
 	default:
 		return fmt.Errorf("unknown mcp state: %s", data)
 	}
@@ -50,9 +53,17 @@ func (s MCPState) String() string {
 		return "connected"
 	case MCPStateError:
 		return "error"
+	case MCPStateNeedsAuth:
+		return "needs auth"
 	default:
 		return "unknown"
 	}
+}
+
+// PendingAuthServer describes an MCP server awaiting OAuth authorization.
+type PendingAuthServer struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
 }
 
 // MCPEventType represents the type of MCP event.
@@ -100,7 +111,7 @@ func (e MCPEvent) MarshalJSON() ([]byte, error) {
 			}
 			return ""
 		}(),
-		Alias: (Alias)(e),
+		Alias: Alias(e),
 	})
 }
 
@@ -111,7 +122,7 @@ func (e *MCPEvent) UnmarshalJSON(data []byte) error {
 		Error string `json:"error,omitempty"`
 		Alias
 	}{
-		Alias: (Alias)(*e),
+		Alias: Alias(*e),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -148,7 +159,7 @@ func (i MCPClientInfo) MarshalJSON() ([]byte, error) {
 			}
 			return ""
 		}(),
-		Alias: (Alias)(i),
+		Alias: Alias(i),
 	})
 }
 
@@ -159,7 +170,7 @@ func (i *MCPClientInfo) UnmarshalJSON(data []byte) error {
 		Error string `json:"error,omitempty"`
 		Alias
 	}{
-		Alias: (Alias)(*i),
+		Alias: Alias(*i),
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err

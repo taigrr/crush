@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // GenericToolMessageItem is a message item that represents an unknown tool call.
@@ -30,7 +30,7 @@ type GenericToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	cappedWidth := cappedMessageWidth(width)
+	cappedWidth := width
 	name := humanizedToolName(opts.ToolCall.Name)
 
 	if opts.IsPending() {
@@ -64,7 +64,7 @@ func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 	bodyWidth := cappedWidth - toolBodyLeftPaddingTotal
 
 	if opts.Result.Data != "" && strings.HasPrefix(opts.Result.MIMEType, "image/") {
-		body := sty.Tool.Body.Render(toolOutputImageContent(sty, opts.Result.Data, opts.Result.MIMEType))
+		body := toolOutputImageContent(sty, opts.ToolCall.ID, opts.Result.Data, opts.Result.MIMEType, opts.ImageConfig)
 		return joinToolParts(header, body)
 	}
 

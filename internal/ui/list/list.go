@@ -157,6 +157,39 @@ func (l *List) Len() int {
 	return len(l.items)
 }
 
+// TotalHeight returns the total height of all items in the list.
+func (l *List) TotalHeight() int {
+	total := 0
+	for idx := range l.items {
+		item := l.getItem(idx)
+		total += item.height
+		if l.gap > 0 && idx < len(l.items)-1 {
+			total += l.gap
+		}
+	}
+	return total
+}
+
+// ScrollPosition returns the index of the first visible item and the line
+// offset into it. Unlike Offset it is O(1) and does not render items.
+func (l *List) ScrollPosition() (offsetIdx, offsetLine int) {
+	return l.offsetIdx, l.offsetLine
+}
+
+// Offset returns the current scroll offset in lines from the top.
+func (l *List) Offset() int {
+	offset := 0
+	for idx := range l.offsetIdx {
+		item := l.getItem(idx)
+		offset += item.height
+		if l.gap > 0 && idx < len(l.items)-1 {
+			offset += l.gap
+		}
+	}
+	offset += l.offsetLine
+	return offset
+}
+
 // lastOffsetItem returns the index and line offsets of the last item that can
 // be partially visible in the viewport.
 func (l *List) lastOffsetItem() (int, int, int) {
@@ -638,7 +671,7 @@ func (l *List) ScrollToSelected() {
 
 	startIdx, endIdx := l.VisibleItemIndices()
 	if l.selectedIdx < startIdx {
-		// Selected item is above the visible range
+		// Selected item is above the visible range.
 		l.offsetIdx = l.selectedIdx
 		l.offsetLine = 0
 	} else if l.selectedIdx > endIdx {
@@ -661,6 +694,27 @@ func (l *List) ScrollToSelected() {
 			// All items fit in the viewport
 			l.ScrollToTop()
 		}
+	}
+	// Always clamp afterwards so a previously-pinned offset (e.g. from a
+	// scroll computed when the list height was zero) gets corrected once
+	// the real size is known. This is what keeps the picker viewport full
+	// when an initial selection was at the bottom of a not-yet-sized list.
+	l.clampOffsetToFillViewport()
+}
+
+// clampOffsetToFillViewport pulls the scroll offset back if the current
+// position would leave whitespace at the bottom of the viewport while there
+// are earlier items that could fill it. Together with the regular up/down
+// branches in ScrollToSelected this guarantees the viewport is always full
+// whenever the list has enough content.
+func (l *List) clampOffsetToFillViewport() {
+	if len(l.items) == 0 || l.height <= 0 {
+		return
+	}
+	lastIdx, lastLine, _ := l.lastOffsetItem()
+	if l.offsetIdx > lastIdx || (l.offsetIdx == lastIdx && l.offsetLine > lastLine) {
+		l.offsetIdx = lastIdx
+		l.offsetLine = lastLine
 	}
 }
 

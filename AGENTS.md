@@ -9,7 +9,7 @@ Gemini, Bedrock, Copilot, Hyper, MiniMax, Vercel, and more), integrates with
 LSPs for code intelligence, and supports extensibility via MCP servers and
 agent skills.
 
-The module path is `github.com/charmbracelet/crush`.
+The module path is `github.com/taigrr/crush`.
 
 ## Architecture
 
@@ -48,6 +48,12 @@ internal/
   pubsub/                          Internal pub/sub for cross-component messaging
   filetracker/                     Tracks files touched per session
   history/                         Prompt history
+  headless/                        Machine-readable contract for `crush run`, `crush session`, `crush mcp`
+    headlesstest/                  In-process server + scripted agent for end-to-end tests
+  mcpserver/                       `crush mcp`: Crush exposed to other agents as MCP tools
+  cluster/                         Node identity, pairing, mTLS, NATS mesh, telemetry, daemon install (docs/cluster.md)
+  transfer/                        Session + project bundles for moving jobs between nodes
+  replica/                         Single-owner row replication of sessions across nodes
 ```
 
 ### Key Dependency Roles
@@ -58,7 +64,8 @@ internal/
 - **`charm.land/bubbletea/v2`**: TUI framework powering the interactive UI.
 - **`charm.land/lipgloss/v2`**: Terminal styling.
 - **`charm.land/glamour/v2`**: Markdown rendering in the terminal.
-- **`charm.land/catwalk`**: Snapshot/golden-file testing for TUI components.
+- **`charm.land/catwalk`**: Community-supported catalog of Crush-compatible
+  models and provider configs.
 - **`sqlc`**: Generates Go code from SQL queries in `internal/db/sql/`.
 
 ### Key Patterns
@@ -83,17 +90,51 @@ internal/
   `HOOKS.md` for the user-facing protocol.
 - **CGO disabled**: builds with `CGO_ENABLED=0` and
   `GOEXPERIMENT=greenteagc`.
+- **Builtin skills**: `internal/skills/builtin/` contains skills like
+  `crush-config`, `crush-hooks`, and `jq`. When adding or changing config
+  options in `internal/config/`, update the `crush-config` skill to match.
+- **Help menu**: When adding a new global keybinding, always add it to
+  `FullHelp()` in `internal/ui/model/ui.go` so it appears in the Ctrl+G
+  help overlay.
+- **Swarm**: `internal/swarm/` derives per-session `color-animal`
+  identities from session UUIDs (`colorhash` + `animals`). Backend
+  cross-workspace routing lives in `internal/backend/swarm.go`; the
+  agent-facing tool is `internal/agent/tools/swarm.go` and is always
+  enabled. Sender identity is stamped by the
+  backend from the sender's session row (untrusted tool input is
+  overwritten) to prevent spoofing.
+
+- **Cluster**: sessions have a single owner (`sessions.owner_node`, NULL =
+  this node). Never write to a session owned elsewhere; replicas are
+  read-only and applied only from their owner (`internal/replica`). Node
+  traffic is mutual TLS from `internal/cluster`; see `docs/cluster.md`.
+
+- **Stop reason**: `sessions.stop_reason` records how the last turn
+  ended. `sessionAgent.Run` writes `running` when a turn starts and
+  `completed`/`user_canceled`/`error` when it ends; `app.New` turns any
+  leftover `running` into `interrupted` at startup (never auto-restarted).
+  The agent-facing `session` tool (`internal/agent/tools/session_control.go`)
+  reports status, cancels, and lists sessions cluster-wide; remote nodes
+  answer over the `crush.session.{status,cancel}.<node>` mesh subjects.
+
+- **Headless**: `internal/headless` owns the JSON result/event schema,
+  exit codes, and the watch/answer/status helpers shared by `crush run`,
+  `crush session {wait,status,answer,cancel}`, and `crush mcp`. Permission
+  modes are per-turn: `AgentMessage.PermissionPolicy` becomes
+  `SessionAgentCall.PermissionPolicy`, which `sessionAgent.Run` puts on the
+  turn's context (`permission.WithPolicy`). Anything a turn starts on its
+  behalf (sub-agents, background job notices, swarm sends) must carry the
+  policy along, and queued prompts are only folded into a turn with the same
+  policy. Exit codes are public API: never renumber them. User docs live in
+  `docs/headless.md`.
 
 ## Build/Test/Lint Commands
 
 - **Build**: `go build .` or `go run .`
 - **Test**: `task test` or `go test ./...` (run single test:
   `go test ./internal/llm/prompt -run TestGetContextFromPaths`)
-- **Update Golden Files**: `go test ./... -update` (regenerates `.golden`
-  files when test output changes)
-  - Update specific package:
-    `go test ./internal/tui/components/core -update` (in this case,
-    we're updating "core")
+- **Cluster e2e**: `task test:cluster` (two Docker nodes, see
+  `test/cluster/README.md`)
 - **Lint**: `task lint:fix`
 - **Format**: `task fmt` (`gofumpt -w .`)
 - **Modernize**: `task modernize` (runs `modernize` which makes code

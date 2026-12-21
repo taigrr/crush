@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // letterform represents a letterform. It can be stretched horizontally by
@@ -28,10 +28,40 @@ type Opts struct {
 	Width        int         // width of the rendered logo, used for truncation
 	Hyper        bool        // whether it is Crush or Hypercrush
 
+	// Edition, when non-empty, is centered within the top diagonal banner
+	// row, interrupting the field. It is colored with the title gradient
+	// reversed (TitleColorB -> TitleColorA).
+	Edition string
+
 	// When true, stretch a random letterform on each render. Has no effect in
 	// compact mode. Mainly for testing. In production you will want to cache
 	// the stretched letterform to keep the logo from jittering on resize.
 	Unstable bool
+}
+
+// fieldRow renders a single row of diagonal field characters of the given
+// width. When o.Edition is set and fits, the edition label is centered in
+// the row using the title gradient reversed (TitleColorB -> TitleColorA),
+// interrupting the diagonal banner. Otherwise a plain diagonal row is
+// returned.
+func fieldRow(base lipgloss.Style, o Opts, width int) string {
+	fg := func(c color.Color, s string) string {
+		return lipgloss.NewStyle().Foreground(c).Render(s)
+	}
+	if o.Edition == "" || width <= 0 {
+		return fg(o.FieldColor, strings.Repeat(diag, max(0, width)))
+	}
+	label := " " + o.Edition + " "
+	labelWidth := lipgloss.Width(label)
+	if labelWidth >= width {
+		return fg(o.FieldColor, strings.Repeat(diag, width))
+	}
+	left := (width - labelWidth) / 2
+	right := width - labelWidth - left
+	styledLabel := styles.ApplyForegroundGrad(base, label, o.TitleColorB, o.TitleColorA)
+	return fg(o.FieldColor, strings.Repeat(diag, left)) +
+		styledLabel +
+		fg(o.FieldColor, strings.Repeat(diag, right))
 }
 
 // Render renders the Crush logo. Set the argument to true to render the narrow
@@ -40,11 +70,6 @@ type Opts struct {
 // The compact argument determines whether it renders compact for the sidebar
 // or wider for the main pane.
 func Render(base lipgloss.Style, version string, compact bool, o Opts) string {
-	charm := "Charm™"
-	if !o.Hyper {
-		charm = " " + charm
-	}
-
 	fg := func(c color.Color, s string) string {
 		return lipgloss.NewStyle().Foreground(c).Render(s)
 	}
@@ -89,26 +114,32 @@ func Render(base lipgloss.Style, version string, compact bool, o Opts) string {
 	for r := range strings.SplitSeq(crush, "\n") {
 		fmt.Fprintln(b, styles.ApplyForegroundGrad(base, r, o.TitleColorA, o.TitleColorB))
 	}
-	crush = b.String()
+	crushLetterformsStyled := b.String() // styled letterforms only, no meta row
 
-	// Charm and version.
-	metaRowGap := 1
-	maxVersionWidth := crushWidth - lipgloss.Width(charm) - metaRowGap
-	version = ansi.Truncate(version, maxVersionWidth, "…") // truncate version if too long.
-	if o.Hyper && compact {
-		version += " "
+	// Compact (sidebar) layout:
+	// - one field row of diagonals
+	// - styled letterforms (3 rows)
+	// - version string (replaces the bottom diagonals)
+	// Charm™ is removed and the top duplicate field row is dropped to
+	// reclaim two rows of sidebar height for the cwd display.
+	if compact {
+		field := fieldRow(base, o, crushWidth)
+		versionStr := ansi.Truncate(version, crushWidth, "…")
+		versionRow := fg(o.VersionColor, versionStr)
+		crush = strings.TrimSpace(crushLetterformsStyled)
+		return strings.Join([]string{field, crush, versionRow, ""}, "\n")
 	}
+
+	// Wide layout retains the Charm™ + version meta row above the letterforms.
+	charm := "Charm™"
+	if !o.Hyper {
+		charm = " " + charm
+	}
+	maxVersionWidth := crushWidth - lipgloss.Width(charm) - 1
+	version = ansi.Truncate(version, maxVersionWidth, "…")
 	gap := max(0, crushWidth-lipgloss.Width(charm)-lipgloss.Width(version))
 	metaRow := fg(o.CharmColor, charm) + strings.Repeat(" ", gap) + fg(o.VersionColor, version)
-
-	// Join the meta row and big Crush title.
-	crush = strings.TrimSpace(metaRow + "\n" + crush)
-
-	// Narrow version. If this is Hypercrush, this is also a stacked version.
-	if compact {
-		field := fg(o.FieldColor, strings.Repeat(diag, crushWidth))
-		return strings.Join([]string{field, field, crush, field, ""}, "\n")
-	}
+	crush = strings.TrimSpace(metaRow + "\n" + crushLetterformsStyled)
 
 	fieldHeight := lipgloss.Height(crush)
 
@@ -128,6 +159,12 @@ func Render(base lipgloss.Style, version string, compact bool, o Opts) string {
 		width := rightWidth
 		if i >= stepDownAt {
 			width = rightWidth - (i - stepDownAt)
+		}
+		// Interrupt the top row of the right diagonal banner with the
+		// centered edition label; remaining rows stay plain diagonals.
+		if i == 0 {
+			fmt.Fprint(rightField, fieldRow(base, o, width), "\n")
+			continue
 		}
 		fmt.Fprint(rightField, fg(o.FieldColor, strings.Repeat(diag, width)), "\n")
 	}

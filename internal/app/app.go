@@ -3,45 +3,46 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"os"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/event"
-	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/format"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/log"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/shell"
-	"github.com/charmbracelet/crush/internal/skills"
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/update"
-	"github.com/charmbracelet/crush/internal/version"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/exp/charmtone"
-	"github.com/charmbracelet/x/term"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/agent"
+	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/checkpoint"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/db"
+	"github.com/taigrr/crush/internal/embedding"
+	"github.com/taigrr/crush/internal/filetracker"
+	"github.com/taigrr/crush/internal/fork"
+	"github.com/taigrr/crush/internal/history"
+	"github.com/taigrr/crush/internal/historysearch"
+	"github.com/taigrr/crush/internal/log"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/milestone"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/crush/internal/proto"
+	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/crush/internal/question"
+	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/sessionimport"
+	"github.com/taigrr/crush/internal/shell"
+	"github.com/taigrr/crush/internal/skills"
+	"github.com/taigrr/crush/internal/startuptrace"
+	"github.com/taigrr/crush/internal/update"
+	"github.com/taigrr/crush/internal/version"
+	"github.com/taigrr/crush/internal/worktree"
+	"github.com/taigrr/fantasy"
 )
 
 // UpdateAvailableMsg is sent when a new version is available.
@@ -52,33 +53,78 @@ type UpdateAvailableMsg struct {
 }
 
 type App struct {
+	// historyEmbedder replaces the configured embedder for history search
+	// (tests only, see SetHistoryEmbedderForTest).
+	historyEmbedder atomic.Pointer[embedding.Service]
+
 	Sessions    session.Service
 	Messages    message.Service
 	History     history.Service
 	Permissions permission.Service
+	Questions   question.Service
 	FileTracker filetracker.Service
+	Checkpoints checkpoint.Service
+	Worktrees   worktree.Service
+	Forks       fork.Service
+	Milestones  milestone.Service
+	embeddings  embedding.Service
 
 	AgentCoordinator agent.Coordinator
 
+	SessionImporter func(context.Context, sessionimport.Session) (sessionimport.Result, error)
+
 	LSPManager *lsp.Manager
 
+	Skills *skills.Manager
+
 	config *config.ConfigStore
+
+	dbConn *sql.DB
 
 	serviceEventsWG *sync.WaitGroup
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
 	tuiWG           *sync.WaitGroup
 
+	// workingDir is the effective working directory for tools and shell
+	// commands. For user-created linked worktrees this is the worktree
+	// cwd the user launched from, which may differ from
+	// config.WorkingDir() (the project root hosting .crush/).
+	workingDir string
+
 	// global context and cleanup functions
-	globalCtx          context.Context
-	cleanupFuncs       []func(context.Context) error
+	globalCtx    context.Context
+	cleanupFuncs []func(context.Context) error
+	// lsp tracks this workspace's LSP client states and events.
+	lsp                *lspStatus
 	agentNotifications *pubsub.Broker[notify.Notification]
+	// runCompletions is the authoritative per-run completion signal,
+	// emitted once per top-level agent turn after all message
+	// updates have been flushed. Bridged into app.events so SSE
+	// subscribers (notably `crush run` in client/server mode) can
+	// drive their exit on a deterministic, payload-bearing event
+	// instead of guessing from message finish parts.
+	runCompletions *pubsub.Broker[notify.RunComplete]
 }
 
-// New initializes a new application instance.
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore) (*App, error) {
+// New initializes a new application instance. skillsMgr carries the
+// per-workspace skill discovery results computed by the caller; the
+// caller is responsible for constructing it (typically via
+// backend.CreateWorkspace). workingDir is the effective working directory
+// for tools and shell commands; it may differ from store.WorkingDir() when
+// the client launched from a linked worktree (store.WorkingDir() is always
+// the project root hosting .crush/).
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, workingDir string) (*App, error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
+	// No turn can be running yet, so any leftover "running" marker means
+	// the previous server stopped mid-turn. Interrupted sessions are not
+	// restarted; callers find them via the session tool.
+	if ids, err := sessions.MarkInterrupted(ctx); err != nil {
+		slog.Warn("Failed to mark interrupted sessions", "error", err)
+	} else if len(ids) > 0 {
+		slog.Info("Marked interrupted sessions", "count", len(ids))
+	}
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
@@ -88,30 +134,135 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore) (*App, er
 		allowedTools = cfg.Permissions.AllowedTools
 	}
 
+	// store.WorkingDir() is the project root (hosting .crush/).
+	// workingDir (the parameter) is the effective cwd for tools — for
+	// user-created linked worktrees it is the worktree the user launched
+	// from, which may differ from the project root.
+	projectRoot := config.ProjectRoot(store.WorkingDir())
+
+	// Initialize checkpoint service for filesystem snapshots.
+	checkpointCfg := checkpoint.ServiceConfig{
+		ProjectDir: projectRoot,
+		Enabled:    cfg.Snapshots.IsEnabled(),
+	}
+	if cfg.Snapshots != nil {
+		checkpointCfg.Exclude = cfg.Snapshots.Exclude
+	}
+	if cfg.Worktree != nil {
+		for _, hook := range cfg.Worktree.PostCreate {
+			checkpointCfg.PostRestoreHooks = append(checkpointCfg.PostRestoreHooks, checkpoint.PostRestoreHook{
+				IfExists: hook.IfExists,
+				Run:      hook.Run,
+			})
+		}
+	}
+	endCheckpoint := startuptrace.Span("srv.app.checkpoint_service")
+	checkpoints, err := checkpoint.NewService(checkpointCfg, q, conn)
+	endCheckpoint()
+	if err != nil {
+		slog.Warn("Failed to initialize checkpoint service", "error", err)
+		// Continue without snapshots - it's not critical.
+		checkpoints, _ = checkpoint.NewService(checkpoint.ServiceConfig{Enabled: false}, q, conn)
+	}
+
+	// Initialize worktree service.
+	worktreeCfg := worktree.ServiceConfig{
+		ProjectDir: projectRoot,
+		Enabled:    cfg.Worktree.IsEnabled(),
+	}
+	if cfg.Worktree != nil {
+		worktreeCfg.PostCreateHooks = cfg.Worktree.PostCreate
+	}
+	endWorktree := startuptrace.Span("srv.app.worktree_service")
+	worktrees, err := worktree.NewService(worktreeCfg, q, conn, checkpoints)
+	endWorktree()
+	if err != nil {
+		slog.Warn("Failed to initialize worktree service", "error", err)
+		worktrees, _ = worktree.NewService(worktree.ServiceConfig{Enabled: false}, q, conn, checkpoints)
+	}
+
+	// Initialize fork service.
+	forks := fork.NewService(q, conn, sessions, messages, checkpoints, worktrees)
+
 	app := &App{
 		Sessions:    sessions,
 		Messages:    messages,
 		History:     files,
 		Permissions: permission.NewPermissionService(store.WorkingDir(), skipPermissionsRequests, allowedTools),
+		Questions:   question.NewQuestionService(),
 		FileTracker: filetracker.NewService(q),
-		LSPManager:  lsp.NewManager(store),
+		Checkpoints: checkpoints,
+		Worktrees:   worktrees,
+		Forks:       forks,
+		Milestones:  milestone.NewService(conn, q),
+		SessionImporter: func(ctx context.Context, imported sessionimport.Session) (sessionimport.Result, error) {
+			result, err := sessionimport.Import(ctx, conn, imported)
+			if err != nil {
+				return result, err
+			}
+			if result.Imported > 0 {
+				sessions.NotifyImported(ctx, result.ID, result.Imported == result.Messages)
+			}
+			return result, nil
+		},
+		embeddings: embedding.Build(q, store.EmbeddingParams()),
+		LSPManager: lsp.NewManager(store),
+		Skills:     skillsMgr,
 
-		globalCtx: ctx,
+		workingDir: workingDir,
+		globalCtx:  ctx,
 
 		config: store,
+		dbConn: conn,
 
 		events:             pubsub.NewBroker[tea.Msg](),
 		serviceEventsWG:    &sync.WaitGroup{},
+		lsp:                newLSPStatus(),
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
+		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
 	app.setupEvents()
 
+	// Backfill swarm identities for any legacy sessions that predate
+	// the color/animal columns, and keep new sessions in sync via a
+	// pubsub subscription so identity is assigned before the target
+	// can be addressed. Wired onto app.eventsCtx / serviceEventsWG so
+	// the subscriber exits cleanly on Shutdown; backfill uses a
+	// background context so a quick shutdown of the caller
+	// (tests, short-lived subcommands) doesn't cancel the initial
+	// scan mid-way. Subscribing happens synchronously here so any
+	// session.Create that fires before the receiver goroutine
+	// starts is still buffered by the broker.
+	sessionEvents := app.Sessions.Subscribe(app.eventsCtx)
+	app.serviceEventsWG.Go(func() {
+		app.assignSwarmIdentityOnCreate(app.eventsCtx, sessionEvents)
+	})
+	app.serviceEventsWG.Go(func() {
+		// Detached from eventsCtx so shutdown does not abort the scan
+		// mid-way, but tracked on serviceEventsWG so it finishes before
+		// the database is released, and bounded so it cannot stall
+		// shutdown indefinitely.
+		backfillCtx, cancel := context.WithTimeout(context.WithoutCancel(app.eventsCtx), swarmBackfillTimeout)
+		defer cancel()
+		if err := app.backfillSwarmIdentities(backfillCtx); err != nil {
+			slog.Warn("Swarm identity backfill failed", "error", err)
+		}
+	})
+
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
 
+	// Arm initialization synchronously before launching it so WaitForInit
+	// blocks for the in-flight init instead of racing the goroutine and
+	// returning before any MCP tools register.
+	mcp.ArmInit()
 	go mcp.Initialize(ctx, app.Permissions, store)
+
+	// Embed messages in the background for hybrid history search. No-op
+	// when no embedder is configured.
+	go historysearch.RunIndexer(ctx, app.Messages, app.embeddings)
 
 	// Release the shared database connection on shutdown. The pool
 	// closes the underlying *sql.DB when the last reference is released.
@@ -134,20 +285,158 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore) (*App, er
 	// Set up callback for LSP state updates.
 	app.LSPManager.SetCallback(func(name string, client *lsp.Client) {
 		if client == nil {
-			updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
+			app.lsp.updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
 			return
 		}
-		client.SetDiagnosticsCallback(updateLSPDiagnostics)
-		updateLSPState(name, client.GetServerState(), nil, client, 0)
+		client.SetDiagnosticsCallback(app.lsp.updateLSPDiagnostics)
+		var warn error
+		if client.GetServerState() == lsp.StateWarn {
+			warn = errors.New(client.RootWarning())
+		}
+		app.lsp.updateLSPState(name, client.GetServerState(), warn, client, 0)
 	})
 	go app.LSPManager.TrackConfigured()
 
+	// Validate worktree state on startup.
+	// It shells out to git, so it runs in the background rather than
+	// delaying the workspace; tracked so it finishes before shutdown
+	// releases the database.
+	if worktrees != nil && worktrees.IsEnabled() {
+		app.serviceEventsWG.Go(func() {
+			if err := worktrees.ValidateState(app.eventsCtx); err != nil {
+				slog.Warn("Worktree validation failed", "error", err)
+			}
+		})
+	}
+
 	return app, nil
+}
+
+// WorkingDir returns the effective working directory for tools and shell
+// commands. For user-created linked worktrees this is the cwd the user
+// launched from, which may differ from config.WorkingDir() (the project
+// root hosting .crush/).
+func (app *App) WorkingDir() string {
+	return cmp.Or(app.workingDir, app.config.WorkingDir())
 }
 
 // Config returns the pure-data configuration.
 func (app *App) Config() *config.Config {
 	return app.config.Config()
+}
+
+// BackfillEmbeddings embeds every past message that lacks a vector under
+// the active embedding model. It builds a fresh embedding service from
+// the current config (rather than the long-lived startup service) so it
+// is correct even after the embedder was changed mid-session. Returns
+// the number of messages embedded; a no-op (0) when no embedder is
+// configured.
+func (app *App) BackfillEmbeddings(ctx context.Context) (int, error) {
+	emb := embedding.Build(db.New(app.dbConn), app.config.EmbeddingParams())
+	return historysearch.Backfill(ctx, app.Messages, app.Sessions, emb, nil)
+}
+
+// PendingEmbeddingCount reports how many past messages would be embedded
+// by BackfillEmbeddings. Zero when no embedder is configured.
+func (app *App) PendingEmbeddingCount(ctx context.Context) (int, error) {
+	emb := embedding.Build(db.New(app.dbConn), app.config.EmbeddingParams())
+	return historysearch.PendingCount(ctx, app.Messages, app.Sessions, emb)
+}
+
+// EmbeddingStatus reports the embedding index state for the sidebar
+// progress display: whether an embedder is configured, how many messages
+// are embedded under the active model, and the total embeddable count.
+func (app *App) EmbeddingStatus(ctx context.Context) (proto.EmbeddingStatus, error) {
+	emb := embedding.Build(db.New(app.dbConn), app.config.EmbeddingParams())
+	if !emb.Enabled() {
+		return proto.EmbeddingStatus{}, nil
+	}
+	embedded, _, err := emb.Counts(ctx)
+	if err != nil {
+		return proto.EmbeddingStatus{}, err
+	}
+	pending, err := historysearch.PendingCount(ctx, app.Messages, app.Sessions, emb)
+	if err != nil {
+		return proto.EmbeddingStatus{}, err
+	}
+	return proto.EmbeddingStatus{
+		Enabled:  true,
+		Embedded: int(embedded),
+		Total:    int(embedded) + pending,
+	}, nil
+}
+
+// HistorySource is this workspace as a history search source, tagged
+// with root.
+func (app *App) HistorySource(root string) historysearch.Source {
+	return historysearch.Source{
+		Root:     root,
+		Messages: app.Messages,
+		Sessions: app.Sessions,
+		Emb:      app.historyEmbedding(),
+	}
+}
+
+func (app *App) historyEmbedding() embedding.Service {
+	if e := app.historyEmbedder.Load(); e != nil {
+		return *e
+	}
+	return embedding.Build(db.New(app.dbConn), app.config.EmbeddingParams())
+}
+
+// SetHistoryEmbedderForTest makes history search use an embedder built
+// from params over this workspace's database, with model as its
+// embedding model, and returns it (so a test can store vectors).
+func (app *App) SetHistoryEmbedderForTest(params embedding.Params, model fantasy.EmbeddingModel) embedding.Service {
+	e := embedding.Build(db.New(app.dbConn), params)
+	embedding.SetModelForTest(e, model)
+	app.historyEmbedder.Store(&e)
+	return e
+}
+
+// SearchHistory runs the hybrid (substring + semantic) history search
+// over this workspace through [historysearch.SearchAcross], the same
+// search, ranking, and limits as the cross-workspace search and `crush
+// search`. Hits carry no workspace tag; the backend stamps it.
+func (app *App) SearchHistory(ctx context.Context, params proto.SearchHistoryParams) (proto.SearchHistoryResult, error) {
+	sessionLimit, candidateLimit := historysearch.ResolveLimits(params.Limit)
+	res, err := historysearch.SearchAcross(ctx, []historysearch.Source{app.HistorySource("")}, params.Query,
+		historysearch.Scope(params.Scope), params.Semantic, candidateLimit, sessionLimit)
+	if err != nil {
+		return proto.SearchHistoryResult{}, err
+	}
+	return HistoryResultToProto(res, nil), nil
+}
+
+// HistoryResultToProto converts a history search result to its wire
+// form. workspaceID maps a hit's root to a workspace ID (nil or "" leaves
+// it empty).
+func HistoryResultToProto(res historysearch.CrossResult, workspaceID func(root string) string) proto.SearchHistoryResult {
+	hits := make([]proto.SessionHit, 0, len(res.Hits))
+	for _, h := range res.Hits {
+		hit := proto.SessionHit{
+			SessionID:     h.SessionID,
+			SessionTitle:  h.SessionTitle,
+			WorkspaceRoot: h.Root,
+			Score:         h.Score,
+			Match:         string(h.Match),
+			Snippet:       h.Snippet,
+			MessageID:     h.MessageID,
+			Role:          h.Role,
+			CreatedAt:     h.CreatedAt,
+		}
+		if workspaceID != nil {
+			hit.WorkspaceID = workspaceID(h.Root)
+		}
+		hits = append(hits, hit)
+	}
+	return proto.SearchHistoryResult{
+		Hits:           hits,
+		Total:          res.Total,
+		SemanticUsed:   res.SemanticUsed,
+		Mode:           string(res.Mode),
+		FallbackReason: string(res.FallbackReason),
+	}
 }
 
 // Store returns the config store.
@@ -171,265 +460,51 @@ func (app *App) AgentNotifications() *pubsub.Broker[notify.Notification] {
 	return app.agentNotifications
 }
 
-// resolveSession resolves which session to use for a non-interactive run
-// If continueSessionID is set, it looks up that session by ID
-// If useLast is set, it returns the most recently updated top-level session
-// Otherwise, it creates a new session
-func (app *App) resolveSession(ctx context.Context, continueSessionID string, useLast bool) (session.Session, error) {
-	switch {
-	case continueSessionID != "":
-		if app.Sessions.IsAgentToolSession(continueSessionID) {
-			return session.Session{}, fmt.Errorf("cannot continue an agent tool session: %s", continueSessionID)
-		}
-		sess, err := app.Sessions.Get(ctx, continueSessionID)
-		if err != nil {
-			return session.Session{}, fmt.Errorf("session not found: %s", continueSessionID)
-		}
-		if sess.ParentSessionID != "" {
-			return session.Session{}, fmt.Errorf("cannot continue a child session: %s", continueSessionID)
-		}
-		return sess, nil
-
-	case useLast:
-		sess, err := app.Sessions.GetLast(ctx)
-		if err != nil {
-			return session.Session{}, fmt.Errorf("no sessions found to continue")
-		}
-		return sess, nil
-
-	default:
-		return app.Sessions.Create(ctx, agent.DefaultSessionName)
-	}
+// RunCompletions returns the broker for the authoritative per-run
+// terminal RunComplete events. The dispatcher (backend.runAgent) uses
+// it to emit a reliable terminal event when a run fails before the
+// coordinator could publish one of its own.
+func (app *App) RunCompletions() *pubsub.Broker[notify.RunComplete] {
+	return app.runCompletions
 }
 
-// RunNonInteractive runs the application in non-interactive mode with the
-// given prompt, printing to stdout.
-func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel string, hideSpinner bool, continueSessionID string, useLast bool) error {
-	slog.Info("Running in non-interactive mode")
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	if largeModel != "" || smallModel != "" {
-		if err := app.overrideModelsForNonInteractive(ctx, largeModel, smallModel); err != nil {
-			return fmt.Errorf("failed to override models: %w", err)
-		}
+// ArchiveSession archives a session and deletes its snapshot refs to allow GC.
+func (app *App) ArchiveSession(ctx context.Context, sessionID string) error {
+	// Delete snapshot refs first so git objects become unreachable.
+	if err := app.Checkpoints.DeleteSessionSnapshots(ctx, sessionID); err != nil {
+		slog.Warn("Failed to delete session snapshots during archive", "session_id", sessionID, "error", err)
+		// Continue with archiving even if snapshot deletion fails.
 	}
 
-	var (
-		spinner   *format.Spinner
-		stdoutTTY bool
-		stderrTTY bool
-		stdinTTY  bool
-		progress  bool
-	)
-
-	if f, ok := output.(*os.File); ok {
-		stdoutTTY = term.IsTerminal(f.Fd())
-	}
-	stderrTTY = term.IsTerminal(os.Stderr.Fd())
-	stdinTTY = term.IsTerminal(os.Stdin.Fd())
-	progress = app.config.Config().Options.Progress == nil || *app.config.Config().Options.Progress
-
-	if !hideSpinner && stderrTTY {
-		t := styles.ThemeForProvider(app.config.Config().Models[config.SelectedModelTypeLarge].Provider)
-
-		// Detect background color to set the appropriate color for the
-		// spinner's 'Generating...' text. Without this, that text would be
-		// unreadable in light terminals.
-		hasDarkBG := true
-		if f, ok := output.(*os.File); ok && stdinTTY && stdoutTTY {
-			hasDarkBG = lipgloss.HasDarkBackground(os.Stdin, f)
-		}
-		defaultFG := lipgloss.LightDark(hasDarkBG)(charmtone.Pepper, t.WorkingLabelColor)
-
-		spinner = format.NewSpinner(ctx, cancel, anim.Settings{
-			Size:        10,
-			Label:       "Generating",
-			LabelColor:  defaultFG,
-			GradColorA:  t.WorkingGradFromColor,
-			GradColorB:  t.WorkingGradToColor,
-			CycleColors: true,
-		})
-		spinner.Start()
+	// Mark the session as archived.
+	if err := app.Sessions.Archive(ctx, sessionID); err != nil {
+		return fmt.Errorf("archiving session: %w", err)
 	}
 
-	// Helper function to stop spinner once.
-	stopSpinner := func() {
-		if !hideSpinner && spinner != nil {
-			spinner.Stop()
-			spinner = nil
-		}
+	return nil
+}
+
+// MarkSessionSeen bumps the session's LastSeenAt so its derived unread
+// state (LastFinishedAt > LastSeenAt) clears. Unlike SetCurrentSession's
+// implicit mark-seen, this targets an arbitrary (possibly non-current)
+// session in this workspace.
+func (app *App) MarkSessionSeen(ctx context.Context, sessionID string) error {
+	if err := app.Sessions.MarkSeen(ctx, sessionID); err != nil {
+		return fmt.Errorf("marking session seen: %w", err)
 	}
-
-	// Wait for MCP initialization to complete before reading MCP tools.
-	if err := mcp.WaitForInit(ctx); err != nil {
-		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
-	}
-
-	// force update of agent models before running so mcp tools are loaded
-	app.AgentCoordinator.UpdateModels(ctx)
-
-	defer stopSpinner()
-
-	sess, err := app.resolveSession(ctx, continueSessionID, useLast)
-	if err != nil {
-		return fmt.Errorf("failed to create session for non-interactive mode: %w", err)
-	}
-
-	if continueSessionID != "" || useLast {
-		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
-	} else {
-		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
-	}
-
-	// Automatically approve all permission requests for this non-interactive
-	// session.
-	app.Permissions.AutoApproveSession(sess.ID)
-
-	type response struct {
-		result *fantasy.AgentResult
-		err    error
-	}
-	done := make(chan response, 1)
-
-	go func(ctx context.Context, sessionID, prompt string) {
-		result, err := app.AgentCoordinator.Run(ctx, sess.ID, prompt)
-		if err != nil {
-			done <- response{
-				err: fmt.Errorf("failed to start agent processing stream: %w", err),
-			}
-			return
-		}
-		done <- response{
-			result: result,
-		}
-	}(ctx, sess.ID, prompt)
-
-	messageEvents := app.Messages.Subscribe(ctx)
-	messageReadBytes := make(map[string]int)
-	var printed bool
-
-	defer func() {
-		if progress && stderrTTY {
-			_, _ = fmt.Fprintf(os.Stderr, ansi.ResetProgressBar)
-		}
-
-		// Always print a newline at the end. If output is a TTY this will
-		// prevent the prompt from overwriting the last line of output.
-		_, _ = fmt.Fprintln(output)
-	}()
-
-	for {
-		if progress && stderrTTY {
-			// HACK: Reinitialize the terminal progress bar on every iteration
-			// so it doesn't get hidden by the terminal due to inactivity.
-			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
-		}
-
-		select {
-		case result := <-done:
-			stopSpinner()
-			if result.err != nil {
-				if errors.Is(result.err, context.Canceled) || errors.Is(result.err, agent.ErrRequestCancelled) {
-					slog.Debug("Non-interactive: agent processing cancelled", "session_id", sess.ID)
-					return nil
-				}
-				return fmt.Errorf("agent processing failed: %w", result.err)
-			}
-			return nil
-
-		case event := <-messageEvents:
-			msg := event.Payload
-			if msg.SessionID == sess.ID && msg.Role == message.Assistant && len(msg.Parts) > 0 {
-				stopSpinner()
-
-				content := msg.Content().String()
-				readBytes := messageReadBytes[msg.ID]
-
-				if len(content) < readBytes {
-					slog.Error("Non-interactive: message content is shorter than read bytes", "message_length", len(content), "read_bytes", readBytes)
-					return fmt.Errorf("message content is shorter than read bytes: %d < %d", len(content), readBytes)
-				}
-
-				part := content[readBytes:]
-				// Trim leading whitespace. Sometimes the LLM includes leading
-				// formatting and intentation, which we don't want here.
-				if readBytes == 0 {
-					part = strings.TrimLeft(part, " \t")
-				}
-				// Ignore initial whitespace-only messages.
-				if printed || strings.TrimSpace(part) != "" {
-					printed = true
-					fmt.Fprint(output, part)
-				}
-				messageReadBytes[msg.ID] = len(content)
-			}
-
-		case <-ctx.Done():
-			stopSpinner()
-			return ctx.Err()
-		}
-	}
+	return nil
 }
 
 func (app *App) UpdateAgentModel(ctx context.Context) error {
 	if app.AgentCoordinator == nil {
 		return fmt.Errorf("agent configuration is missing")
 	}
-	return app.AgentCoordinator.UpdateModels(ctx)
-}
-
-// overrideModelsForNonInteractive parses the model strings and temporarily
-// overrides the model configurations, then rebuilds the agent.
-// Format: "model-name" (searches all providers) or "provider/model-name".
-// Model matching is case-insensitive.
-// If largeModel is provided but smallModel is not, the small model defaults to
-// the provider's default small model.
-func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel, smallModel string) error {
-	providers := app.config.Config().Providers.Copy()
-
-	largeMatches, smallMatches, err := findModels(providers, largeModel, smallModel)
-	if err != nil {
-		return err
-	}
-
-	var largeProviderID string
-
-	// Override large model.
-	if largeModel != "" {
-		found, err := validateMatches(largeMatches, largeModel, "large")
-		if err != nil {
-			return err
-		}
-		largeProviderID = found.provider
-		slog.Info("Overriding large model for non-interactive run", "provider", found.provider, "model", found.modelID)
-		app.config.Config().Models[config.SelectedModelTypeLarge] = config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}
-	}
-
-	// Override small model.
-	switch {
-	case smallModel != "":
-		found, err := validateMatches(smallMatches, smallModel, "small")
-		if err != nil {
-			return err
-		}
-		slog.Info("Overriding small model for non-interactive run", "provider", found.provider, "model", found.modelID)
-		app.config.Config().Models[config.SelectedModelTypeSmall] = config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}
-
-	case largeModel != "":
-		// No small model specified, but large model was - use provider's default.
-		smallCfg := app.GetDefaultSmallModel(largeProviderID)
-		app.config.Config().Models[config.SelectedModelTypeSmall] = smallCfg
-	}
-
-	return app.AgentCoordinator.UpdateModels(ctx)
+	// Apply when idle: if the agent is mid-run, a server-side goroutine
+	// blocks until it finishes and then applies, so the model/reasoning
+	// change takes effect before the next user message instead of erroring
+	// with "agent busy". Returns immediately so the RPC doesn't hang.
+	_, err := app.AgentCoordinator.UpdateModelsWhenIdle(ctx)
+	return err
 }
 
 // GetDefaultSmallModel returns the default small model for the given
@@ -473,15 +548,21 @@ func (app *App) GetDefaultSmallModel(providerID string) config.SelectedModel {
 func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
-	setupSubscriber(ctx, app.serviceEventsWG, "sessions", app.Sessions.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "messages", app.Messages.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "permissions", app.Permissions.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "permissions-notifications", app.Permissions.SubscribeNotifications, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "history", app.History.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "agent-notifications", app.agentNotifications.Subscribe, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "mcp", mcp.SubscribeEvents, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "lsp", SubscribeLSPEvents, app.events)
-	setupSubscriber(ctx, app.serviceEventsWG, "skills", skills.SubscribeEvents, app.events)
+	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
+	app.subscribe(ctx, "messages", app.Messages.Subscribe)
+	app.subscribe(ctx, "permissions", app.Permissions.Subscribe)
+	app.subscribe(ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
+	app.subscribe(ctx, "questions", app.Questions.Subscribe)
+	app.subscribe(ctx, "questions-notifications", app.Questions.SubscribeNotifications)
+	app.subscribe(ctx, "history", app.History.Subscribe)
+	app.subscribe(ctx, "fork-progress", app.Forks.SubscribeProgress)
+	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
+	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
+	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
+	app.subscribe(ctx, "lsp", app.SubscribeLSPEvents)
+	if app.Skills != nil {
+		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)
+	}
 	cleanupFunc := func(context.Context) error {
 		cancel()
 		app.serviceEventsWG.Wait()
@@ -491,15 +572,20 @@ func (app *App) setupEvents() {
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
-func setupSubscriber[T any](
+// subscribe fans a service's event stream into the shared app.events
+// broker on app.serviceEventsWG, re-publishing each upstream event as a
+// tea.Msg. The goroutine exits when ctx is cancelled or the upstream
+// channel closes. It is a generic method (Go 1.27) so it can live in the
+// App namespace while still inferring the upstream event type T.
+func (app *App) subscribe[T any](
 	ctx context.Context,
-	wg *sync.WaitGroup,
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
-	broker *pubsub.Broker[tea.Msg],
 ) {
-	wg.Go(func() {
-		subCh := subscriber(ctx)
+	// Subscribe before returning so events published right after setup
+	// are not lost while the fan-in goroutine is still being scheduled.
+	subCh := subscriber(ctx)
+	app.serviceEventsWG.Go(func() {
 		for {
 			select {
 			case event, ok := <-subCh:
@@ -507,7 +593,39 @@ func setupSubscriber[T any](
 					slog.Debug("Subscription channel closed", "name", name)
 					return
 				}
-				broker.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+				app.events.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+			case <-ctx.Done():
+				slog.Debug("Subscription cancelled", "name", name)
+				return
+			}
+		}
+	})
+}
+
+// subscribeMustDeliver is the bounded-blocking fan-in variant of
+// [App.subscribe]: it re-publishes upstream events onto the shared
+// app.events broker using PublishMustDeliver instead of Publish. Use
+// this for terminal events that subscribers cannot tolerate losing —
+// notably RunComplete, which is the authoritative end-of-run signal
+// for `crush run`. A lossy fan-in here can drop the only terminal
+// event and hang non-interactive clients waiting on it.
+func (app *App) subscribeMustDeliver[T any](
+	ctx context.Context,
+	name string,
+	subscriber func(context.Context) <-chan pubsub.Event[T],
+) {
+	// Subscribe before returning so events published right after setup
+	// are not lost while the fan-in goroutine is still being scheduled.
+	subCh := subscriber(ctx)
+	app.serviceEventsWG.Go(func() {
+		for {
+			select {
+			case event, ok := <-subCh:
+				if !ok {
+					slog.Debug("Subscription channel closed", "name", name)
+					return
+				}
+				app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
 			case <-ctx.Done():
 				slog.Debug("Subscription cancelled", "name", name)
 				return
@@ -517,6 +635,7 @@ func setupSubscriber[T any](
 }
 
 func (app *App) InitCoderAgent(ctx context.Context) error {
+	defer startuptrace.Span("srv.app.init_coder_agent")()
 	coderAgentCfg := app.config.Config().Agents[config.AgentCoder]
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
@@ -527,11 +646,19 @@ func (app *App) InitCoderAgent(ctx context.Context) error {
 		app.config,
 		app.Sessions,
 		app.Messages,
+		app.Checkpoints,
 		app.Permissions,
+		app.Questions,
 		app.History,
 		app.FileTracker,
+		app.Milestones,
 		app.LSPManager,
+		app.embeddings,
 		app.agentNotifications,
+		app.runCompletions,
+		app.Skills,
+		app.Worktrees,
+		app.workingDir,
 	)
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -603,7 +730,6 @@ func (app *App) Shutdown() {
 
 	// Send exit event
 	wg.Go(func() {
-		event.AppExited()
 	})
 
 	// Kill all background shells.
@@ -643,4 +769,9 @@ func (app *App) checkForUpdates(ctx context.Context) {
 		LatestVersion:  info.Latest,
 		IsDevelopment:  info.IsDevelopment(),
 	})
+}
+
+// DB returns the workspace database connection.
+func (app *App) DB() *sql.DB {
+	return app.dbConn
 }

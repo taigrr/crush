@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -11,10 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
-	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
-	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/fantasy"
 )
 
 const (
@@ -30,19 +30,7 @@ var fetchDescriptionTpl = template.Must(
 		Parse(string(fetchDescriptionTmpl)),
 )
 
-type fetchDescriptionData struct {
-	GhAvailable    bool
-	MaxFetchSizeKB int
-}
-
-func fetchDescription() string {
-	return renderTemplate(fetchDescriptionTpl, fetchDescriptionData{
-		GhAvailable:    ghAvailable,
-		MaxFetchSizeKB: MaxFetchSize / 1024,
-	})
-}
-
-func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+func NewFetchTool(permissions permission.Service, workingDir WorkingDirFunc, client *http.Client) fantasy.AgentTool {
 	if client == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.MaxIdleConns = 100
@@ -57,7 +45,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 	return fantasy.NewParallelAgentTool(
 		FetchToolName,
-		fetchDescription(),
+		FirstLineDescription([]byte(RenderToolDescription(fetchDescriptionTpl))),
 		func(ctx context.Context, params FetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.URL == "" {
 				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
@@ -74,13 +62,14 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
+				return fantasy.NewTextErrorResponse("session ID is required for fetching a URL"), nil
 			}
 
-			p, err := permissions.Request(ctx,
+			p, err := permissions.Request(
+				ctx,
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
-					Path:        workingDir,
+					Path:        workingDir(ctx),
 					ToolCallID:  call.ID,
 					ToolName:    FetchToolName,
 					Action:      "fetch",
@@ -111,14 +100,17 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 			req, err := http.NewRequestWithContext(requestCtx, "GET", params.URL, nil)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create request: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to create request: %s", err)), nil
 			}
 
 			req.Header.Set("User-Agent", "crush/1.0")
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to fetch URL: %w", err)
+				if ctx.Err() != nil {
+					return fantasy.ToolResponse{}, ctx.Err()
+				}
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to fetch URL: %s", err)), nil
 			}
 			defer resp.Body.Close()
 
@@ -128,6 +120,9 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 			body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchSize))
 			if err != nil {
+				if ctx.Err() != nil {
+					return fantasy.ToolResponse{}, ctx.Err()
+				}
 				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
 			}
 
@@ -139,52 +134,73 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 			}
 			contentType := resp.Header.Get("Content-Type")
 
-			switch format {
-			case "text":
-				if strings.Contains(contentType, "text/html") {
-					text, err := extractTextFromHTML(content)
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to extract text from HTML: " + err.Error()), nil
-					}
-					content = text
-				}
-
-			case "markdown":
-				if strings.Contains(contentType, "text/html") {
-					markdown, err := convertHTMLToMarkdown(content)
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to convert HTML to Markdown: " + err.Error()), nil
-					}
-					content = markdown
-				}
-
-				content = "```\n" + content + "\n```"
-
-			case "html":
-				// return only the body of the HTML document
-				if strings.Contains(contentType, "text/html") {
-					doc, err := goquery.NewDocumentFromReader(strings.NewReader(content))
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to parse HTML: " + err.Error()), nil
-					}
-					body, err := doc.Find("body").Html()
-					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to extract body from HTML: " + err.Error()), nil
-					}
-					if body == "" {
-						return fantasy.NewTextErrorResponse("No body content found in HTML"), nil
-					}
-					content = "<html>\n<body>\n" + body + "\n</body>\n</html>"
-				}
-			}
-			// truncate content if it exceeds max read size
-			if int64(len(content)) >= MaxFetchSize {
-				content = content[:MaxFetchSize]
-				content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
+			content, err = formatFetchContent(content, contentType, format)
+			if err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
 			return fantasy.NewTextResponse(content), nil
-		})
+		},
+	)
+}
+
+// formatFetchContent transforms a fetched body into the requested output
+// format (text, markdown, or html) and truncates it to MaxFetchSize.
+//
+// Truncation is applied to the core content before markdown fences are
+// added, so the closing fence is never stripped by the size cap.
+func formatFetchContent(content, contentType, format string) (string, error) {
+	isHTML := strings.Contains(contentType, "text/html")
+
+	switch format {
+	case "text":
+		if isHTML {
+			text, err := extractTextFromHTML(content)
+			if err != nil {
+				return "", fmt.Errorf("failed to extract text from HTML: %w", err)
+			}
+			content = text
+		}
+		content = truncateFetchContent(content)
+
+	case "markdown":
+		if isHTML {
+			markdown, err := ConvertHTMLToMarkdown(content)
+			if err != nil {
+				return "", fmt.Errorf("failed to convert HTML to Markdown: %w", err)
+			}
+			content = markdown
+		}
+		content = "```\n" + truncateFetchContent(content) + "\n```"
+
+	case "html":
+		if isHTML {
+			doc, err := goquery.NewDocumentFromReader(strings.NewReader(content))
+			if err != nil {
+				return "", fmt.Errorf("failed to parse HTML: %w", err)
+			}
+			body, err := doc.Find("body").Html()
+			if err != nil {
+				return "", fmt.Errorf("failed to extract body from HTML: %w", err)
+			}
+			if body == "" {
+				return "", errors.New("no body content found in HTML")
+			}
+			content = "<html>\n<body>\n" + body + "\n</body>\n</html>"
+		}
+		content = truncateFetchContent(content)
+	}
+
+	return content, nil
+}
+
+// truncateFetchContent caps content at MaxFetchSize, appending a notice when
+// truncation occurs.
+func truncateFetchContent(content string) string {
+	if len(content) <= MaxFetchSize {
+		return content
+	}
+	return content[:MaxFetchSize] + fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
 }
 
 func extractTextFromHTML(html string) (string, error) {
@@ -197,15 +213,4 @@ func extractTextFromHTML(html string) (string, error) {
 	text = strings.Join(strings.Fields(text), " ")
 
 	return text, nil
-}
-
-func convertHTMLToMarkdown(html string) (string, error) {
-	converter := md.NewConverter("", true, nil)
-
-	markdown, err := converter.ConvertString(html)
-	if err != nil {
-		return "", err
-	}
-
-	return markdown, nil
 }

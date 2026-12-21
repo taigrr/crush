@@ -4,8 +4,8 @@ import (
 	"context"
 	_ "embed"
 
-	"github.com/charmbracelet/crush/internal/agent/prompt"
-	"github.com/charmbracelet/crush/internal/config"
+	"github.com/taigrr/crush/internal/agent/prompt"
+	"github.com/taigrr/crush/internal/config"
 )
 
 //go:embed templates/coder.md.tpl
@@ -13,6 +13,9 @@ var coderPromptTmpl []byte
 
 //go:embed templates/task.md.tpl
 var taskPromptTmpl []byte
+
+//go:embed templates/reviewer.md.tpl
+var reviewerPromptTmpl []byte
 
 //go:embed templates/initialize.md.tpl
 var initializePromptTmpl []byte
@@ -27,6 +30,14 @@ func coderPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
 
 func taskPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
 	systemPrompt, err := prompt.NewPrompt("task", string(taskPromptTmpl), opts...)
+	if err != nil {
+		return nil, err
+	}
+	return systemPrompt, nil
+}
+
+func reviewerPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {
+	systemPrompt, err := prompt.NewPrompt("reviewer", string(reviewerPromptTmpl), opts...)
 	if err != nil {
 		return nil, err
 	}

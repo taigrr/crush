@@ -15,13 +15,799 @@ const docTemplate = `{
         },
         "license": {
             "name": "MIT",
-            "url": "https://github.com/charmbracelet/crush/blob/main/LICENSE"
+            "url": "https://github.com/taigrr/crush/blob/main/LICENSE"
         },
         "version": "{{.Version}}"
     },
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/client/v1/info": {
+            "get": {
+                "description": "Device client listener (TLS, default :7733); the path is absolute, not under the /v1 base path.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client"
+                ],
+                "summary": "Client node info",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Info"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/client/v1/pair/abort": {
+            "post": {
+                "description": "Device client listener (TLS, default :7733); the path is absolute, not under the /v1 base path.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client"
+                ],
+                "summary": "Abort pairing",
+                "parameters": [
+                    {
+                        "description": "Abort",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/pairing.AbortRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.StateResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/client/v1/pair/claim": {
+            "post": {
+                "description": "Device client listener (TLS, default :7733); the path is absolute, not under the /v1 base path.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client"
+                ],
+                "summary": "Claim a pairing offer",
+                "parameters": [
+                    {
+                        "description": "Claim",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/pairing.ClaimRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.ClaimResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/client/v1/pair/confirm": {
+            "post": {
+                "description": "Device client listener (TLS, default :7733); the path is absolute, not under the /v1 base path.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client"
+                ],
+                "summary": "Confirm the SAS",
+                "parameters": [
+                    {
+                        "description": "Confirm",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/pairing.ConfirmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.StateResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/client/v1/pair/poll": {
+            "post": {
+                "description": "Device client listener (TLS, default :7733); the path is absolute, not under the /v1 base path.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "client"
+                ],
+                "summary": "Poll the pairing outcome",
+                "parameters": [
+                    {
+                        "description": "Poll",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/pairing.PollRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.PollResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Cluster status",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/approve": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Approve a node join request",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/dashboard": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Cluster dashboard",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/cluster.NodeDashboard"
+                            }
+                        }
+                    },
+                    "501": {
+                        "description": "Not Implemented",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/cluster/deny": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Deny a node join request",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/devices": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "devices"
+                ],
+                "summary": "List paired devices",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/pairing.Device"
+                            }
+                        }
+                    },
+                    "501": {
+                        "description": "Not Implemented",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/devices/{device_id}/revoke": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "devices"
+                ],
+                "summary": "Revoke a paired device",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Device ID",
+                        "name": "device_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Device"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/init": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Create a cluster",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/join": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Join a cluster",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/leave": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Leave the cluster",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/name": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Rename this node",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/accept": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Accept a device pairing code",
+                "parameters": [
+                    {
+                        "description": "Code or payload",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/pairing.AcceptRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.OfferView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/offers": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Create a pairing offer",
+                "parameters": [
+                    {
+                        "description": "Offer options",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.CreateOfferRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.OfferView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "429": {
+                        "description": "Too Many Requests",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/offers/{offer_id}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Get a pairing offer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Offer ID (base64url)",
+                        "name": "offer_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Wait until the state differs from this",
+                        "name": "state",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Maximum wait (≤ 30000)",
+                        "name": "wait_ms",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.OfferView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/offers/{offer_id}/approve": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Approve a pairing offer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Offer ID (base64url)",
+                        "name": "offer_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Role",
+                        "name": "request",
+                        "in": "body",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.ApproveRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.OfferView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "410": {
+                        "description": "Gone",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/offers/{offer_id}/qr.png": {
+            "get": {
+                "produces": [
+                    "image/png"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Pairing offer QR code",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Offer ID (base64url)",
+                        "name": "offer_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/pairing/offers/{offer_id}/reject": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "pairing"
+                ],
+                "summary": "Reject a pairing offer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Offer ID (base64url)",
+                        "name": "offer_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.OfferView"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/pairing.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/ping": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Ping every member",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/rotate": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Rotate the cluster key",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/token": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Get a join token",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/cluster/upgrade": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Upgrade every member",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
         "/config": {
             "get": {
                 "produces": [
@@ -35,10 +821,11 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object"
+                            "$ref": "#/definitions/proto.ServerConfig"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/control": {
@@ -71,7 +858,51 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/debug/goroutines": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "debug"
+                ],
+                "summary": "Dump goroutines",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/debug/logs": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "debug"
+                ],
+                "summary": "Tail server logs",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/events": {
+            "get": {
+                "produces": [
+                    "text/event-stream"
+                ],
+                "tags": [
+                    "events"
+                ],
+                "summary": "Stream global attention events (SSE)",
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/health": {
@@ -84,7 +915,894 @@ const docTemplate = `{
                     "200": {
                         "description": "OK"
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/history/search": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Search history across this node",
+                "parameters": [
+                    {
+                        "description": "Query, limit, scope",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.NodeSearchHistoryParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.NodeSearchHistoryResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/migrate/execute": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Execute a migration",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/migrate/plan": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Plan a migration",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/peek-messages": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Peek a session's messages in any known workspace",
+                "parameters": [
+                    {
+                        "description": "Target workspace root and session id",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.PeekMessagesParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/peek-session-info": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Peek a session's info in any known workspace",
+                "parameters": [
+                    {
+                        "description": "Target workspace root and session id",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.PeekMessagesParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PeekSessionInfoResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/replication/changes": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "replication"
+                ],
+                "summary": "Stream replication changes",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/replication/digest": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "replication"
+                ],
+                "summary": "Hash owned sessions",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/replication/projects": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "replication"
+                ],
+                "summary": "List replicated projects",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/replication/repair": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "replication"
+                ],
+                "summary": "Serve drifted sessions",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/schedules": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "schedules"
+                ],
+                "summary": "List scheduled wake-ups",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/schedule.Job"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/schedules/{jid}": {
+            "delete": {
+                "tags": [
+                    "schedules"
+                ],
+                "summary": "Delete scheduled wake-up",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Schedule ID",
+                        "name": "jid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/schedules/{jid}/pause": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "schedules"
+                ],
+                "summary": "Pause or resume scheduled wake-up",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Schedule ID",
+                        "name": "jid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Pause state",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SchedulePause"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/session-bundle": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get a session bundle",
+                "parameters": [
+                    {
+                        "description": "Workspace (id or root) and session id",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionBundleParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionBundle"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/session-import/candidates": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Discover importable sessions",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/session-import/sources": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List session import sources",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/session-overviews": {
+            "get": {
+                "description": "Flat, cluster-wide session list sorted by updated_at desc then id, paged by an opaque keyset cursor. With since, only the rows changed since that sync cursor plus tombstones (delta sync).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List session overviews",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Page size (1..200, default 50)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque cursor from next_cursor",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Only this node's sessions",
+                        "name": "local",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Opaque sync_cursor of an earlier response: return only changes since it",
+                        "name": "since",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "row",
+                            "cursor"
+                        ],
+                        "type": "string",
+                        "description": "row: slim rows (no data_dir); cursor: only sync_cursor, no rows",
+                        "name": "fields",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceSessionOverviewPage"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/sessions": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Create a session and prompt it",
+                "parameters": [
+                    {
+                        "description": "Workspace root, first prompt, optional model",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceCreateSessionParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceCreatedSession"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/sessions/batch": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Apply an operation to many sessions",
+                "parameters": [
+                    {
+                        "description": "Operation and targets",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionBatchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionBatchResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/sessions/move": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Move a session",
+                "parameters": [
+                    {
+                        "description": "Move request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.MoveSessionRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.MoveSessionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:move"
+            }
+        },
+        "/sessions/{sid}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get session by id",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root",
+                        "name": "root",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceSession"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/sessions/{sid}/messages": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get session messages by session id",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root",
+                        "name": "root",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (1..500, default 200)",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Return messages older than this message id",
+                        "name": "before",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceSessionMessages"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/sessions/{sid}/open": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Open a session's workspace",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Workspace root",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceSessionOpenParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DeviceSessionOpen"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/swarm/resolve": {
+            "get": {
+                "description": "Finds the workspace and session that own a swarm address (color-animal[-shorthash] or a session UUID), across every running or registered workspace.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "swarm"
+                ],
+                "summary": "Resolve swarm address",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Swarm address",
+                        "name": "address",
+                        "in": "query",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SwarmTarget"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/transfer/import": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Import a transfer bundle",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/transfer/preflight": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Check a transfer bundle",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/transfers": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "List outgoing transfers",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/transfers/incoming": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "List incoming transfers",
+                "responses": {},
+                "x-crush-scope": "never"
             }
         },
         "/version": {
@@ -103,7 +1821,148 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.VersionInfo"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/voice/client-secret": {
+            "post": {
+                "description": "Returns an ephemeral xAI realtime secret. The node's credential never leaves it. 424 when no xAI credential is configured.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "voice"
+                ],
+                "summary": "Mint a realtime voice client secret",
+                "parameters": [
+                    {
+                        "description": "Voice secret request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.VoiceClientSecretRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.VoiceClientSecret"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "424": {
+                        "description": "Failed Dependency",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspace-overviews": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "List workspace/session overviews",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Max sessions per workspace (display order); session_count then carries the total. Omitted or 0 lists all.",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Non-empty: only this node's workspaces (node-to-node fetch)",
+                        "name": "local",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Page one local workspace's sessions: the response is that single workspace, limit sessions after the after cursor, with next_cursor set while more follow.",
+                        "name": "root",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Paging cursor from a previous page's next_cursor (requires root)",
+                        "name": "after",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.WorkspaceOverview"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspace-roots": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "List workspace roots",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.WorkspaceRoots"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces": {
@@ -125,7 +1984,8 @@ const docTemplate = `{
                             }
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -168,7 +2028,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}": {
@@ -208,7 +2069,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "delete": {
                 "tags": [
@@ -234,7 +2096,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/agent": {
@@ -274,7 +2137,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -303,8 +2167,8 @@ const docTemplate = `{
                     }
                 ],
                 "responses": {
-                    "200": {
-                        "description": "OK"
+                    "202": {
+                        "description": "Accepted"
                     },
                     "400": {
                         "description": "Bad Request",
@@ -318,13 +2182,55 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/cancel": {
+            "post": {
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Cancel all agent sessions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/agent/default-small-model": {
@@ -370,7 +2276,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/agent/init": {
@@ -404,7 +2311,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}": {
@@ -451,7 +2359,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}/cancel": {
@@ -492,7 +2401,201 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/cwd": {
+            "post": {
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Set session working directory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Working directory",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SetWorkingDirRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/goal": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Get goal status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.GoalStatus"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Set goal",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Goal",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SetGoalRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/goal/clear": {
+            "post": {
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Clear goal",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}/prompts/clear": {
@@ -533,7 +2636,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}/prompts/list": {
@@ -583,7 +2687,57 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/prompts/promote-btw": {
+            "post": {
+                "description": "Converts the next queued prompt waiting for its own turn into a /btw aside folded into the active turn at its next step.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Promote next queued prompt to /btw",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PromoteQueuedResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}/prompts/queued": {
@@ -630,7 +2784,130 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/runs/{rid}/drop": {
+            "post": {
+                "description": "Removes the queued prompt sent with the given run ID, without cancelling the session's active turn.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Drop a queued run",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Run ID",
+                        "name": "rid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.DropQueuedRunResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/shell": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Run shell command",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Shell command",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.ShellCommandRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.ShellCommandResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "shell"
             }
         },
         "/workspaces/{id}/agent/sessions/{sid}/summarize": {
@@ -671,7 +2948,99 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/title": {
+            "post": {
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Regenerate session title",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/agent/sessions/{sid}/tools/cancel": {
+            "post": {
+                "description": "Cancels the session's running tool calls without canceling its turn or queued prompts. Each canceled call returns a canceled result to the model.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "agent"
+                ],
+                "summary": "Cancel in-flight tool calls",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.CancelToolCallsResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/agent/update": {
@@ -705,7 +3074,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config": {
@@ -745,7 +3115,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/compact": {
@@ -797,7 +3168,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/import-copilot": {
@@ -837,7 +3209,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/model": {
@@ -889,7 +3262,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "config:model"
             }
         },
         "/workspaces/{id}/config/provider-key": {
@@ -941,7 +3315,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/refresh-oauth": {
@@ -993,7 +3368,43 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/config/reload": {
+            "post": {
+                "tags": [
+                    "config"
+                ],
+                "summary": "Reload config from disk",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/remove": {
@@ -1045,7 +3456,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/config/set": {
@@ -1097,7 +3509,104 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/current-session": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "workspaces"
+                ],
+                "summary": "Set current session for a client",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Client ID (UUID)",
+                        "name": "client_id",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "description": "Current session selection",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.CurrentSession"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/embeddings/backfill": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "embeddings"
+                ],
+                "summary": "Embed past messages",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/embeddings/pending": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "embeddings"
+                ],
+                "summary": "Count messages awaiting embeddings",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/embeddings/status": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "embeddings"
+                ],
+                "summary": "Embedding index status",
+                "responses": {},
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/events": {
@@ -1134,7 +3643,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/filetracker/lastread": {
@@ -1187,7 +3697,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/filetracker/read": {
@@ -1239,7 +3750,171 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/fork": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "forks"
+                ],
+                "summary": "Fork conversation",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Fork params",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/fork.ForkParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/git/branches": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "git"
+                ],
+                "summary": "List git branches",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/history/search": {
+            "post": {
+                "description": "Hybrid substring and semantic search over a workspace's messages, collapsed to one hit per session.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Search session history",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Search query and options",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SearchHistoryParams"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SearchHistoryResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/lsps": {
@@ -1282,7 +3957,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/lsps/start": {
@@ -1334,7 +4010,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/lsps/stop": {
@@ -1368,7 +4045,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/lsps/{lsp}/diagnostics": {
@@ -1415,7 +4093,104 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/mcp/auth-url": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp"
+                ],
+                "summary": "Get an MCP OAuth URL",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/mcp/authenticate": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp"
+                ],
+                "summary": "Start MCP OAuth authentication",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/mcp/docker/disable": {
+            "post": {
+                "tags": [
+                    "mcp"
+                ],
+                "summary": "Disable Docker MCP",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/mcp/docker/enable": {
+            "post": {
+                "tags": [
+                    "mcp"
+                ],
+                "summary": "Enable Docker MCP",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/get-prompt": {
@@ -1473,7 +4248,21 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/mcp/pending-auth": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "mcp"
+                ],
+                "summary": "List MCP servers awaiting OAuth",
+                "responses": {},
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/read-resource": {
@@ -1531,7 +4320,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/refresh-prompts": {
@@ -1583,7 +4373,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/refresh-resources": {
@@ -1635,7 +4426,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/refresh-tools": {
@@ -1687,7 +4479,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/mcp/states": {
@@ -1730,7 +4523,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/messages/user": {
@@ -1757,7 +4551,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
                             }
                         }
                     },
@@ -1773,7 +4567,56 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/messages/{msgid}/snapshot": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Get snapshot by message",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Message ID",
+                        "name": "msgid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/permissions/grant": {
@@ -1805,7 +4648,10 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK"
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PermissionGrantResponse"
+                        }
                     },
                     "400": {
                         "description": "Bad Request",
@@ -1825,7 +4671,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "permissions:answer"
             }
         },
         "/workspaces/{id}/permissions/skip": {
@@ -1865,7 +4712,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -1915,7 +4763,100 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "permissions:always"
+            }
+        },
+        "/workspaces/{id}/permissions/sysadmin": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "permissions"
+                ],
+                "summary": "Get sysadmin mode status",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PermissionSysadminRequest"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "permissions"
+                ],
+                "summary": "Set sysadmin mode",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Sysadmin mode request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.PermissionSysadminRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/project/init": {
@@ -1949,7 +4890,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/project/init-prompt": {
@@ -1989,7 +4931,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/project/needs-init": {
@@ -2029,7 +4972,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/providers": {
@@ -2054,7 +4998,10 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object"
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.ProviderInfo"
+                            }
                         }
                     },
                     "404": {
@@ -2069,7 +5016,77 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/questions/answer": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "questions"
+                ],
+                "summary": "Answer question",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Question answer",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.QuestionAnswer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.QuestionAnswerResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "permissions:answer"
+            }
+        },
+        "/workspaces/{id}/session-import": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Import a session from another agent",
+                "responses": {},
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/sessions": {
@@ -2112,7 +5129,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -2134,7 +5152,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Session creation params (title)",
+                        "description": "Session creation params (title, optional model_ref)",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -2168,7 +5186,58 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/sessions/archived": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List archived sessions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID (use \\",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root, used to resolve a detached workspace",
+                        "name": "root",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.Session"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}": {
@@ -2215,7 +5284,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             },
             "put": {
                 "consumes": [
@@ -2278,7 +5348,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             },
             "delete": {
                 "tags": [
@@ -2317,7 +5388,110 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/archive": {
+            "post": {
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Archive a session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root (routes to a detached workspace when id is not attached)",
+                        "name": "root",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/favorite": {
+            "post": {
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Favorite or unfavorite a session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root (routes to a detached workspace when id is not attached)",
+                        "name": "root",
+                        "in": "query"
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "Whether the session should be favorited (default true)",
+                        "name": "favorite",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/sessions/{sid}/filetracker/files": {
@@ -2367,7 +5541,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "never"
             }
         },
         "/workspaces/{id}/sessions/{sid}/history": {
@@ -2417,7 +5592,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/messages": {
@@ -2451,7 +5627,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
                             }
                         }
                     },
@@ -2467,7 +5643,8 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/messages/user": {
@@ -2501,7 +5678,7 @@ const docTemplate = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "$ref": "#/definitions/github_com_charmbracelet_crush_internal_proto.Message"
+                                "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
                             }
                         }
                     },
@@ -2517,11 +5694,1316 @@ const docTemplate = `{
                             "$ref": "#/definitions/proto.Error"
                         }
                     }
-                }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/milestones": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "List session milestones",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/milestone.Milestone"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/model": {
+            "get": {
+                "description": "The large model is per-session (model_ref); the small model is always the workspace's.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get a session's model",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionModel"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Set a session's model",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Session model",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionModelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionModel"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            },
+            "post": {
+                "description": "Sets the session's large model (model_ref or model); an empty body clears it so the session follows the workspace default. model_type \"small\" is rejected: the small model is workspace-wide.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Set a session's model",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Session model",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionModelRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.SessionModel"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "config:model"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/pending": {
+            "get": {
+                "description": "Lists the permission requests and questions that the session, or any of its sub-agent sessions, is waiting on.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Get pending prompts",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.PendingPrompts"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:read"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/seen": {
+            "post": {
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Mark a session as read",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root (routes to a detached workspace when id is not attached)",
+                        "name": "root",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/snapshots": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "List snapshots",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/unarchive": {
+            "post": {
+                "tags": [
+                    "sessions"
+                ],
+                "summary": "Unarchive a session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID (use \\",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Workspace root, used to resolve a detached workspace",
+                        "name": "root",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/worktrees": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "List worktrees",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Create worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Worktree creation params",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.CreateWorktreeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/worktrees/active": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Get active worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/sessions/{sid}/worktrees/{wtid}/switch": {
+            "post": {
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Switch worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "sid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Worktree ID",
+                        "name": "wtid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/skills": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "List visible skills",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.SkillInfo"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/skills/read": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Read skill content",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Read skill request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/proto.ReadSkillRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proto.ReadSkillResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/skills/states": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "skills"
+                ],
+                "summary": "Get skill discovery states",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/proto.SkillState"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/enabled": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Check if snapshots are enabled",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/gc": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Run snapshot garbage collection",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/stats": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Get snapshot stats",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/{snapid}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Get snapshot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Snapshot ID",
+                        "name": "snapid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/{snapid}/diff": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Get snapshot diff",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Snapshot ID",
+                        "name": "snapid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/snapshots/{snapid}/restore": {
+            "post": {
+                "tags": [
+                    "snapshots"
+                ],
+                "summary": "Restore snapshot",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Snapshot ID",
+                        "name": "snapid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/worktrees": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "List all worktrees",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/worktrees/enabled": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Check if worktrees are enabled",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/worktrees/{wtid}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Get worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Worktree ID",
+                        "name": "wtid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            },
+            "delete": {
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Delete worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Worktree ID",
+                        "name": "wtid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
+            }
+        },
+        "/workspaces/{id}/worktrees/{wtid}/merge": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "tags": [
+                    "worktrees"
+                ],
+                "summary": "Merge worktree",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Workspace ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Worktree ID",
+                        "name": "wtid",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Merge params",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.MergeWorktreeRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "never"
             }
         }
     },
     "definitions": {
+        "catwalk.ImageLimits": {
+            "type": "object",
+            "properties": {
+                "max_aggregate_bytes": {
+                    "type": "integer"
+                },
+                "max_aggregate_pixels": {
+                    "type": "integer"
+                },
+                "max_bytes_per_image": {
+                    "type": "integer"
+                },
+                "max_images": {
+                    "type": "integer"
+                },
+                "max_long_edge": {
+                    "type": "integer"
+                }
+            }
+        },
         "catwalk.Model": {
             "type": "object",
             "properties": {
@@ -2549,8 +7031,30 @@ const docTemplate = `{
                 "default_reasoning_effort": {
                     "type": "string"
                 },
+                "dimensions": {
+                    "description": "Dimensions is the size of the output vector for embedding models.\nFor embedding models that support multiple output sizes this is the\ndefault/recommended dimensionality. It is zero for chat models.",
+                    "type": "integer"
+                },
                 "id": {
                     "type": "string"
+                },
+                "image": {
+                    "description": "Image holds per-model image-input constraints. When zero, callers\nshould resolve the provider-family defaults via\n[Model.ResolveImageLimits]; non-zero fields override those\ndefaults (e.g. newer Claude models that allow a larger long edge).",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/catwalk.ImageLimits"
+                        }
+                    ]
+                },
+                "long_context_cost_per_1m_in": {
+                    "description": "Long context pricing (when \u003e200K input tokens with 1M context enabled).\nThese are the premium rates; standard rates are in the CostPer1M* fields above.",
+                    "type": "number"
+                },
+                "long_context_cost_per_1m_in_cached": {
+                    "type": "number"
+                },
+                "long_context_cost_per_1m_out": {
+                    "type": "number"
                 },
                 "name": {
                     "type": "string"
@@ -2563,6 +7067,10 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                },
+                "supports_1m_context": {
+                    "description": "Supports1MContext indicates the model supports the 1M context window beta feature.",
+                    "type": "boolean"
                 },
                 "supports_attachments": {
                     "type": "boolean"
@@ -2593,17 +7101,309 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.AddrKind": {
+            "type": "string",
+            "enum": [
+                "lan",
+                "wireguard",
+                "tailscale",
+                "vpn",
+                "bridge",
+                "public",
+                "override"
+            ],
+            "x-enum-varnames": [
+                "KindLAN",
+                "KindWireGuard",
+                "KindTailscale",
+                "KindVPN",
+                "KindBridge",
+                "KindPublic",
+                "KindOverride"
+            ]
+        },
+        "cluster.AdvertisedEndpoint": {
+            "type": "object",
+            "properties": {
+                "addr": {
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/cluster.AddrKind"
+                },
+                "priority": {
+                    "type": "integer"
+                }
+            }
+        },
+        "cluster.DeviceEndpoints": {
+            "type": "object",
+            "properties": {
+                "client": {
+                    "$ref": "#/definitions/cluster.DeviceListener"
+                },
+                "seq": {
+                    "description": "Seq increases with every advertisement from the member; an older or\nequal Seq never replaces a stored record.",
+                    "type": "integer"
+                },
+                "v": {
+                    "type": "integer"
+                },
+                "ws": {
+                    "$ref": "#/definitions/cluster.DeviceListener"
+                }
+            }
+        },
+        "cluster.DeviceListener": {
+            "type": "object",
+            "properties": {
+                "addrs": {
+                    "description": "Addrs are host:port pairs built from the bound listener address: a\nspecific bind is its own host only, a wildcard bind every direct\nendpoint host of the member.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "endpoints": {
+                    "description": "Endpoints are Addrs classified by the advertising member, which\nknows its own interfaces (additive: older members omit it).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.AdvertisedEndpoint"
+                    }
+                },
+                "state": {
+                    "$ref": "#/definitions/cluster.DeviceListenerState"
+                }
+            }
+        },
+        "cluster.DeviceListenerState": {
+            "type": "string",
+            "enum": [
+                "on",
+                "idle",
+                "off"
+            ],
+            "x-enum-varnames": [
+                "DeviceListenerOn",
+                "DeviceListenerIdle",
+                "DeviceListenerOff"
+            ]
+        },
+        "cluster.Endpoint": {
+            "type": "object",
+            "properties": {
+                "addr": {
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/cluster.EndpointKind"
+                }
+            }
+        },
+        "cluster.EndpointKind": {
+            "type": "string",
+            "enum": [
+                "nats",
+                "direct"
+            ],
+            "x-enum-varnames": [
+                "EndpointNATS",
+                "EndpointDirect"
+            ]
+        },
+        "cluster.Member": {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "description": "Device is the member's own advertisement of its device listeners\n(nil: the member predates advertising).",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/cluster.DeviceEndpoints"
+                        }
+                    ]
+                },
+                "endpoints": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.Endpoint"
+                    }
+                },
+                "joined_at": {
+                    "type": "string"
+                },
+                "last_seen": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "public_key": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.NodeDashboard": {
+            "type": "object",
+            "properties": {
+                "last_seen": {
+                    "type": "string"
+                },
+                "member": {
+                    "$ref": "#/definitions/cluster.Member"
+                },
+                "online": {
+                    "type": "boolean"
+                },
+                "rtt_ms": {
+                    "description": "RTTMillis is the last mesh round-trip time; -1 when unknown.",
+                    "type": "integer"
+                },
+                "self": {
+                    "type": "boolean"
+                },
+                "stats": {
+                    "$ref": "#/definitions/cluster.NodeStats"
+                }
+            }
+        },
+        "cluster.NodeJob": {
+            "type": "object",
+            "properties": {
+                "animal": {
+                    "type": "string"
+                },
+                "blocked": {
+                    "type": "boolean"
+                },
+                "color": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "workspace_root": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.NodeStats": {
+            "type": "object",
+            "properties": {
+                "cpu_cores": {
+                    "type": "integer"
+                },
+                "cpu_percent": {
+                    "type": "number"
+                },
+                "disk_free": {
+                    "type": "integer"
+                },
+                "disk_path": {
+                    "type": "string"
+                },
+                "disk_percent": {
+                    "type": "number"
+                },
+                "disk_total": {
+                    "type": "integer"
+                },
+                "hostname": {
+                    "type": "string"
+                },
+                "jobs": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.NodeJob"
+                    }
+                },
+                "load1": {
+                    "type": "number"
+                },
+                "load15": {
+                    "type": "number"
+                },
+                "load5": {
+                    "type": "number"
+                },
+                "mem_available": {
+                    "type": "integer"
+                },
+                "mem_percent": {
+                    "type": "number"
+                },
+                "mem_total": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                },
+                "sampled_at": {
+                    "type": "string"
+                },
+                "scheduled": {
+                    "description": "Scheduled lists idle sessions with an active loop or cron job.\nSessions in Jobs are never repeated here.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.NodeJob"
+                    }
+                },
+                "sessions": {
+                    "type": "integer"
+                },
+                "uptime_seconds": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "string"
+                },
+                "workspaces": {
+                    "type": "integer"
+                }
+            }
+        },
         "config.Attribution": {
             "type": "object",
             "properties": {
                 "co_authored_by": {
                     "type": "boolean"
                 },
-                "generated_with": {
-                    "type": "boolean"
-                },
                 "trailer_style": {
                     "$ref": "#/definitions/config.TrailerStyle"
+                }
+            }
+        },
+        "config.ClusterConfig": {
+            "type": "object",
+            "properties": {
+                "autobalance": {
+                    "description": "Autobalance moves each new ` + "`" + `crush run` + "`" + ` job to the least loaded\nonline node before its first turn starts.",
+                    "type": "boolean"
+                },
+                "autobalance_margin": {
+                    "description": "AutobalanceMargin is how much better (on a 0-1 load score) another\nnode must be before a job moves; nil uses the default.",
+                    "type": "number"
+                },
+                "device_max_conns": {
+                    "description": "DeviceMaxConns caps concurrent NATS connections per paired device on\nthis node; a new connection over the cap closes the oldest. nil uses\nthe default (2), 0 is unlimited.",
+                    "type": "integer"
                 }
             }
         },
@@ -2614,6 +7414,48 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "max_items": {
+                    "type": "integer"
+                }
+            }
+        },
+        "config.EmbeddingConfig": {
+            "type": "object",
+            "properties": {
+                "dimensions": {
+                    "description": "Dimensions optionally requests a specific output dimensionality for\nmodels that support it. Zero means the model default.",
+                    "type": "integer"
+                },
+                "hybrid_search": {
+                    "description": "HybridSearch controls whether search surfaces fuse the semantic\n(vector) signal with substring matching. Nil means the default\n(true when an embedder is configured). When false, search is pure\nsubstring and no query embeddings are computed. Toggling this does\nNOT invalidate stored vectors (it is not part of the signature).",
+                    "type": "boolean"
+                },
+                "model": {
+                    "description": "Model is the embedding model id as used by the provider API.",
+                    "type": "string"
+                },
+                "normalize": {
+                    "description": "Normalize requests unit-normalized vectors (so cosine reduces to a\ndot product) for models that support it.",
+                    "type": "boolean"
+                },
+                "provider": {
+                    "description": "Provider is the provider id, matching a key in the providers\nconfig (same semantics as SelectedModel.Provider).",
+                    "type": "string"
+                }
+            }
+        },
+        "config.HookConfig": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "description": "Shell command to execute.",
+                    "type": "string"
+                },
+                "matcher": {
+                    "description": "Regex pattern tested against the tool name. Empty means match all.",
+                    "type": "string"
+                },
+                "timeout": {
+                    "description": "Timeout in seconds. Default 30.",
                     "type": "integer"
                 }
             }
@@ -2691,6 +7533,12 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "enabled_tools": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "env": {
                     "type": "object",
                     "additionalProperties": {
@@ -2698,11 +7546,35 @@ const docTemplate = `{
                     }
                 },
                 "headers": {
-                    "description": "TODO: maybe make it possible to get the value from the env",
+                    "description": "Headers are HTTP headers for HTTP/SSE MCP servers. Values run\nthrough shell expansion at MCP startup, so $VAR and $(cmd)\nwork. A header whose value resolves to the empty string (unset\nbare $VAR under lenient nounset, $(echo), or literal \"\") is\nomitted from the outgoing request rather than sent as\n\"Header:\".",
                     "type": "object",
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "oauth": {
+                    "description": "OAuth enables the MCP OAuth 2.1 authorization flow for HTTP\ntransport servers. When true, the client uses dynamic client\nregistration and opens a browser for the user to authorize.\nTokens are persisted automatically. Only supported for type=http.",
+                    "type": "boolean"
+                },
+                "oauth_callback_port": {
+                    "description": "OAuthCallbackPort pins the localhost port used for the OAuth\nredirect listener. Set this when the OAuth provider requires an\nexact-match callback URL (e.g. GitHub OAuth Apps). When omitted,\nCrush picks the first free port from its default range.",
+                    "type": "integer"
+                },
+                "oauth_client_id": {
+                    "description": "OAuthClientID is an optional pre-registered OAuth client ID. Set\nit for servers that do not support dynamic client registration\n(e.g. GitHub, Slack) and instead issue client credentials when you\nregister an OAuth app. Values run through shell expansion, so\n$VAR and $(cmd) work.",
+                    "type": "string"
+                },
+                "oauth_client_secret": {
+                    "description": "OAuthClientSecret is the optional secret paired with\nOAuthClientID for confidential clients. Values run through shell\nexpansion, so $VAR and $(cmd) work.",
+                    "type": "string"
+                },
+                "oauth_token": {
+                    "description": "OAuthToken is the persisted OAuth token for this server. It is\nmanaged internally and stored in the global data config.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/oauth.Token"
+                        }
+                    ]
                 },
                 "timeout": {
                     "type": "integer"
@@ -2745,16 +7617,18 @@ const docTemplate = `{
                 }
             }
         },
-        "config.Scope": {
-            "type": "integer",
-            "enum": [
-                0,
-                1
-            ],
-            "x-enum-varnames": [
-                "ScopeGlobal",
-                "ScopeWorkspace"
-            ]
+        "config.PostCreateHook": {
+            "type": "object",
+            "properties": {
+                "if_exists": {
+                    "description": "IfExists is a file to check for before running the command.",
+                    "type": "string"
+                },
+                "run": {
+                    "description": "Run is the command to execute.",
+                    "type": "string"
+                }
+            }
         },
         "config.SelectedModel": {
             "type": "object",
@@ -2805,12 +7679,64 @@ const docTemplate = `{
             "type": "string",
             "enum": [
                 "large",
-                "small"
+                "small",
+                "worker"
             ],
             "x-enum-varnames": [
                 "SelectedModelTypeLarge",
-                "SelectedModelTypeSmall"
+                "SelectedModelTypeSmall",
+                "SelectedModelTypeWorker"
             ]
+        },
+        "config.SnapshotsConfig": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Enabled enables automatic snapshots on user messages.",
+                    "type": "boolean"
+                },
+                "exclude": {
+                    "description": "Exclude is a list of glob patterns to exclude from snapshots.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "config.SoundEvent": {
+            "type": "object",
+            "properties": {
+                "disabled": {
+                    "type": "boolean"
+                },
+                "path": {
+                    "type": "string"
+                }
+            }
+        },
+        "config.SoundOptions": {
+            "type": "object",
+            "properties": {
+                "blocked": {
+                    "$ref": "#/definitions/config.SoundEvent"
+                },
+                "disabled": {
+                    "type": "boolean"
+                },
+                "end_of_turn": {
+                    "$ref": "#/definitions/config.SoundEvent"
+                },
+                "queued": {
+                    "$ref": "#/definitions/config.SoundEvent"
+                },
+                "swarm": {
+                    "$ref": "#/definitions/config.SoundEvent"
+                },
+                "tool_error": {
+                    "$ref": "#/definitions/config.SoundEvent"
+                }
+            }
         },
         "config.TUIOptions": {
             "type": "object",
@@ -2822,6 +7748,22 @@ const docTemplate = `{
                     "$ref": "#/definitions/config.Completions"
                 },
                 "diff_mode": {
+                    "type": "string"
+                },
+                "low_bandwidth": {
+                    "description": "LowBandwidth, when true, swaps the animated spinner for a simple\n\"Generating .\", \"..\", \"...\" cycle, halves the renderer FPS, and\ndisables the session-title reveal animation. Useful over slow\nlinks or when the user wants reduced motion. Toggleable from the\ncommand palette and forced on by the CRUSH_LOW_BANDWIDTH env var.",
+                    "type": "boolean"
+                },
+                "persist_sessions_sidebar": {
+                    "description": "PersistSessionsSidebar keeps the left session navigator open after\nswitching chats. Off by default, so selecting a session still\ncloses it.",
+                    "type": "boolean"
+                },
+                "sessions_sidebar_width": {
+                    "description": "SessionsSidebarWidth is the width in columns of the left session\nnavigator, persisted so a resize survives restarts. Zero means use\nthe built-in default.",
+                    "type": "integer"
+                },
+                "theme": {
+                    "description": "Theme selects the UI color theme by name. Builtin themes (\"charmtone\",\n\"hypercrush\") and user themes from $config/crush/themes/*.lua are\nsupported. Local config overrides global, so a theme can be set\nper-workspace. Empty falls back to the provider-derived default.",
                     "type": "string"
                 },
                 "transparent": {
@@ -2872,14 +7814,83 @@ const docTemplate = `{
                 "TrailerStyleAssistedBy"
             ]
         },
+        "config.VoiceOptions": {
+            "type": "object",
+            "properties": {
+                "api_key": {
+                    "description": "APIKey is the xAI API key used to mint ephemeral voice secrets. It\nis shell-expanded at request time ($XAI_API_KEY, $(cmd)). When\nempty, XAI_API_KEY, then the Grok OAuth login, then the xai or\ngrok provider api_key are used.",
+                    "type": "string"
+                },
+                "base_url": {
+                    "description": "BaseURL overrides the xAI API base URL.",
+                    "type": "string"
+                }
+            }
+        },
+        "config.WorktreeConfig": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "description": "Enabled controls whether worktrees are used (default true).",
+                    "type": "boolean"
+                },
+                "post_create": {
+                    "description": "PostCreate defines commands to run after creating/restoring a worktree.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.PostCreateHook"
+                    }
+                }
+            }
+        },
         "csync.Map-string-config_ProviderConfig": {
             "type": "object"
         },
-        "github_com_charmbracelet_crush_internal_config.Config": {
+        "fork.ForkParams": {
+            "type": "object",
+            "properties": {
+                "createWorktree": {
+                    "description": "CreateWorktree if true, creates a new worktree with the snapshot state.",
+                    "type": "boolean"
+                },
+                "messageID": {
+                    "description": "MessageID is the message to fork from. The new session will include\nall messages up to and including this one.",
+                    "type": "string"
+                },
+                "sessionID": {
+                    "description": "SessionID is the source session to fork from.",
+                    "type": "string"
+                },
+                "title": {
+                    "description": "Title is the title for the new session. Auto-generated if empty.",
+                    "type": "string"
+                },
+                "worktreeName": {
+                    "description": "WorktreeName is the name for the new worktree. Auto-generated if empty.",
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_taigrr_crush_internal_config.Config": {
             "type": "object",
             "properties": {
                 "$schema": {
                     "type": "string"
+                },
+                "cluster": {
+                    "$ref": "#/definitions/config.ClusterConfig"
+                },
+                "embedding": {
+                    "$ref": "#/definitions/config.EmbeddingConfig"
+                },
+                "hooks": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/config.HookConfig"
+                        }
+                    }
                 },
                 "lsp": {
                     "$ref": "#/definitions/config.LSPs"
@@ -2888,14 +7899,14 @@ const docTemplate = `{
                     "$ref": "#/definitions/config.MCPs"
                 },
                 "models": {
-                    "description": "We currently only support large/small as values here.",
+                    "description": "Keys are \"large\", \"small\", the optional \"worker\", and any\nuser-defined role names (see ModelRoles). Role names are the\nvocabulary the ` + "`" + `model` + "`" + ` parameter on the agent/review tools\naccepts, so an operator can map e.g. \"scout\" to a cheap model on\none machine and a different one on another without prompts\nchanging.",
                     "type": "object",
                     "additionalProperties": {
                         "$ref": "#/definitions/config.SelectedModel"
                     }
                 },
                 "options": {
-                    "$ref": "#/definitions/github_com_charmbracelet_crush_internal_config.Options"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Options"
                 },
                 "permissions": {
                     "$ref": "#/definitions/config.Permissions"
@@ -2918,12 +7929,18 @@ const docTemplate = `{
                         }
                     }
                 },
+                "snapshots": {
+                    "$ref": "#/definitions/config.SnapshotsConfig"
+                },
                 "tools": {
                     "$ref": "#/definitions/config.Tools"
+                },
+                "worktree": {
+                    "$ref": "#/definitions/config.WorktreeConfig"
                 }
             }
         },
-        "github_com_charmbracelet_crush_internal_config.Options": {
+        "github_com_taigrr_crush_internal_config.Options": {
             "type": "object",
             "properties": {
                 "attribution": {
@@ -2939,7 +7956,7 @@ const docTemplate = `{
                     }
                 },
                 "data_directory": {
-                    "description": "DataDirectory is where Crush keeps per-project state such as the SQLite database and workspace overrides. Relative paths are resolved against the working directory; absolute paths are used verbatim. After defaulting the stored value is always absolute.",
+                    "description": "DataDirectory is where Crush keeps per-project state such as\nthe SQLite database and workspace overrides. Relative paths are\nresolved against the working directory; absolute paths are used\nverbatim. After defaulting the stored value is always absolute.",
                     "type": "string"
                 },
                 "debug": {
@@ -2963,6 +7980,12 @@ const docTemplate = `{
                 "disable_provider_auto_update": {
                     "type": "boolean"
                 },
+                "disabled_skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "disabled_tools": {
                     "type": "array",
                     "items": {
@@ -2970,6 +7993,9 @@ const docTemplate = `{
                     }
                 },
                 "initialize_as": {
+                    "type": "string"
+                },
+                "notification_style": {
                     "type": "string"
                 },
                 "progress": {
@@ -2981,12 +8007,29 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "sound": {
+                    "$ref": "#/definitions/config.SoundOptions"
+                },
                 "tui": {
                     "$ref": "#/definitions/config.TUIOptions"
+                },
+                "voice": {
+                    "$ref": "#/definitions/config.VoiceOptions"
                 }
             }
         },
-        "github_com_charmbracelet_crush_internal_proto.Message": {
+        "github_com_taigrr_crush_internal_config.Scope": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "x-enum-varnames": [
+                "ScopeGlobal",
+                "ScopeWorkspace"
+            ]
+        },
+        "github_com_taigrr_crush_internal_proto.Message": {
             "type": "object",
             "properties": {
                 "created_at": {
@@ -3016,6 +8059,23 @@ const docTemplate = `{
                 }
             }
         },
+        "lsp.DiagnosticCounts": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "integer"
+                },
+                "hint": {
+                    "type": "integer"
+                },
+                "information": {
+                    "type": "integer"
+                },
+                "warning": {
+                    "type": "integer"
+                }
+            }
+        },
         "lsp.ServerState": {
             "type": "integer",
             "enum": [
@@ -3024,7 +8084,8 @@ const docTemplate = `{
                 2,
                 3,
                 4,
-                5
+                5,
+                6
             ],
             "x-enum-varnames": [
                 "StateUnstarted",
@@ -3032,7 +8093,681 @@ const docTemplate = `{
                 "StateReady",
                 "StateError",
                 "StateStopped",
-                "StateDisabled"
+                "StateDisabled",
+                "StateWarn"
+            ]
+        },
+        "milestone.Milestone": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "integer",
+                    "format": "int64"
+                },
+                "fullSummary": {
+                    "description": "2-3 sentence summary.",
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "sessionID": {
+                    "type": "string"
+                },
+                "shortSummary": {
+                    "description": "5-8 word summary.",
+                    "type": "string"
+                },
+                "turnNumber": {
+                    "type": "integer",
+                    "format": "int64"
+                }
+            }
+        },
+        "oauth.OAuthClient": {
+            "type": "object",
+            "properties": {
+                "auth_style": {
+                    "type": "integer"
+                },
+                "auth_url": {
+                    "type": "string"
+                },
+                "client_id": {
+                    "type": "string"
+                },
+                "client_secret": {
+                    "type": "string"
+                },
+                "token_url": {
+                    "type": "string"
+                }
+            }
+        },
+        "oauth.Token": {
+            "type": "object",
+            "properties": {
+                "access_token": {
+                    "type": "string"
+                },
+                "client": {
+                    "$ref": "#/definitions/oauth.OAuthClient"
+                },
+                "expires_at": {
+                    "type": "integer"
+                },
+                "expires_in": {
+                    "type": "integer"
+                },
+                "refresh_token": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.AbortRequest": {
+            "type": "object",
+            "properties": {
+                "mac": {
+                    "type": "string"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string",
+                    "enum": [
+                        "sas_mismatch",
+                        "user_cancel"
+                    ]
+                }
+            }
+        },
+        "pairing.AcceptRequest": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string"
+                },
+                "hosts": {
+                    "description": "Hosts pins the hosts (or host:port) the locator advertises.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "role": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.ApproveRequest": {
+            "type": "object",
+            "properties": {
+                "role": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.ClaimRequest": {
+            "type": "object",
+            "properties": {
+                "app_version": {
+                    "type": "string"
+                },
+                "device_name": {
+                    "type": "string"
+                },
+                "device_pub": {
+                    "type": "string"
+                },
+                "mac": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "nonce_device": {
+                    "type": "string"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                },
+                "sig": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.ClaimResponse": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "mac": {
+                    "type": "string"
+                },
+                "nonce_node": {
+                    "type": "string"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "sig": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/pairing.State"
+                }
+            }
+        },
+        "pairing.ConfirmRequest": {
+            "type": "object",
+            "properties": {
+                "mac": {
+                    "type": "string"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "sig": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.CreateOfferRequest": {
+            "type": "object",
+            "properties": {
+                "hosts": {
+                    "description": "Hosts pins the hosts (or host:port) the offer advertises, in\npreference order, instead of the detected ones.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "role": {
+                    "type": "string"
+                },
+                "ttl_seconds": {
+                    "type": "integer"
+                }
+            }
+        },
+        "pairing.Device": {
+            "type": "object",
+            "properties": {
+                "app_version": {
+                    "type": "string"
+                },
+                "approved_by": {
+                    "type": "string"
+                },
+                "device_id": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "paired_at": {
+                    "type": "string"
+                },
+                "paired_via": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                },
+                "public_key": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "rev": {
+                    "type": "integer"
+                },
+                "revoked_at": {
+                    "type": "string"
+                },
+                "role": {
+                    "$ref": "#/definitions/pairing.Role"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "updated_by": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.DeviceMeta": {
+            "type": "object",
+            "properties": {
+                "app_version": {
+                    "type": "string"
+                },
+                "device_id": {
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "platform": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.Error": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "enum": [
+                        "pair_bad_request",
+                        "pair_mac_invalid",
+                        "pair_offer_unknown",
+                        "pair_offer_used",
+                        "pair_offer_expired",
+                        "pair_offer_aborted",
+                        "pair_rate_limited",
+                        "pair_not_in_cluster",
+                        "pair_internal"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/pairing.ErrorCode"
+                        }
+                    ]
+                },
+                "message": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.ErrorCode": {
+            "type": "string",
+            "enum": [
+                "pair_bad_request",
+                "pair_mac_invalid",
+                "pair_offer_unknown",
+                "pair_offer_used",
+                "pair_offer_expired",
+                "pair_offer_aborted",
+                "pair_rate_limited",
+                "pair_not_in_cluster",
+                "pair_internal"
+            ],
+            "x-enum-varnames": [
+                "ErrCodeBadRequest",
+                "ErrCodeMACInvalid",
+                "ErrCodeOfferUnknown",
+                "ErrCodeOfferUsed",
+                "ErrCodeOfferExpired",
+                "ErrCodeOfferAborted",
+                "ErrCodeRateLimited",
+                "ErrCodeNotInCluster",
+                "ErrCodeInternal"
+            ]
+        },
+        "pairing.Info": {
+            "type": "object",
+            "properties": {
+                "ca_fp": {
+                    "type": "string"
+                },
+                "client_proto": {
+                    "type": "integer"
+                },
+                "cluster_id": {
+                    "type": "string"
+                },
+                "endpoints": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/pairing.InfoEndpoint"
+                    }
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "node_pub": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.InfoEndpoint": {
+            "type": "object",
+            "properties": {
+                "addr": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "Kind is lan, wireguard, tailscale, vpn, bridge, public, or override.",
+                    "type": "string",
+                    "enum": [
+                        "lan",
+                        "wireguard",
+                        "tailscale",
+                        "vpn",
+                        "bridge",
+                        "public",
+                        "override"
+                    ]
+                },
+                "priority": {
+                    "description": "Priority orders endpoints: lower is preferred (0 is an operator\noverride). Absent (0) from older nodes, which list best first.",
+                    "type": "integer"
+                }
+            }
+        },
+        "pairing.Kind": {
+            "type": "integer",
+            "format": "int32",
+            "enum": [
+                1,
+                2,
+                3
+            ],
+            "x-enum-comments": {
+                "KindDevice": "Phone shows the code (flow b).",
+                "KindNode": "Node shows the code (flow a).",
+                "KindNodeInfo": "Secretless node locator."
+            },
+            "x-enum-descriptions": [
+                "Node shows the code (flow a).",
+                "Phone shows the code (flow b).",
+                "Secretless node locator."
+            ],
+            "x-enum-varnames": [
+                "KindNode",
+                "KindDevice",
+                "KindNodeInfo"
+            ]
+        },
+        "pairing.MemberInfo": {
+            "type": "object",
+            "properties": {
+                "device_ports": {
+                    "description": "DevicePorts says where Endpoints and NATSURLs come from:\n\"advertised\" (the member's own record), \"legacy\" (the member\npredates advertising; the pairing node's ports on its hosts), or\n\"unknown\" (a record version this node does not know; both empty).\nAbsent from older pairing nodes.",
+                    "type": "string",
+                    "enum": [
+                        "advertised",
+                        "legacy",
+                        "unknown"
+                    ]
+                },
+                "endpoints": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/pairing.InfoEndpoint"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "nats_endpoints": {
+                    "description": "NATSEndpoints are NATSURLs classified, in the same order.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/pairing.NATSEndpoint"
+                    }
+                },
+                "nats_urls": {
+                    "description": "NATSURLs are the member's device websocket URLs (wss://host:port).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_pub": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.NATSCredential": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string"
+                },
+                "permissions": {
+                    "$ref": "#/definitions/pairing.NATSPermissions"
+                },
+                "urls": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "user": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.NATSEndpoint": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "lan",
+                        "wireguard",
+                        "tailscale",
+                        "vpn",
+                        "bridge",
+                        "public",
+                        "override"
+                    ]
+                },
+                "priority": {
+                    "type": "integer"
+                },
+                "url": {
+                    "type": "string"
+                }
+            }
+        },
+        "pairing.NATSPermissions": {
+            "type": "object",
+            "properties": {
+                "publish": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "subscribe": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "pairing.OfferView": {
+            "type": "object",
+            "properties": {
+                "device": {
+                    "$ref": "#/definitions/pairing.DeviceMeta"
+                },
+                "device_confirmed": {
+                    "type": "boolean"
+                },
+                "expires_at": {
+                    "type": "string"
+                },
+                "info_payload": {
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/pairing.Kind"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "operator_approved": {
+                    "type": "boolean"
+                },
+                "payload": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "role": {
+                    "$ref": "#/definitions/pairing.Role"
+                },
+                "sas": {
+                    "$ref": "#/definitions/pairing.SASView"
+                },
+                "state": {
+                    "$ref": "#/definitions/pairing.State"
+                }
+            }
+        },
+        "pairing.PollRequest": {
+            "type": "object",
+            "properties": {
+                "mac": {
+                    "type": "string"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "wait_ms": {
+                    "type": "integer"
+                }
+            }
+        },
+        "pairing.PollResponse": {
+            "type": "object",
+            "properties": {
+                "ca_certs": {
+                    "description": "CACerts are the cluster CA certificates (DER), current first. A\ndevice trusts one only if its SPKI hash is a pinned fingerprint.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "ca_fps": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "device": {
+                    "$ref": "#/definitions/pairing.Device"
+                },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/pairing.MemberInfo"
+                    }
+                },
+                "nats": {
+                    "$ref": "#/definitions/pairing.NATSCredential"
+                },
+                "offer_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/pairing.State"
+                }
+            }
+        },
+        "pairing.Role": {
+            "type": "string",
+            "enum": [
+                "viewer",
+                "operator",
+                "admin",
+                "admin"
+            ],
+            "x-enum-varnames": [
+                "RoleViewer",
+                "RoleOperator",
+                "RoleAdmin",
+                "DefaultRole"
+            ]
+        },
+        "pairing.SASView": {
+            "type": "object",
+            "properties": {
+                "digits": {
+                    "type": "string"
+                },
+                "emoji": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "names": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "pairing.State": {
+            "type": "string",
+            "enum": [
+                "open",
+                "claimed",
+                "approved",
+                "expired",
+                "aborted",
+                "rejected"
+            ],
+            "x-enum-varnames": [
+                "StateOpen",
+                "StateClaimed",
+                "StateApproved",
+                "StateExpired",
+                "StateAborted",
+                "StateRejected"
+            ]
+        },
+        "pairing.StateResponse": {
+            "type": "object",
+            "properties": {
+                "offer_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/pairing.State"
+                }
+            }
+        },
+        "proto.APIKeyKind": {
+            "type": "string",
+            "enum": [
+                "string",
+                "oauth"
+            ],
+            "x-enum-varnames": [
+                "APIKeyKindString",
+                "APIKeyKindOAuth"
             ]
         },
         "proto.AgentInfo": {
@@ -3061,17 +8796,53 @@ const docTemplate = `{
                         "$ref": "#/definitions/proto.Attachment"
                     }
                 },
+                "client_id": {
+                    "description": "ClientID identifies the client that initiated the turn. The\nserver uses it to route per-client resources (notably the editor\nbridge) to the right client. Empty means \"no specific client\".",
+                    "type": "string"
+                },
+                "permission_policy": {
+                    "description": "PermissionPolicy, when set, is the permission policy for this turn\nand the sub-agents it spawns: \"allow\" approves every request,\n\"deny\" denies anything not pre-approved, and \"prompt\" always asks\na client, even when the workspace skips prompts. It applies only\nto this turn (also when the turn is queued behind another), never\nto other turns on the session.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/proto.PermissionPolicy"
+                        }
+                    ]
+                },
                 "prompt": {
+                    "type": "string"
+                },
+                "run_id": {
                     "type": "string"
                 },
                 "session_id": {
                     "type": "string"
+                },
+                "swarm_parts": {
+                    "description": "SwarmParts, when set, replaces the default TextContent user\nmessage with one or more [SwarmMessage] parts. Used by\n[Backend.SwarmSend] so the receiving session records\nstructured sender metadata (color, animal, workspace) instead\nof a plain text prefix. The Prompt field must still be set to\nthe concatenated user-visible text so downstream code that\ntreats prompts as strings (queue drop notifications, run\nlogs) keeps working.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SwarmMessage"
+                    }
                 }
             }
         },
         "proto.AgentSession": {
             "type": "object",
             "properties": {
+                "animal": {
+                    "type": "string"
+                },
+                "archived_at": {
+                    "description": "ArchivedAt is the unix time (seconds) the session was archived;\nzero (omitted) for active sessions.",
+                    "type": "integer"
+                },
+                "attached_clients": {
+                    "type": "integer"
+                },
+                "color": {
+                    "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; UI code should fall back to no\naddress label / no color square in that case.",
+                    "type": "string"
+                },
                 "completion_tokens": {
                     "type": "integer"
                 },
@@ -3090,6 +8861,14 @@ const docTemplate = `{
                 "message_count": {
                     "type": "integer"
                 },
+                "model_ref": {
+                    "description": "ModelRef is the model reference the session was spawned with (see\n[session.Session.ModelRef]); empty when it runs the workspace's\nlarge model.",
+                    "type": "string"
+                },
+                "owner_node": {
+                    "description": "OwnerNode is the cluster node that owns the session (empty = the\nserver answering).",
+                    "type": "string"
+                },
                 "parent_session_id": {
                     "type": "string"
                 },
@@ -3101,6 +8880,12 @@ const docTemplate = `{
                 },
                 "title": {
                     "type": "string"
+                },
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.Todo"
+                    }
                 },
                 "updated_at": {
                     "type": "integer"
@@ -3127,6 +8912,14 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.CancelToolCallsResponse": {
+            "type": "object",
+            "properties": {
+                "canceled": {
+                    "type": "integer"
+                }
+            }
+        },
         "proto.ConfigCompactRequest": {
             "type": "object",
             "properties": {
@@ -3134,7 +8927,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 }
             }
         },
@@ -3148,19 +8941,27 @@ const docTemplate = `{
                     "$ref": "#/definitions/config.SelectedModelType"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 }
             }
         },
         "proto.ConfigProviderKeyRequest": {
             "type": "object",
             "properties": {
-                "api_key": {},
+                "api_key": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "kind": {
+                    "$ref": "#/definitions/proto.APIKeyKind"
+                },
                 "provider_id": {
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 }
             }
         },
@@ -3171,7 +8972,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 }
             }
         },
@@ -3182,7 +8983,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 }
             }
         },
@@ -3193,14 +8994,254 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "scope": {
-                    "$ref": "#/definitions/config.Scope"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Scope"
                 },
                 "value": {}
+            }
+        },
+        "proto.CurrentSession": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceCreateSessionParams": {
+            "type": "object",
+            "properties": {
+                "client_id": {
+                    "description": "ClientID is stamped by the device bridge; any device-supplied value\nis replaced.",
+                    "type": "string"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceCreatedSession": {
+            "type": "object",
+            "properties": {
+                "node_id": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSession": {
+            "type": "object",
+            "properties": {
+                "attached": {
+                    "type": "boolean"
+                },
+                "data_dir": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_busy": {
+                    "type": "boolean"
+                },
+                "message_count": {
+                    "type": "integer"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "integer"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSessionMessages": {
+            "type": "object",
+            "properties": {
+                "messages": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
+                    }
+                },
+                "next_before": {
+                    "description": "NextBefore is the ` + "`" + `before` + "`" + ` value for the next (older) page; null\nwhen this page reaches the first message.",
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSessionOpen": {
+            "type": "object",
+            "properties": {
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSessionOpenParams": {
+            "type": "object",
+            "properties": {
+                "root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSessionOverview": {
+            "type": "object",
+            "properties": {
+                "animal": {
+                    "type": "string"
+                },
+                "attached": {
+                    "type": "boolean"
+                },
+                "color": {
+                    "type": "string"
+                },
+                "data_dir": {
+                    "description": "DataDir is omitted from slim rows (fields=row).",
+                    "type": "string"
+                },
+                "favorite": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_busy": {
+                    "type": "boolean"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "scheduled": {
+                    "description": "Scheduled is true when the session has an active loop or cron job.",
+                    "type": "boolean"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "unread": {
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "integer"
+                },
+                "workspace_id": {
+                    "description": "WorkspaceID is set only while the workspace is attached; it is a\nruntime handle, not a stable identifier.",
+                    "type": "string"
+                }
+            }
+        },
+        "proto.DeviceSessionOverviewPage": {
+            "type": "object",
+            "properties": {
+                "deleted": {
+                    "description": "Deleted lists tombstones (delta responses only).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SessionTombstone"
+                    }
+                },
+                "has_more": {
+                    "description": "HasMore is set when NextCursor is.",
+                    "type": "boolean"
+                },
+                "next_cursor": {
+                    "description": "NextCursor fetches the next page; null on the last page.",
+                    "type": "string"
+                },
+                "reset": {
+                    "description": "Reset says the since cursor is unusable as a whole (malformed, from\na restarted node, or older than the retained change window): do a\nfull fetch. Sessions and Deleted are empty.",
+                    "type": "boolean"
+                },
+                "reset_nodes": {
+                    "description": "ResetNodes are nodes whose full list is included in Sessions: the\nclient replaces every row of those nodes (after the last page).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sessions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.DeviceSessionOverview"
+                    }
+                },
+                "stale_nodes": {
+                    "description": "StaleNodes are nodes that could not be asked; their rows and cursor\npositions are unchanged.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "sync_cursor": {
+                    "description": "SyncCursor is an opaque position for a later since request. Absent\nfrom servers that predate delta sync, and on a reset.",
+                    "type": "string"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "unavailable": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.NodeUnavailable"
+                    }
+                }
+            }
+        },
+        "proto.DropQueuedRunResponse": {
+            "type": "object",
+            "properties": {
+                "dropped": {
+                    "type": "boolean"
+                }
             }
         },
         "proto.Error": {
             "type": "object",
             "properties": {
+                "code": {
+                    "description": "Code is a machine-readable error code, when the route defines one\n(for example [ErrCodeSessionNotOnNode]).",
+                    "type": "string"
+                },
                 "message": {
                     "type": "string"
                 }
@@ -3243,6 +9284,23 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.GoalStatus": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "type": "boolean"
+                },
+                "condition": {
+                    "type": "string"
+                },
+                "max_turns": {
+                    "type": "integer"
+                },
+                "turns": {
+                    "type": "integer"
+                }
+            }
+        },
         "proto.ImportCopilotResponse": {
             "type": "object",
             "properties": {
@@ -3260,6 +9318,9 @@ const docTemplate = `{
                 },
                 "diagnostic_count": {
                     "type": "integer"
+                },
+                "diagnostics": {
+                    "$ref": "#/definitions/lsp.DiagnosticCounts"
                 },
                 "error": {},
                 "name": {
@@ -3352,13 +9413,15 @@ const docTemplate = `{
                 0,
                 1,
                 2,
-                3
+                3,
+                4
             ],
             "x-enum-varnames": [
                 "MCPStateDisabled",
                 "MCPStateStarting",
                 "MCPStateConnected",
-                "MCPStateError"
+                "MCPStateError",
+                "MCPStateNeedsAuth"
             ]
         },
         "proto.MessageRole": {
@@ -3375,6 +9438,218 @@ const docTemplate = `{
                 "System",
                 "Tool"
             ]
+        },
+        "proto.MoveSessionRequest": {
+            "type": "object",
+            "properties": {
+                "gc": {
+                    "description": "GC garbage-collects the Crush snapshot repository before sending,\nso unreachable snapshot objects are not shipped.",
+                    "type": "boolean"
+                },
+                "on_conflict": {
+                    "$ref": "#/definitions/transfer.ConflictPolicy"
+                },
+                "resume": {
+                    "description": "Resume continues a paused in-flight turn on the destination.",
+                    "type": "boolean"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "target_node": {
+                    "description": "TargetNode is the destination cluster node ID.",
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.MoveSessionResponse": {
+            "type": "object",
+            "properties": {
+                "backup_path": {
+                    "type": "string"
+                },
+                "installs": {
+                    "description": "Installs are dependency installs started (or skipped) on the\ndestination for package dirs whose node_modules was not copied.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/transfer.Install"
+                    }
+                },
+                "plan": {
+                    "$ref": "#/definitions/transfer.Plan"
+                },
+                "resumed": {
+                    "type": "boolean"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "target_node": {
+                    "type": "string"
+                },
+                "target_node_name": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.NodeSearchHistoryParams": {
+            "type": "object",
+            "properties": {
+                "exclude_archived": {
+                    "description": "ExcludeArchived drops hits from archived sessions.",
+                    "type": "boolean"
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "query": {
+                    "type": "string"
+                },
+                "root": {
+                    "description": "Root, when set, limits the search to workspaces rooted at Root.",
+                    "type": "string"
+                },
+                "scope": {
+                    "type": "string"
+                },
+                "semantic": {
+                    "description": "Semantic overrides the hybrid_search default (nil = config).",
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.NodeSearchHistoryResult": {
+            "type": "object",
+            "properties": {
+                "fallback_reason": {
+                    "type": "string"
+                },
+                "hits": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.NodeSessionHit"
+                    }
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "hybrid",
+                        "text"
+                    ]
+                },
+                "semantic_used": {
+                    "type": "boolean"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.NodeSessionHit": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "match": {
+                    "type": "string"
+                },
+                "message_id": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "session_title": {
+                    "type": "string"
+                },
+                "snippet": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                },
+                "workspace_root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.NodeUnavailable": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.PeekMessagesParams": {
+            "type": "object",
+            "properties": {
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.PeekSessionInfoResult": {
+            "type": "object",
+            "properties": {
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.File"
+                    }
+                },
+                "session": {
+                    "$ref": "#/definitions/proto.Session"
+                }
+            }
+        },
+        "proto.PendingPrompts": {
+            "type": "object",
+            "properties": {
+                "permissions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.PermissionRequest"
+                    }
+                },
+                "questions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.QuestionRequest"
+                    }
+                }
+            }
         },
         "proto.PermissionAction": {
             "type": "string",
@@ -3399,6 +9674,27 @@ const docTemplate = `{
                     "$ref": "#/definitions/proto.PermissionRequest"
                 }
             }
+        },
+        "proto.PermissionGrantResponse": {
+            "type": "object",
+            "properties": {
+                "resolved": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.PermissionPolicy": {
+            "type": "string",
+            "enum": [
+                "prompt",
+                "allow",
+                "deny"
+            ],
+            "x-enum-varnames": [
+                "PermissionPolicyPrompt",
+                "PermissionPolicyAllow",
+                "PermissionPolicyDeny"
+            ]
         },
         "proto.PermissionRequest": {
             "type": "object",
@@ -3435,6 +9731,14 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.PermissionSysadminRequest": {
+            "type": "object",
+            "properties": {
+                "sysadmin": {
+                    "type": "boolean"
+                }
+            }
+        },
         "proto.ProjectInitPromptResponse": {
             "type": "object",
             "properties": {
@@ -3451,6 +9755,270 @@ const docTemplate = `{
                 }
             }
         },
+        "proto.PromoteQueuedResponse": {
+            "type": "object",
+            "properties": {
+                "promoted": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.ProviderInfo": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "description": "Configured reports that the workspace config has this provider.",
+                    "type": "boolean"
+                },
+                "default_large_model_id": {
+                    "type": "string"
+                },
+                "default_small_model_id": {
+                    "type": "string"
+                },
+                "disabled": {
+                    "type": "boolean"
+                },
+                "has_credential": {
+                    "description": "HasCredential reports that an API key or OAuth token is set; the\ncredential itself is never returned.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "models": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.ProviderModelInfo"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "oauth": {
+                    "description": "OAuth reports that the credential is an OAuth token.",
+                    "type": "boolean"
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ProviderModelInfo": {
+            "type": "object",
+            "properties": {
+                "can_reason": {
+                    "type": "boolean"
+                },
+                "context_window": {
+                    "type": "integer"
+                },
+                "cost_per_1m_in": {
+                    "type": "number"
+                },
+                "cost_per_1m_out": {
+                    "type": "number"
+                },
+                "default_max_tokens": {
+                    "type": "integer"
+                },
+                "default_reasoning_effort": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "reasoning_levels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "supports_attachments": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.QuestionAnswer": {
+            "type": "object",
+            "properties": {
+                "cancelled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "selected": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "tool_call_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.QuestionAnswerResponse": {
+            "type": "object",
+            "properties": {
+                "resolved": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.QuestionKind": {
+            "type": "string",
+            "enum": [
+                "single_choice",
+                "multiple_choice",
+                "free_text",
+                "yes_no"
+            ],
+            "x-enum-varnames": [
+                "QuestionKindSingleChoice",
+                "QuestionKindMultipleChoice",
+                "QuestionKindFreeText",
+                "QuestionKindYesNo"
+            ]
+        },
+        "proto.QuestionRequest": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/proto.QuestionKind"
+                },
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "tool_call_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ReadSkillRequest": {
+            "type": "object",
+            "properties": {
+                "skill_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ReadSkillResponse": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "result": {
+                    "$ref": "#/definitions/proto.SkillReadResult"
+                }
+            }
+        },
+        "proto.SchedulePause": {
+            "type": "object",
+            "properties": {
+                "paused": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.SearchHistoryParams": {
+            "type": "object",
+            "properties": {
+                "all_workspaces": {
+                    "description": "AllWorkspaces opts into cross-workspace fan-out: when true the\nbackend also searches every other known workspace (attached and\nregistry-detached) and merges the results. When false (the\ndefault) only the requested workspace is searched — the fast path.",
+                    "type": "boolean"
+                },
+                "exclude_archived": {
+                    "description": "ExcludeArchived drops hits from archived sessions (default: keep\nthem). Honored by the cross-workspace search.",
+                    "type": "boolean"
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "offset": {
+                    "description": "Offset is reserved: session-level pagination is not yet supported\n(results collapse per session after a message-level candidate\nfetch, so a message offset would not align to session boundaries).\nIt is currently ignored by the backend.",
+                    "type": "integer"
+                },
+                "query": {
+                    "type": "string"
+                },
+                "scope": {
+                    "type": "string"
+                },
+                "semantic": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.SearchHistoryResult": {
+            "type": "object",
+            "properties": {
+                "fallback_reason": {
+                    "description": "FallbackReason says why Mode is \"text\": no_embedder,\ndisabled_by_request, disabled_by_config, no_embeddings, or\nembed_error.",
+                    "type": "string",
+                    "enum": [
+                        "no_embedder",
+                        "disabled_by_request",
+                        "disabled_by_config",
+                        "no_embeddings",
+                        "embed_error"
+                    ]
+                },
+                "hits": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SessionHit"
+                    }
+                },
+                "mode": {
+                    "description": "Mode is the search mode actually used: \"hybrid\" (substring and\nvector signals fused) or \"text\" (substring only).",
+                    "type": "string",
+                    "enum": [
+                        "hybrid",
+                        "text"
+                    ]
+                },
+                "semantic_used": {
+                    "description": "SemanticUsed reports whether the vector signal ran without error.\nKept for older clients; prefer Mode.",
+                    "type": "boolean"
+                },
+                "total": {
+                    "type": "integer"
+                }
+            }
+        },
+        "proto.ServerConfig": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "description": "Configured reports whether at least one AI provider is enabled.",
+                    "type": "boolean"
+                }
+            }
+        },
         "proto.ServerControl": {
             "type": "object",
             "properties": {
@@ -3462,6 +10030,20 @@ const docTemplate = `{
         "proto.Session": {
             "type": "object",
             "properties": {
+                "animal": {
+                    "type": "string"
+                },
+                "archived_at": {
+                    "description": "ArchivedAt is the unix time (seconds) the session was archived;\nzero (omitted) for active sessions.",
+                    "type": "integer"
+                },
+                "attached_clients": {
+                    "type": "integer"
+                },
+                "color": {
+                    "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; UI code should fall back to no\naddress label / no color square in that case.",
+                    "type": "string"
+                },
                 "completion_tokens": {
                     "type": "integer"
                 },
@@ -3474,8 +10056,19 @@ const docTemplate = `{
                 "id": {
                     "type": "string"
                 },
+                "is_busy": {
+                    "type": "boolean"
+                },
                 "message_count": {
                     "type": "integer"
+                },
+                "model_ref": {
+                    "description": "ModelRef is the model reference the session was spawned with (see\n[session.Session.ModelRef]); empty when it runs the workspace's\nlarge model.",
+                    "type": "string"
+                },
+                "owner_node": {
+                    "description": "OwnerNode is the cluster node that owns the session (empty = the\nserver answering).",
+                    "type": "string"
                 },
                 "parent_session_id": {
                     "type": "string"
@@ -3489,24 +10082,479 @@ const docTemplate = `{
                 "title": {
                     "type": "string"
                 },
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.Todo"
+                    }
+                },
                 "updated_at": {
                     "type": "integer"
+                }
+            }
+        },
+        "proto.SessionBatchRequest": {
+            "type": "object",
+            "properties": {
+                "op": {
+                    "type": "string"
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SessionBatchTarget"
+                    }
+                }
+            }
+        },
+        "proto.SessionBatchResult": {
+            "type": "object",
+            "properties": {
+                "failed": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "proto.SessionBatchTarget": {
+            "type": "object",
+            "properties": {
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SessionBundle": {
+            "type": "object",
+            "properties": {
+                "children": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
+                        }
+                    }
+                },
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.File"
+                    }
+                },
+                "messages": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_taigrr_crush_internal_proto.Message"
+                    }
+                },
+                "read_files": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "session": {
+                    "$ref": "#/definitions/proto.Session"
+                }
+            }
+        },
+        "proto.SessionBundleParams": {
+            "type": "object",
+            "properties": {
+                "root": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SessionHit": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "match": {
+                    "type": "string"
+                },
+                "message_id": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "session_title": {
+                    "type": "string"
+                },
+                "snippet": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                },
+                "workspace_root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SessionModel": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "description": "Default reports that the session follows the workspace's large\nmodel (no ModelRef, or one that no longer resolves).",
+                    "type": "boolean"
+                },
+                "large": {
+                    "description": "Large is the model the session's top-level turns run on: the\nresolved ModelRef, else the workspace's large model.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModel"
+                        }
+                    ]
+                },
+                "model_ref": {
+                    "description": "ModelRef is the session's own model reference; empty when the\nsession follows the workspace's large model.",
+                    "type": "string"
+                },
+                "small": {
+                    "description": "Small is the model used for the session's titles and summaries. It\nis always the workspace's small model.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModel"
+                        }
+                    ]
+                }
+            }
+        },
+        "proto.SessionModelRequest": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "description": "Model selects a provider and model explicitly.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModel"
+                        }
+                    ]
+                },
+                "model_ref": {
+                    "description": "ModelRef is a role name, \"provider/model\", or a bare model id.",
+                    "type": "string"
+                },
+                "model_type": {
+                    "description": "ModelType is the slot to set; only \"large\" (the default) is\nper-session.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/config.SelectedModelType"
+                        }
+                    ]
+                }
+            }
+        },
+        "proto.SessionOverview": {
+            "type": "object",
+            "properties": {
+                "animal": {
+                    "type": "string"
+                },
+                "color": {
+                    "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; the picker/sidebar should fall\nback to no color square in that case.",
+                    "type": "string"
+                },
+                "favorite": {
+                    "description": "Favorite pins the session to the top of the sidebar inbox (below\nsessions blocked on a permission prompt). It is read from the\nsession's database (attached or detached) so it persists.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "is_busy": {
+                    "type": "boolean"
+                },
+                "owner_name": {
+                    "type": "string"
+                },
+                "owner_node": {
+                    "description": "OwnerNode is the cluster node that owns (may write) the session; \"\"\nmeans the node that produced this overview. OwnerName is its\ndisplay name. ReadOnly marks a replica shown because its owner is\nunreachable.",
+                    "type": "string"
+                },
+                "owner_unreachable_since": {
+                    "type": "integer"
+                },
+                "read_only": {
+                    "type": "boolean"
+                },
+                "replica_reason": {
+                    "description": "ReplicaReason explains a ReadOnly replica, e.g. \"owner unreachable:\ncontext deadline exceeded\". OwnerUnreachableSince is when this node\nstarted failing to reach the owner (unix ms; 0 if unknown).",
+                    "type": "string"
+                },
+                "scheduled": {
+                    "description": "Scheduled is true when the session has at least one active (not\npaused) loop or cron wake-up on the node that owns it.",
+                    "type": "boolean"
+                },
+                "stop_reason": {
+                    "description": "StopReason is how the session's most recent turn ended (see\nsession.StopReason): \"\", running, completed, user_canceled, error,\nor interrupted.",
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "unread": {
+                    "type": "boolean"
+                },
+                "updated_at": {
+                    "type": "integer"
+                },
+                "working_dir": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SessionTombstone": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "node_id": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SetGoalRequest": {
+            "type": "object",
+            "properties": {
+                "condition": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SetWorkingDirRequest": {
+            "type": "object",
+            "properties": {
+                "working_dir": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ShellCommandRequest": {
+            "type": "object",
+            "properties": {
+                "client_id": {
+                    "description": "ClientID identifies the client that initiated the command so the\nserver can run it in that client's launch directory. Multiple\nclients can share one workspace (subdirectories or sibling git\nworktrees collapsing to the same project root); without it the\ncommand would run in whichever client created the workspace first.",
+                    "type": "string"
+                },
+                "command": {
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.ShellCommandResponse": {
+            "type": "object",
+            "properties": {
+                "exit_code": {
+                    "type": "integer"
+                },
+                "output": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SkillDiscoveryState": {
+            "type": "integer",
+            "enum": [
+                0,
+                1
+            ],
+            "x-enum-varnames": [
+                "SkillStateNormal",
+                "SkillStateError"
+            ]
+        },
+        "proto.SkillInfo": {
+            "type": "object",
+            "properties": {
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "user_invocable": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "proto.SkillReadResult": {
+            "type": "object",
+            "properties": {
+                "builtin": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SkillState": {
+            "type": "object",
+            "properties": {
+                "error": {},
+                "name": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "state": {
+                    "$ref": "#/definitions/proto.SkillDiscoveryState"
+                }
+            }
+        },
+        "proto.SwarmMessage": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "string"
+                },
+                "btw": {
+                    "type": "boolean"
+                },
+                "sender_animal": {
+                    "type": "string"
+                },
+                "sender_color": {
+                    "type": "string"
+                },
+                "sender_session_id": {
+                    "type": "string"
+                },
+                "sender_workspace_id": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.SwarmTarget": {
+            "type": "object",
+            "properties": {
+                "address": {
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the workspace's project root; clients connect to it to\noperate on the session.",
+                    "type": "string"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.Todo": {
+            "type": "object",
+            "properties": {
+                "active_form": {
+                    "type": "string"
+                },
+                "content": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
                 }
             }
         },
         "proto.VersionInfo": {
             "type": "object",
             "properties": {
+                "build_id": {
+                    "type": "string"
+                },
                 "commit": {
                     "type": "string"
                 },
                 "go_version": {
                     "type": "string"
                 },
+                "persistent": {
+                    "description": "Persistent is true when the server runs as a daemon that does not\nexit after its last workspace closes.",
+                    "type": "boolean"
+                },
                 "platform": {
                     "type": "string"
                 },
+                "protocol": {
+                    "type": "integer"
+                },
                 "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.VoiceClientSecret": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "description": "ExpiresAt is the secret's expiry in unix seconds.",
+                    "type": "integer"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.VoiceClientSecretRequest": {
+            "type": "object",
+            "properties": {
+                "session_id": {
                     "type": "string"
                 }
             }
@@ -3514,8 +10562,11 @@ const docTemplate = `{
         "proto.Workspace": {
             "type": "object",
             "properties": {
+                "client_id": {
+                    "type": "string"
+                },
                 "config": {
-                    "$ref": "#/definitions/github_com_charmbracelet_crush_internal_config.Config"
+                    "$ref": "#/definitions/github_com_taigrr_crush_internal_config.Config"
                 },
                 "data_dir": {
                     "type": "string"
@@ -3529,17 +10580,202 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "git_branch": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
+                },
+                "isolated": {
+                    "type": "boolean"
                 },
                 "path": {
                     "type": "string"
                 },
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SkillState"
+                    }
+                },
                 "version": {
+                    "type": "string"
+                },
+                "working_dir": {
                     "type": "string"
                 },
                 "yolo": {
                     "type": "boolean"
+                }
+            }
+        },
+        "proto.WorkspaceOverview": {
+            "type": "object",
+            "properties": {
+                "attached": {
+                    "type": "boolean"
+                },
+                "data_dir": {
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "next_cursor": {
+                    "description": "NextCursor, on a single-workspace page (root query parameter), is\npassed back as after to fetch the following page. Empty on the\nlast page and on full listings.",
+                    "type": "string"
+                },
+                "node_id": {
+                    "description": "NodeID and NodeName identify the cluster node that owns the\nworkspace. Empty means the server answering the request.",
+                    "type": "string"
+                },
+                "node_name": {
+                    "type": "string"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "session_count": {
+                    "description": "SessionCount is the workspace's total number of listed sessions\nwhen the request asked for a bounded list (limit); Sessions then\nholds only the first limit of them in display order. Zero when the\nlist is complete.",
+                    "type": "integer"
+                },
+                "sessions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.SessionOverview"
+                    }
+                },
+                "stale": {
+                    "description": "Stale marks a remote node's last good overview served because the\nlatest refresh failed; StaleSince is when it was fetched (unix ms)\nand LastError why the refresh failed. On a node-level Unavailable\nmarker StaleSince is the last successful fetch, if any.",
+                    "type": "boolean"
+                },
+                "stale_since": {
+                    "type": "integer"
+                },
+                "unavailable": {
+                    "description": "Unavailable marks a workspace (or, with an empty Root, a whole\ncluster node) whose sessions could not be read in time; Error says\nwhy. Sessions is then empty or a stale subset.",
+                    "type": "boolean"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.WorkspaceRoot": {
+            "type": "object",
+            "properties": {
+                "attached": {
+                    "type": "boolean"
+                },
+                "data_dir": {
+                    "type": "string"
+                },
+                "last_used_at": {
+                    "type": "integer"
+                },
+                "root": {
+                    "type": "string"
+                },
+                "session_count": {
+                    "type": "integer"
+                },
+                "workspace_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.WorkspaceRoots": {
+            "type": "object",
+            "properties": {
+                "roots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.WorkspaceRoot"
+                    }
+                }
+            }
+        },
+        "schedule.Job": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "cron": {
+                    "type": "string"
+                },
+                "every": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "$ref": "#/definitions/schedule.Kind"
+                },
+                "last_run": {
+                    "type": "string"
+                },
+                "max_runs": {
+                    "type": "integer"
+                },
+                "next_run": {
+                    "type": "string"
+                },
+                "paused": {
+                    "type": "boolean"
+                },
+                "permission_policy": {
+                    "description": "PermissionPolicy is the turn permission policy captured when the\njob was created, so headless deny-mode callers stay denied.",
+                    "type": "string"
+                },
+                "prompt": {
+                    "type": "string"
+                },
+                "runs": {
+                    "type": "integer"
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "workspace_root": {
+                    "type": "string"
+                }
+            }
+        },
+        "schedule.Kind": {
+            "type": "string",
+            "enum": [
+                "loop",
+                "cron"
+            ],
+            "x-enum-varnames": [
+                "KindLoop",
+                "KindCron"
+            ]
+        },
+        "server.CreateWorktreeRequest": {
+            "type": "object",
+            "properties": {
+                "from_snapshot_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.MergeWorktreeRequest": {
+            "type": "object",
+            "properties": {
+                "rebase": {
+                    "type": "boolean"
+                },
+                "target_branch": {
+                    "type": "string"
                 }
             }
         },
@@ -3565,6 +10801,57 @@ const docTemplate = `{
                 "Second",
                 "Minute",
                 "Hour"
+            ]
+        },
+        "transfer.ConflictPolicy": {
+            "type": "string",
+            "enum": [
+                "",
+                "backup",
+                "keep"
+            ],
+            "x-enum-varnames": [
+                "ConflictRefuse",
+                "ConflictBackup",
+                "ConflictKeep"
+            ]
+        },
+        "transfer.Install": {
+            "type": "object",
+            "properties": {
+                "dir": {
+                    "description": "Dir is the package directory relative to the project root (\".\"\nfor the root itself).",
+                    "type": "string"
+                },
+                "error": {
+                    "description": "Error explains a skipped or failed install.",
+                    "type": "string"
+                },
+                "status": {
+                    "description": "Status is \"started\", \"skipped\" (tool not on PATH), \"ok\" or \"failed\".",
+                    "type": "string"
+                },
+                "tool": {
+                    "description": "Tool is \"bun\" or \"npm\".",
+                    "type": "string"
+                }
+            }
+        },
+        "transfer.Plan": {
+            "type": "string",
+            "enum": [
+                "fresh",
+                "overlay",
+                "backup",
+                "db-only",
+                "git"
+            ],
+            "x-enum-varnames": [
+                "PlanFresh",
+                "PlanOverlay",
+                "PlanBackup",
+                "PlanDBOnly",
+                "PlanGit"
             ]
         }
     }

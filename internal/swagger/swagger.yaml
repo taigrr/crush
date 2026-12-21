@@ -1,5 +1,18 @@
 basePath: /v1
 definitions:
+  catwalk.ImageLimits:
+    properties:
+      max_aggregate_bytes:
+        type: integer
+      max_aggregate_pixels:
+        type: integer
+      max_bytes_per_image:
+        type: integer
+      max_images:
+        type: integer
+      max_long_edge:
+        type: integer
+    type: object
   catwalk.Model:
     properties:
       can_reason:
@@ -18,8 +31,31 @@ definitions:
         type: integer
       default_reasoning_effort:
         type: string
+      dimensions:
+        description: |-
+          Dimensions is the size of the output vector for embedding models.
+          For embedding models that support multiple output sizes this is the
+          default/recommended dimensionality. It is zero for chat models.
+        type: integer
       id:
         type: string
+      image:
+        allOf:
+        - $ref: '#/definitions/catwalk.ImageLimits'
+        description: |-
+          Image holds per-model image-input constraints. When zero, callers
+          should resolve the provider-family defaults via
+          [Model.ResolveImageLimits]; non-zero fields override those
+          defaults (e.g. newer Claude models that allow a larger long edge).
+      long_context_cost_per_1m_in:
+        description: |-
+          Long context pricing (when >200K input tokens with 1M context enabled).
+          These are the premium rates; standard rates are in the CostPer1M* fields above.
+        type: number
+      long_context_cost_per_1m_in_cached:
+        type: number
+      long_context_cost_per_1m_out:
+        type: number
       name:
         type: string
       options:
@@ -28,6 +64,10 @@ definitions:
         items:
           type: string
         type: array
+      supports_1m_context:
+        description: Supports1MContext indicates the model supports the 1M context
+          window beta feature.
+        type: boolean
       supports_attachments:
         type: boolean
     type: object
@@ -47,20 +87,279 @@ definitions:
       top_p:
         type: number
     type: object
+  cluster.AddrKind:
+    enum:
+    - lan
+    - wireguard
+    - tailscale
+    - vpn
+    - bridge
+    - public
+    - override
+    type: string
+    x-enum-varnames:
+    - KindLAN
+    - KindWireGuard
+    - KindTailscale
+    - KindVPN
+    - KindBridge
+    - KindPublic
+    - KindOverride
+  cluster.AdvertisedEndpoint:
+    properties:
+      addr:
+        type: string
+      kind:
+        $ref: '#/definitions/cluster.AddrKind'
+      priority:
+        type: integer
+    type: object
+  cluster.DeviceEndpoints:
+    properties:
+      client:
+        $ref: '#/definitions/cluster.DeviceListener'
+      seq:
+        description: |-
+          Seq increases with every advertisement from the member; an older or
+          equal Seq never replaces a stored record.
+        type: integer
+      v:
+        type: integer
+      ws:
+        $ref: '#/definitions/cluster.DeviceListener'
+    type: object
+  cluster.DeviceListener:
+    properties:
+      addrs:
+        description: |-
+          Addrs are host:port pairs built from the bound listener address: a
+          specific bind is its own host only, a wildcard bind every direct
+          endpoint host of the member.
+        items:
+          type: string
+        type: array
+      endpoints:
+        description: |-
+          Endpoints are Addrs classified by the advertising member, which
+          knows its own interfaces (additive: older members omit it).
+        items:
+          $ref: '#/definitions/cluster.AdvertisedEndpoint'
+        type: array
+      state:
+        $ref: '#/definitions/cluster.DeviceListenerState'
+    type: object
+  cluster.DeviceListenerState:
+    enum:
+    - "on"
+    - idle
+    - "off"
+    type: string
+    x-enum-varnames:
+    - DeviceListenerOn
+    - DeviceListenerIdle
+    - DeviceListenerOff
+  cluster.Endpoint:
+    properties:
+      addr:
+        type: string
+      kind:
+        $ref: '#/definitions/cluster.EndpointKind'
+    type: object
+  cluster.EndpointKind:
+    enum:
+    - nats
+    - direct
+    type: string
+    x-enum-varnames:
+    - EndpointNATS
+    - EndpointDirect
+  cluster.Member:
+    properties:
+      device:
+        allOf:
+        - $ref: '#/definitions/cluster.DeviceEndpoints'
+        description: |-
+          Device is the member's own advertisement of its device listeners
+          (nil: the member predates advertising).
+      endpoints:
+        items:
+          $ref: '#/definitions/cluster.Endpoint'
+        type: array
+      joined_at:
+        type: string
+      last_seen:
+        type: string
+      name:
+        type: string
+      node_id:
+        type: string
+      public_key:
+        items:
+          type: integer
+        type: array
+      version:
+        type: string
+    type: object
+  cluster.NodeDashboard:
+    properties:
+      last_seen:
+        type: string
+      member:
+        $ref: '#/definitions/cluster.Member'
+      online:
+        type: boolean
+      rtt_ms:
+        description: RTTMillis is the last mesh round-trip time; -1 when unknown.
+        type: integer
+      self:
+        type: boolean
+      stats:
+        $ref: '#/definitions/cluster.NodeStats'
+    type: object
+  cluster.NodeJob:
+    properties:
+      animal:
+        type: string
+      blocked:
+        type: boolean
+      color:
+        type: string
+      session_id:
+        type: string
+      title:
+        type: string
+      workspace_root:
+        type: string
+    type: object
+  cluster.NodeStats:
+    properties:
+      cpu_cores:
+        type: integer
+      cpu_percent:
+        type: number
+      disk_free:
+        type: integer
+      disk_path:
+        type: string
+      disk_percent:
+        type: number
+      disk_total:
+        type: integer
+      hostname:
+        type: string
+      jobs:
+        items:
+          $ref: '#/definitions/cluster.NodeJob'
+        type: array
+      load1:
+        type: number
+      load5:
+        type: number
+      load15:
+        type: number
+      mem_available:
+        type: integer
+      mem_percent:
+        type: number
+      mem_total:
+        type: integer
+      name:
+        type: string
+      node_id:
+        type: string
+      platform:
+        type: string
+      sampled_at:
+        type: string
+      scheduled:
+        description: |-
+          Scheduled lists idle sessions with an active loop or cron job.
+          Sessions in Jobs are never repeated here.
+        items:
+          $ref: '#/definitions/cluster.NodeJob'
+        type: array
+      sessions:
+        type: integer
+      uptime_seconds:
+        type: integer
+      version:
+        type: string
+      workspaces:
+        type: integer
+    type: object
   config.Attribution:
     properties:
       co_authored_by:
         type: boolean
-      generated_with:
-        type: boolean
       trailer_style:
         $ref: '#/definitions/config.TrailerStyle'
+    type: object
+  config.ClusterConfig:
+    properties:
+      autobalance:
+        description: |-
+          Autobalance moves each new `crush run` job to the least loaded
+          online node before its first turn starts.
+        type: boolean
+      autobalance_margin:
+        description: |-
+          AutobalanceMargin is how much better (on a 0-1 load score) another
+          node must be before a job moves; nil uses the default.
+        type: number
+      device_max_conns:
+        description: |-
+          DeviceMaxConns caps concurrent NATS connections per paired device on
+          this node; a new connection over the cap closes the oldest. nil uses
+          the default (2), 0 is unlimited.
+        type: integer
     type: object
   config.Completions:
     properties:
       max_depth:
         type: integer
       max_items:
+        type: integer
+    type: object
+  config.EmbeddingConfig:
+    properties:
+      dimensions:
+        description: |-
+          Dimensions optionally requests a specific output dimensionality for
+          models that support it. Zero means the model default.
+        type: integer
+      hybrid_search:
+        description: |-
+          HybridSearch controls whether search surfaces fuse the semantic
+          (vector) signal with substring matching. Nil means the default
+          (true when an embedder is configured). When false, search is pure
+          substring and no query embeddings are computed. Toggling this does
+          NOT invalidate stored vectors (it is not part of the signature).
+        type: boolean
+      model:
+        description: Model is the embedding model id as used by the provider API.
+        type: string
+      normalize:
+        description: |-
+          Normalize requests unit-normalized vectors (so cosine reduces to a
+          dot product) for models that support it.
+        type: boolean
+      provider:
+        description: |-
+          Provider is the provider id, matching a key in the providers
+          config (same semantics as SelectedModel.Provider).
+        type: string
+    type: object
+  config.HookConfig:
+    properties:
+      command:
+        description: Shell command to execute.
+        type: string
+      matcher:
+        description: Regex pattern tested against the tool name. Empty means match
+          all.
+        type: string
+      timeout:
+        description: Timeout in seconds. Default 30.
         type: integer
     type: object
   config.LSPConfig:
@@ -112,6 +411,10 @@ definitions:
         items:
           type: string
         type: array
+      enabled_tools:
+        items:
+          type: string
+        type: array
       env:
         additionalProperties:
           type: string
@@ -119,8 +422,48 @@ definitions:
       headers:
         additionalProperties:
           type: string
-        description: 'TODO: maybe make it possible to get the value from the env'
+        description: |-
+          Headers are HTTP headers for HTTP/SSE MCP servers. Values run
+          through shell expansion at MCP startup, so $VAR and $(cmd)
+          work. A header whose value resolves to the empty string (unset
+          bare $VAR under lenient nounset, $(echo), or literal "") is
+          omitted from the outgoing request rather than sent as
+          "Header:".
         type: object
+      oauth:
+        description: |-
+          OAuth enables the MCP OAuth 2.1 authorization flow for HTTP
+          transport servers. When true, the client uses dynamic client
+          registration and opens a browser for the user to authorize.
+          Tokens are persisted automatically. Only supported for type=http.
+        type: boolean
+      oauth_callback_port:
+        description: |-
+          OAuthCallbackPort pins the localhost port used for the OAuth
+          redirect listener. Set this when the OAuth provider requires an
+          exact-match callback URL (e.g. GitHub OAuth Apps). When omitted,
+          Crush picks the first free port from its default range.
+        type: integer
+      oauth_client_id:
+        description: |-
+          OAuthClientID is an optional pre-registered OAuth client ID. Set
+          it for servers that do not support dynamic client registration
+          (e.g. GitHub, Slack) and instead issue client credentials when you
+          register an OAuth app. Values run through shell expansion, so
+          $VAR and $(cmd) work.
+        type: string
+      oauth_client_secret:
+        description: |-
+          OAuthClientSecret is the optional secret paired with
+          OAuthClientID for confidential clients. Values run through shell
+          expansion, so $VAR and $(cmd) work.
+        type: string
+      oauth_token:
+        allOf:
+        - $ref: '#/definitions/oauth.Token'
+        description: |-
+          OAuthToken is the persisted OAuth token for this server. It is
+          managed internally and stored in the global data config.
       timeout:
         type: integer
       type:
@@ -149,14 +492,15 @@ definitions:
           type: string
         type: array
     type: object
-  config.Scope:
-    enum:
-    - 0
-    - 1
-    type: integer
-    x-enum-varnames:
-    - ScopeGlobal
-    - ScopeWorkspace
+  config.PostCreateHook:
+    properties:
+      if_exists:
+        description: IfExists is a file to check for before running the command.
+        type: string
+      run:
+        description: Run is the command to execute.
+        type: string
+    type: object
   config.SelectedModel:
     properties:
       frequency_penalty:
@@ -199,10 +543,45 @@ definitions:
     enum:
     - large
     - small
+    - worker
     type: string
     x-enum-varnames:
     - SelectedModelTypeLarge
     - SelectedModelTypeSmall
+    - SelectedModelTypeWorker
+  config.SnapshotsConfig:
+    properties:
+      enabled:
+        description: Enabled enables automatic snapshots on user messages.
+        type: boolean
+      exclude:
+        description: Exclude is a list of glob patterns to exclude from snapshots.
+        items:
+          type: string
+        type: array
+    type: object
+  config.SoundEvent:
+    properties:
+      disabled:
+        type: boolean
+      path:
+        type: string
+    type: object
+  config.SoundOptions:
+    properties:
+      blocked:
+        $ref: '#/definitions/config.SoundEvent'
+      disabled:
+        type: boolean
+      end_of_turn:
+        $ref: '#/definitions/config.SoundEvent'
+      queued:
+        $ref: '#/definitions/config.SoundEvent'
+      swarm:
+        $ref: '#/definitions/config.SoundEvent'
+      tool_error:
+        $ref: '#/definitions/config.SoundEvent'
+    type: object
   config.TUIOptions:
     properties:
       compact_mode:
@@ -210,6 +589,33 @@ definitions:
       completions:
         $ref: '#/definitions/config.Completions'
       diff_mode:
+        type: string
+      low_bandwidth:
+        description: |-
+          LowBandwidth, when true, swaps the animated spinner for a simple
+          "Generating .", "..", "..." cycle, halves the renderer FPS, and
+          disables the session-title reveal animation. Useful over slow
+          links or when the user wants reduced motion. Toggleable from the
+          command palette and forced on by the CRUSH_LOW_BANDWIDTH env var.
+        type: boolean
+      persist_sessions_sidebar:
+        description: |-
+          PersistSessionsSidebar keeps the left session navigator open after
+          switching chats. Off by default, so selecting a session still
+          closes it.
+        type: boolean
+      sessions_sidebar_width:
+        description: |-
+          SessionsSidebarWidth is the width in columns of the left session
+          navigator, persisted so a resize survives restarts. Zero means use
+          the built-in default.
+        type: integer
+      theme:
+        description: |-
+          Theme selects the UI color theme by name. Builtin themes ("charmtone",
+          "hypercrush") and user themes from $config/crush/themes/*.lua are
+          supported. Local config overrides global, so a theme can be set
+          per-workspace. Empty falls back to the provider-derived default.
         type: string
       transparent:
         type: boolean
@@ -243,12 +649,69 @@ definitions:
     - TrailerStyleNone
     - TrailerStyleCoAuthoredBy
     - TrailerStyleAssistedBy
+  config.VoiceOptions:
+    properties:
+      api_key:
+        description: |-
+          APIKey is the xAI API key used to mint ephemeral voice secrets. It
+          is shell-expanded at request time ($XAI_API_KEY, $(cmd)). When
+          empty, XAI_API_KEY, then the Grok OAuth login, then the xai or
+          grok provider api_key are used.
+        type: string
+      base_url:
+        description: BaseURL overrides the xAI API base URL.
+        type: string
+    type: object
+  config.WorktreeConfig:
+    properties:
+      enabled:
+        description: Enabled controls whether worktrees are used (default true).
+        type: boolean
+      post_create:
+        description: PostCreate defines commands to run after creating/restoring a
+          worktree.
+        items:
+          $ref: '#/definitions/config.PostCreateHook'
+        type: array
+    type: object
   csync.Map-string-config_ProviderConfig:
     type: object
-  github_com_charmbracelet_crush_internal_config.Config:
+  fork.ForkParams:
+    properties:
+      createWorktree:
+        description: CreateWorktree if true, creates a new worktree with the snapshot
+          state.
+        type: boolean
+      messageID:
+        description: |-
+          MessageID is the message to fork from. The new session will include
+          all messages up to and including this one.
+        type: string
+      sessionID:
+        description: SessionID is the source session to fork from.
+        type: string
+      title:
+        description: Title is the title for the new session. Auto-generated if empty.
+        type: string
+      worktreeName:
+        description: WorktreeName is the name for the new worktree. Auto-generated
+          if empty.
+        type: string
+    type: object
+  github_com_taigrr_crush_internal_config.Config:
     properties:
       $schema:
         type: string
+      cluster:
+        $ref: '#/definitions/config.ClusterConfig'
+      embedding:
+        $ref: '#/definitions/config.EmbeddingConfig'
+      hooks:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/config.HookConfig'
+          type: array
+        type: object
       lsp:
         $ref: '#/definitions/config.LSPs'
       mcp:
@@ -256,10 +719,16 @@ definitions:
       models:
         additionalProperties:
           $ref: '#/definitions/config.SelectedModel'
-        description: We currently only support large/small as values here.
+        description: |-
+          Keys are "large", "small", the optional "worker", and any
+          user-defined role names (see ModelRoles). Role names are the
+          vocabulary the `model` parameter on the agent/review tools
+          accepts, so an operator can map e.g. "scout" to a cheap model on
+          one machine and a different one on another without prompts
+          changing.
         type: object
       options:
-        $ref: '#/definitions/github_com_charmbracelet_crush_internal_config.Options'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Options'
       permissions:
         $ref: '#/definitions/config.Permissions'
       providers:
@@ -273,10 +742,14 @@ definitions:
           type: array
         description: Recently used models stored in the data directory config.
         type: object
+      snapshots:
+        $ref: '#/definitions/config.SnapshotsConfig'
       tools:
         $ref: '#/definitions/config.Tools'
+      worktree:
+        $ref: '#/definitions/config.WorktreeConfig'
     type: object
-  github_com_charmbracelet_crush_internal_config.Options:
+  github_com_taigrr_crush_internal_config.Options:
     properties:
       attribution:
         $ref: '#/definitions/config.Attribution'
@@ -288,10 +761,10 @@ definitions:
         type: array
       data_directory:
         description: |-
-          DataDirectory is where Crush keeps per-project state such as the SQLite
-          database and workspace overrides. Relative paths are resolved against
-          the working directory; absolute paths are used verbatim. After
-          defaulting the stored value is always absolute.
+          DataDirectory is where Crush keeps per-project state such as
+          the SQLite database and workspace overrides. Relative paths are
+          resolved against the working directory; absolute paths are used
+          verbatim. After defaulting the stored value is always absolute.
         type: string
       debug:
         type: boolean
@@ -307,11 +780,17 @@ definitions:
         type: boolean
       disable_provider_auto_update:
         type: boolean
+      disabled_skills:
+        items:
+          type: string
+        type: array
       disabled_tools:
         items:
           type: string
         type: array
       initialize_as:
+        type: string
+      notification_style:
         type: string
       progress:
         type: boolean
@@ -319,10 +798,22 @@ definitions:
         items:
           type: string
         type: array
+      sound:
+        $ref: '#/definitions/config.SoundOptions'
       tui:
         $ref: '#/definitions/config.TUIOptions'
+      voice:
+        $ref: '#/definitions/config.VoiceOptions'
     type: object
-  github_com_charmbracelet_crush_internal_proto.Message:
+  github_com_taigrr_crush_internal_config.Scope:
+    enum:
+    - 0
+    - 1
+    type: integer
+    x-enum-varnames:
+    - ScopeGlobal
+    - ScopeWorkspace
+  github_com_taigrr_crush_internal_proto.Message:
     properties:
       created_at:
         type: integer
@@ -342,6 +833,17 @@ definitions:
       updated_at:
         type: integer
     type: object
+  lsp.DiagnosticCounts:
+    properties:
+      error:
+        type: integer
+      hint:
+        type: integer
+      information:
+        type: integer
+      warning:
+        type: integer
+    type: object
   lsp.ServerState:
     enum:
     - 0
@@ -350,6 +852,7 @@ definitions:
     - 3
     - 4
     - 5
+    - 6
     type: integer
     x-enum-varnames:
     - StateUnstarted
@@ -358,6 +861,483 @@ definitions:
     - StateError
     - StateStopped
     - StateDisabled
+    - StateWarn
+  milestone.Milestone:
+    properties:
+      createdAt:
+        format: int64
+        type: integer
+      fullSummary:
+        description: 2-3 sentence summary.
+        type: string
+      id:
+        type: string
+      sessionID:
+        type: string
+      shortSummary:
+        description: 5-8 word summary.
+        type: string
+      turnNumber:
+        format: int64
+        type: integer
+    type: object
+  oauth.OAuthClient:
+    properties:
+      auth_style:
+        type: integer
+      auth_url:
+        type: string
+      client_id:
+        type: string
+      client_secret:
+        type: string
+      token_url:
+        type: string
+    type: object
+  oauth.Token:
+    properties:
+      access_token:
+        type: string
+      client:
+        $ref: '#/definitions/oauth.OAuthClient'
+      expires_at:
+        type: integer
+      expires_in:
+        type: integer
+      refresh_token:
+        type: string
+    type: object
+  pairing.AbortRequest:
+    properties:
+      mac:
+        type: string
+      offer_id:
+        type: string
+      reason:
+        enum:
+        - sas_mismatch
+        - user_cancel
+        type: string
+    type: object
+  pairing.AcceptRequest:
+    properties:
+      code:
+        type: string
+      hosts:
+        description: Hosts pins the hosts (or host:port) the locator advertises.
+        items:
+          type: string
+        type: array
+      role:
+        type: string
+    type: object
+  pairing.ApproveRequest:
+    properties:
+      role:
+        type: string
+    type: object
+  pairing.ClaimRequest:
+    properties:
+      app_version:
+        type: string
+      device_name:
+        type: string
+      device_pub:
+        type: string
+      mac:
+        type: string
+      model:
+        type: string
+      nonce_device:
+        type: string
+      offer_id:
+        type: string
+      platform:
+        type: string
+      sig:
+        type: string
+    type: object
+  pairing.ClaimResponse:
+    properties:
+      expires_at:
+        type: string
+      mac:
+        type: string
+      nonce_node:
+        type: string
+      offer_id:
+        type: string
+      sig:
+        type: string
+      state:
+        $ref: '#/definitions/pairing.State'
+    type: object
+  pairing.ConfirmRequest:
+    properties:
+      mac:
+        type: string
+      offer_id:
+        type: string
+      sig:
+        type: string
+    type: object
+  pairing.CreateOfferRequest:
+    properties:
+      hosts:
+        description: |-
+          Hosts pins the hosts (or host:port) the offer advertises, in
+          preference order, instead of the detected ones.
+        items:
+          type: string
+        type: array
+      role:
+        type: string
+      ttl_seconds:
+        type: integer
+    type: object
+  pairing.Device:
+    properties:
+      app_version:
+        type: string
+      approved_by:
+        type: string
+      device_id:
+        type: string
+      model:
+        type: string
+      name:
+        type: string
+      paired_at:
+        type: string
+      paired_via:
+        type: string
+      platform:
+        type: string
+      public_key:
+        items:
+          type: integer
+        type: array
+      rev:
+        type: integer
+      revoked_at:
+        type: string
+      role:
+        $ref: '#/definitions/pairing.Role'
+      scopes:
+        items:
+          type: string
+        type: array
+      updated_at:
+        type: string
+      updated_by:
+        type: string
+    type: object
+  pairing.DeviceMeta:
+    properties:
+      app_version:
+        type: string
+      device_id:
+        type: string
+      model:
+        type: string
+      name:
+        type: string
+      platform:
+        type: string
+    type: object
+  pairing.Error:
+    properties:
+      error:
+        allOf:
+        - $ref: '#/definitions/pairing.ErrorCode'
+        enum:
+        - pair_bad_request
+        - pair_mac_invalid
+        - pair_offer_unknown
+        - pair_offer_used
+        - pair_offer_expired
+        - pair_offer_aborted
+        - pair_rate_limited
+        - pair_not_in_cluster
+        - pair_internal
+      message:
+        type: string
+    type: object
+  pairing.ErrorCode:
+    enum:
+    - pair_bad_request
+    - pair_mac_invalid
+    - pair_offer_unknown
+    - pair_offer_used
+    - pair_offer_expired
+    - pair_offer_aborted
+    - pair_rate_limited
+    - pair_not_in_cluster
+    - pair_internal
+    type: string
+    x-enum-varnames:
+    - ErrCodeBadRequest
+    - ErrCodeMACInvalid
+    - ErrCodeOfferUnknown
+    - ErrCodeOfferUsed
+    - ErrCodeOfferExpired
+    - ErrCodeOfferAborted
+    - ErrCodeRateLimited
+    - ErrCodeNotInCluster
+    - ErrCodeInternal
+  pairing.Info:
+    properties:
+      ca_fp:
+        type: string
+      client_proto:
+        type: integer
+      cluster_id:
+        type: string
+      endpoints:
+        items:
+          $ref: '#/definitions/pairing.InfoEndpoint'
+        type: array
+      node_id:
+        type: string
+      node_name:
+        type: string
+      node_pub:
+        type: string
+    type: object
+  pairing.InfoEndpoint:
+    properties:
+      addr:
+        type: string
+      kind:
+        description: Kind is lan, wireguard, tailscale, vpn, bridge, public, or override.
+        enum:
+        - lan
+        - wireguard
+        - tailscale
+        - vpn
+        - bridge
+        - public
+        - override
+        type: string
+      priority:
+        description: |-
+          Priority orders endpoints: lower is preferred (0 is an operator
+          override). Absent (0) from older nodes, which list best first.
+        type: integer
+    type: object
+  pairing.Kind:
+    enum:
+    - 1
+    - 2
+    - 3
+    format: int32
+    type: integer
+    x-enum-comments:
+      KindDevice: Phone shows the code (flow b).
+      KindNode: Node shows the code (flow a).
+      KindNodeInfo: Secretless node locator.
+    x-enum-descriptions:
+    - Node shows the code (flow a).
+    - Phone shows the code (flow b).
+    - Secretless node locator.
+    x-enum-varnames:
+    - KindNode
+    - KindDevice
+    - KindNodeInfo
+  pairing.MemberInfo:
+    properties:
+      device_ports:
+        description: |-
+          DevicePorts says where Endpoints and NATSURLs come from:
+          "advertised" (the member's own record), "legacy" (the member
+          predates advertising; the pairing node's ports on its hosts), or
+          "unknown" (a record version this node does not know; both empty).
+          Absent from older pairing nodes.
+        enum:
+        - advertised
+        - legacy
+        - unknown
+        type: string
+      endpoints:
+        items:
+          $ref: '#/definitions/pairing.InfoEndpoint'
+        type: array
+      name:
+        type: string
+      nats_endpoints:
+        description: NATSEndpoints are NATSURLs classified, in the same order.
+        items:
+          $ref: '#/definitions/pairing.NATSEndpoint'
+        type: array
+      nats_urls:
+        description: NATSURLs are the member's device websocket URLs (wss://host:port).
+        items:
+          type: string
+        type: array
+      node_id:
+        type: string
+      node_pub:
+        type: string
+    type: object
+  pairing.NATSCredential:
+    properties:
+      account:
+        type: string
+      permissions:
+        $ref: '#/definitions/pairing.NATSPermissions'
+      urls:
+        items:
+          type: string
+        type: array
+      user:
+        type: string
+    type: object
+  pairing.NATSEndpoint:
+    properties:
+      kind:
+        enum:
+        - lan
+        - wireguard
+        - tailscale
+        - vpn
+        - bridge
+        - public
+        - override
+        type: string
+      priority:
+        type: integer
+      url:
+        type: string
+    type: object
+  pairing.NATSPermissions:
+    properties:
+      publish:
+        items:
+          type: string
+        type: array
+      subscribe:
+        items:
+          type: string
+        type: array
+    type: object
+  pairing.OfferView:
+    properties:
+      device:
+        $ref: '#/definitions/pairing.DeviceMeta'
+      device_confirmed:
+        type: boolean
+      expires_at:
+        type: string
+      info_payload:
+        type: string
+      kind:
+        $ref: '#/definitions/pairing.Kind'
+      offer_id:
+        type: string
+      operator_approved:
+        type: boolean
+      payload:
+        type: string
+      reason:
+        type: string
+      role:
+        $ref: '#/definitions/pairing.Role'
+      sas:
+        $ref: '#/definitions/pairing.SASView'
+      state:
+        $ref: '#/definitions/pairing.State'
+    type: object
+  pairing.PollRequest:
+    properties:
+      mac:
+        type: string
+      offer_id:
+        type: string
+      wait_ms:
+        type: integer
+    type: object
+  pairing.PollResponse:
+    properties:
+      ca_certs:
+        description: |-
+          CACerts are the cluster CA certificates (DER), current first. A
+          device trusts one only if its SPKI hash is a pinned fingerprint.
+        items:
+          type: string
+        type: array
+      ca_fps:
+        items:
+          type: string
+        type: array
+      device:
+        $ref: '#/definitions/pairing.Device'
+      members:
+        items:
+          $ref: '#/definitions/pairing.MemberInfo'
+        type: array
+      nats:
+        $ref: '#/definitions/pairing.NATSCredential'
+      offer_id:
+        type: string
+      state:
+        $ref: '#/definitions/pairing.State'
+    type: object
+  pairing.Role:
+    enum:
+    - viewer
+    - operator
+    - admin
+    - admin
+    type: string
+    x-enum-varnames:
+    - RoleViewer
+    - RoleOperator
+    - RoleAdmin
+    - DefaultRole
+  pairing.SASView:
+    properties:
+      digits:
+        type: string
+      emoji:
+        items:
+          type: string
+        type: array
+      names:
+        items:
+          type: string
+        type: array
+    type: object
+  pairing.State:
+    enum:
+    - open
+    - claimed
+    - approved
+    - expired
+    - aborted
+    - rejected
+    type: string
+    x-enum-varnames:
+    - StateOpen
+    - StateClaimed
+    - StateApproved
+    - StateExpired
+    - StateAborted
+    - StateRejected
+  pairing.StateResponse:
+    properties:
+      offer_id:
+        type: string
+      state:
+        $ref: '#/definitions/pairing.State'
+    type: object
+  proto.APIKeyKind:
+    enum:
+    - string
+    - oauth
+    type: string
+    x-enum-varnames:
+    - APIKeyKindString
+    - APIKeyKindOAuth
   proto.AgentInfo:
     properties:
       is_busy:
@@ -375,13 +1355,60 @@ definitions:
         items:
           $ref: '#/definitions/proto.Attachment'
         type: array
+      client_id:
+        description: |-
+          ClientID identifies the client that initiated the turn. The
+          server uses it to route per-client resources (notably the editor
+          bridge) to the right client. Empty means "no specific client".
+        type: string
+      permission_policy:
+        allOf:
+        - $ref: '#/definitions/proto.PermissionPolicy'
+        description: |-
+          PermissionPolicy, when set, is the permission policy for this turn
+          and the sub-agents it spawns: "allow" approves every request,
+          "deny" denies anything not pre-approved, and "prompt" always asks
+          a client, even when the workspace skips prompts. It applies only
+          to this turn (also when the turn is queued behind another), never
+          to other turns on the session.
       prompt:
+        type: string
+      run_id:
         type: string
       session_id:
         type: string
+      swarm_parts:
+        description: |-
+          SwarmParts, when set, replaces the default TextContent user
+          message with one or more [SwarmMessage] parts. Used by
+          [Backend.SwarmSend] so the receiving session records
+          structured sender metadata (color, animal, workspace) instead
+          of a plain text prefix. The Prompt field must still be set to
+          the concatenated user-visible text so downstream code that
+          treats prompts as strings (queue drop notifications, run
+          logs) keeps working.
+        items:
+          $ref: '#/definitions/proto.SwarmMessage'
+        type: array
     type: object
   proto.AgentSession:
     properties:
+      animal:
+        type: string
+      archived_at:
+        description: |-
+          ArchivedAt is the unix time (seconds) the session was archived;
+          zero (omitted) for active sessions.
+        type: integer
+      attached_clients:
+        type: integer
+      color:
+        description: |-
+          Color and Animal are the session's swarm identity (see
+          [session.Session.Color] / .Animal). Empty when the session
+          has not yet been backfilled; UI code should fall back to no
+          address label / no color square in that case.
+        type: string
       completion_tokens:
         type: integer
       cost:
@@ -394,6 +1421,17 @@ definitions:
         type: boolean
       message_count:
         type: integer
+      model_ref:
+        description: |-
+          ModelRef is the model reference the session was spawned with (see
+          [session.Session.ModelRef]); empty when it runs the workspace's
+          large model.
+        type: string
+      owner_node:
+        description: |-
+          OwnerNode is the cluster node that owns the session (empty = the
+          server answering).
+        type: string
       parent_session_id:
         type: string
       prompt_tokens:
@@ -402,6 +1440,10 @@ definitions:
         type: string
       title:
         type: string
+      todos:
+        items:
+          $ref: '#/definitions/proto.Todo'
+        type: array
       updated_at:
         type: integer
     type: object
@@ -418,12 +1460,17 @@ definitions:
       mime_type:
         type: string
     type: object
+  proto.CancelToolCallsResponse:
+    properties:
+      canceled:
+        type: integer
+    type: object
   proto.ConfigCompactRequest:
     properties:
       enabled:
         type: boolean
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
     type: object
   proto.ConfigModelRequest:
     properties:
@@ -432,40 +1479,224 @@ definitions:
       model_type:
         $ref: '#/definitions/config.SelectedModelType'
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
     type: object
   proto.ConfigProviderKeyRequest:
     properties:
-      api_key: {}
+      api_key:
+        items:
+          type: integer
+        type: array
+      kind:
+        $ref: '#/definitions/proto.APIKeyKind'
       provider_id:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
     type: object
   proto.ConfigRefreshOAuthRequest:
     properties:
       provider_id:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
     type: object
   proto.ConfigRemoveRequest:
     properties:
       key:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
     type: object
   proto.ConfigSetRequest:
     properties:
       key:
         type: string
       scope:
-        $ref: '#/definitions/config.Scope'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Scope'
       value: {}
+    type: object
+  proto.CurrentSession:
+    properties:
+      session_id:
+        type: string
+    type: object
+  proto.DeviceCreateSessionParams:
+    properties:
+      client_id:
+        description: |-
+          ClientID is stamped by the device bridge; any device-supplied value
+          is replaced.
+        type: string
+      model:
+        type: string
+      prompt:
+        type: string
+      root:
+        type: string
+    type: object
+  proto.DeviceCreatedSession:
+    properties:
+      node_id:
+        type: string
+      root:
+        type: string
+      session_id:
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.DeviceSession:
+    properties:
+      attached:
+        type: boolean
+      data_dir:
+        type: string
+      id:
+        type: string
+      is_busy:
+        type: boolean
+      message_count:
+        type: integer
+      node_id:
+        type: string
+      root:
+        type: string
+      title:
+        type: string
+      updated_at:
+        type: integer
+      workspace_id:
+        type: string
+    type: object
+  proto.DeviceSessionMessages:
+    properties:
+      messages:
+        items:
+          $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
+        type: array
+      next_before:
+        description: |-
+          NextBefore is the `before` value for the next (older) page; null
+          when this page reaches the first message.
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.DeviceSessionOpen:
+    properties:
+      root:
+        type: string
+      session_id:
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.DeviceSessionOpenParams:
+    properties:
+      root:
+        type: string
+    type: object
+  proto.DeviceSessionOverview:
+    properties:
+      animal:
+        type: string
+      attached:
+        type: boolean
+      color:
+        type: string
+      data_dir:
+        description: DataDir is omitted from slim rows (fields=row).
+        type: string
+      favorite:
+        type: boolean
+      id:
+        type: string
+      is_busy:
+        type: boolean
+      node_id:
+        type: string
+      node_name:
+        type: string
+      root:
+        type: string
+      scheduled:
+        description: Scheduled is true when the session has an active loop or cron
+          job.
+        type: boolean
+      title:
+        type: string
+      unread:
+        type: boolean
+      updated_at:
+        type: integer
+      workspace_id:
+        description: |-
+          WorkspaceID is set only while the workspace is attached; it is a
+          runtime handle, not a stable identifier.
+        type: string
+    type: object
+  proto.DeviceSessionOverviewPage:
+    properties:
+      deleted:
+        description: Deleted lists tombstones (delta responses only).
+        items:
+          $ref: '#/definitions/proto.SessionTombstone'
+        type: array
+      has_more:
+        description: HasMore is set when NextCursor is.
+        type: boolean
+      next_cursor:
+        description: NextCursor fetches the next page; null on the last page.
+        type: string
+      reset:
+        description: |-
+          Reset says the since cursor is unusable as a whole (malformed, from
+          a restarted node, or older than the retained change window): do a
+          full fetch. Sessions and Deleted are empty.
+        type: boolean
+      reset_nodes:
+        description: |-
+          ResetNodes are nodes whose full list is included in Sessions: the
+          client replaces every row of those nodes (after the last page).
+        items:
+          type: string
+        type: array
+      sessions:
+        items:
+          $ref: '#/definitions/proto.DeviceSessionOverview'
+        type: array
+      stale_nodes:
+        description: |-
+          StaleNodes are nodes that could not be asked; their rows and cursor
+          positions are unchanged.
+        items:
+          type: string
+        type: array
+      sync_cursor:
+        description: |-
+          SyncCursor is an opaque position for a later since request. Absent
+          from servers that predate delta sync, and on a reset.
+        type: string
+      total:
+        type: integer
+      unavailable:
+        items:
+          $ref: '#/definitions/proto.NodeUnavailable'
+        type: array
+    type: object
+  proto.DropQueuedRunResponse:
+    properties:
+      dropped:
+        type: boolean
     type: object
   proto.Error:
     properties:
+      code:
+        description: |-
+          Code is a machine-readable error code, when the route defines one
+          (for example [ErrCodeSessionNotOnNode]).
+        type: string
       message:
         type: string
     type: object
@@ -493,6 +1724,17 @@ definitions:
       session_id:
         type: string
     type: object
+  proto.GoalStatus:
+    properties:
+      active:
+        type: boolean
+      condition:
+        type: string
+      max_turns:
+        type: integer
+      turns:
+        type: integer
+    type: object
   proto.ImportCopilotResponse:
     properties:
       success:
@@ -505,6 +1747,8 @@ definitions:
         type: string
       diagnostic_count:
         type: integer
+      diagnostics:
+        $ref: '#/definitions/lsp.DiagnosticCounts'
       error: {}
       name:
         type: string
@@ -566,12 +1810,14 @@ definitions:
     - 1
     - 2
     - 3
+    - 4
     type: integer
     x-enum-varnames:
     - MCPStateDisabled
     - MCPStateStarting
     - MCPStateConnected
     - MCPStateError
+    - MCPStateNeedsAuth
   proto.MessageRole:
     enum:
     - assistant
@@ -584,6 +1830,151 @@ definitions:
     - User
     - System
     - Tool
+  proto.MoveSessionRequest:
+    properties:
+      gc:
+        description: |-
+          GC garbage-collects the Crush snapshot repository before sending,
+          so unreachable snapshot objects are not shipped.
+        type: boolean
+      on_conflict:
+        $ref: '#/definitions/transfer.ConflictPolicy'
+      resume:
+        description: Resume continues a paused in-flight turn on the destination.
+        type: boolean
+      session_id:
+        type: string
+      target_node:
+        description: TargetNode is the destination cluster node ID.
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.MoveSessionResponse:
+    properties:
+      backup_path:
+        type: string
+      installs:
+        description: |-
+          Installs are dependency installs started (or skipped) on the
+          destination for package dirs whose node_modules was not copied.
+        items:
+          $ref: '#/definitions/transfer.Install'
+        type: array
+      plan:
+        $ref: '#/definitions/transfer.Plan'
+      resumed:
+        type: boolean
+      root:
+        type: string
+      session_id:
+        type: string
+      target_node:
+        type: string
+      target_node_name:
+        type: string
+    type: object
+  proto.NodeSearchHistoryParams:
+    properties:
+      exclude_archived:
+        description: ExcludeArchived drops hits from archived sessions.
+        type: boolean
+      limit:
+        type: integer
+      query:
+        type: string
+      root:
+        description: Root, when set, limits the search to workspaces rooted at Root.
+        type: string
+      scope:
+        type: string
+      semantic:
+        description: Semantic overrides the hybrid_search default (nil = config).
+        type: boolean
+    type: object
+  proto.NodeSearchHistoryResult:
+    properties:
+      fallback_reason:
+        type: string
+      hits:
+        items:
+          $ref: '#/definitions/proto.NodeSessionHit'
+        type: array
+      mode:
+        enum:
+        - hybrid
+        - text
+        type: string
+      semantic_used:
+        type: boolean
+      total:
+        type: integer
+    type: object
+  proto.NodeSessionHit:
+    properties:
+      created_at:
+        type: string
+      match:
+        type: string
+      message_id:
+        type: string
+      node_id:
+        type: string
+      role:
+        type: string
+      root:
+        type: string
+      score:
+        type: number
+      session_id:
+        type: string
+      session_title:
+        type: string
+      snippet:
+        type: string
+      workspace_id:
+        type: string
+      workspace_root:
+        type: string
+    type: object
+  proto.NodeUnavailable:
+    properties:
+      error:
+        type: string
+      node_id:
+        type: string
+      node_name:
+        type: string
+      root:
+        type: string
+    type: object
+  proto.PeekMessagesParams:
+    properties:
+      root:
+        type: string
+      session_id:
+        type: string
+    type: object
+  proto.PeekSessionInfoResult:
+    properties:
+      files:
+        items:
+          $ref: '#/definitions/proto.File'
+        type: array
+      session:
+        $ref: '#/definitions/proto.Session'
+    type: object
+  proto.PendingPrompts:
+    properties:
+      permissions:
+        items:
+          $ref: '#/definitions/proto.PermissionRequest'
+        type: array
+      questions:
+        items:
+          $ref: '#/definitions/proto.QuestionRequest'
+        type: array
+    type: object
   proto.PermissionAction:
     enum:
     - allow
@@ -601,6 +1992,21 @@ definitions:
       permission:
         $ref: '#/definitions/proto.PermissionRequest'
     type: object
+  proto.PermissionGrantResponse:
+    properties:
+      resolved:
+        type: boolean
+    type: object
+  proto.PermissionPolicy:
+    enum:
+    - prompt
+    - allow
+    - deny
+    type: string
+    x-enum-varnames:
+    - PermissionPolicyPrompt
+    - PermissionPolicyAllow
+    - PermissionPolicyDeny
   proto.PermissionRequest:
     properties:
       action:
@@ -624,6 +2030,11 @@ definitions:
       skip:
         type: boolean
     type: object
+  proto.PermissionSysadminRequest:
+    properties:
+      sysadmin:
+        type: boolean
+    type: object
   proto.ProjectInitPromptResponse:
     properties:
       prompt:
@@ -634,6 +2045,204 @@ definitions:
       needs_init:
         type: boolean
     type: object
+  proto.PromoteQueuedResponse:
+    properties:
+      promoted:
+        type: boolean
+    type: object
+  proto.ProviderInfo:
+    properties:
+      configured:
+        description: Configured reports that the workspace config has this provider.
+        type: boolean
+      default_large_model_id:
+        type: string
+      default_small_model_id:
+        type: string
+      disabled:
+        type: boolean
+      has_credential:
+        description: |-
+          HasCredential reports that an API key or OAuth token is set; the
+          credential itself is never returned.
+        type: boolean
+      id:
+        type: string
+      models:
+        items:
+          $ref: '#/definitions/proto.ProviderModelInfo'
+        type: array
+      name:
+        type: string
+      oauth:
+        description: OAuth reports that the credential is an OAuth token.
+        type: boolean
+      type:
+        type: string
+    type: object
+  proto.ProviderModelInfo:
+    properties:
+      can_reason:
+        type: boolean
+      context_window:
+        type: integer
+      cost_per_1m_in:
+        type: number
+      cost_per_1m_out:
+        type: number
+      default_max_tokens:
+        type: integer
+      default_reasoning_effort:
+        type: string
+      id:
+        type: string
+      name:
+        type: string
+      reasoning_levels:
+        items:
+          type: string
+        type: array
+      supports_attachments:
+        type: boolean
+    type: object
+  proto.QuestionAnswer:
+    properties:
+      cancelled:
+        type: boolean
+      id:
+        type: string
+      selected:
+        items:
+          type: string
+        type: array
+      session_id:
+        type: string
+      tool_call_id:
+        type: string
+    type: object
+  proto.QuestionAnswerResponse:
+    properties:
+      resolved:
+        type: boolean
+    type: object
+  proto.QuestionKind:
+    enum:
+    - single_choice
+    - multiple_choice
+    - free_text
+    - yes_no
+    type: string
+    x-enum-varnames:
+    - QuestionKindSingleChoice
+    - QuestionKindMultipleChoice
+    - QuestionKindFreeText
+    - QuestionKindYesNo
+  proto.QuestionRequest:
+    properties:
+      id:
+        type: string
+      kind:
+        $ref: '#/definitions/proto.QuestionKind'
+      options:
+        items:
+          type: string
+        type: array
+      prompt:
+        type: string
+      session_id:
+        type: string
+      tool_call_id:
+        type: string
+    type: object
+  proto.ReadSkillRequest:
+    properties:
+      skill_id:
+        type: string
+    type: object
+  proto.ReadSkillResponse:
+    properties:
+      content:
+        items:
+          type: integer
+        type: array
+      result:
+        $ref: '#/definitions/proto.SkillReadResult'
+    type: object
+  proto.SchedulePause:
+    properties:
+      paused:
+        type: boolean
+    type: object
+  proto.SearchHistoryParams:
+    properties:
+      all_workspaces:
+        description: |-
+          AllWorkspaces opts into cross-workspace fan-out: when true the
+          backend also searches every other known workspace (attached and
+          registry-detached) and merges the results. When false (the
+          default) only the requested workspace is searched — the fast path.
+        type: boolean
+      exclude_archived:
+        description: |-
+          ExcludeArchived drops hits from archived sessions (default: keep
+          them). Honored by the cross-workspace search.
+        type: boolean
+      limit:
+        type: integer
+      offset:
+        description: |-
+          Offset is reserved: session-level pagination is not yet supported
+          (results collapse per session after a message-level candidate
+          fetch, so a message offset would not align to session boundaries).
+          It is currently ignored by the backend.
+        type: integer
+      query:
+        type: string
+      scope:
+        type: string
+      semantic:
+        type: boolean
+    type: object
+  proto.SearchHistoryResult:
+    properties:
+      fallback_reason:
+        description: |-
+          FallbackReason says why Mode is "text": no_embedder,
+          disabled_by_request, disabled_by_config, no_embeddings, or
+          embed_error.
+        enum:
+        - no_embedder
+        - disabled_by_request
+        - disabled_by_config
+        - no_embeddings
+        - embed_error
+        type: string
+      hits:
+        items:
+          $ref: '#/definitions/proto.SessionHit'
+        type: array
+      mode:
+        description: |-
+          Mode is the search mode actually used: "hybrid" (substring and
+          vector signals fused) or "text" (substring only).
+        enum:
+        - hybrid
+        - text
+        type: string
+      semantic_used:
+        description: |-
+          SemanticUsed reports whether the vector signal ran without error.
+          Kept for older clients; prefer Mode.
+        type: boolean
+      total:
+        type: integer
+    type: object
+  proto.ServerConfig:
+    properties:
+      configured:
+        description: Configured reports whether at least one AI provider is enabled.
+        type: boolean
+    type: object
   proto.ServerControl:
     properties:
       command:
@@ -641,6 +2250,22 @@ definitions:
     type: object
   proto.Session:
     properties:
+      animal:
+        type: string
+      archived_at:
+        description: |-
+          ArchivedAt is the unix time (seconds) the session was archived;
+          zero (omitted) for active sessions.
+        type: integer
+      attached_clients:
+        type: integer
+      color:
+        description: |-
+          Color and Animal are the session's swarm identity (see
+          [session.Session.Color] / .Animal). Empty when the session
+          has not yet been backfilled; UI code should fall back to no
+          address label / no color square in that case.
+        type: string
       completion_tokens:
         type: integer
       cost:
@@ -649,8 +2274,21 @@ definitions:
         type: integer
       id:
         type: string
+      is_busy:
+        type: boolean
       message_count:
         type: integer
+      model_ref:
+        description: |-
+          ModelRef is the model reference the session was spawned with (see
+          [session.Session.ModelRef]); empty when it runs the workspace's
+          large model.
+        type: string
+      owner_node:
+        description: |-
+          OwnerNode is the cluster node that owns the session (empty = the
+          server answering).
+        type: string
       parent_session_id:
         type: string
       prompt_tokens:
@@ -659,24 +2297,360 @@ definitions:
         type: string
       title:
         type: string
+      todos:
+        items:
+          $ref: '#/definitions/proto.Todo'
+        type: array
       updated_at:
         type: integer
     type: object
+  proto.SessionBatchRequest:
+    properties:
+      op:
+        type: string
+      targets:
+        items:
+          $ref: '#/definitions/proto.SessionBatchTarget'
+        type: array
+    type: object
+  proto.SessionBatchResult:
+    properties:
+      failed:
+        additionalProperties:
+          type: string
+        type: object
+    type: object
+  proto.SessionBatchTarget:
+    properties:
+      root:
+        type: string
+      session_id:
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.SessionBundle:
+    properties:
+      children:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
+          type: array
+        type: object
+      files:
+        items:
+          $ref: '#/definitions/proto.File'
+        type: array
+      messages:
+        items:
+          $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
+        type: array
+      read_files:
+        items:
+          type: string
+        type: array
+      session:
+        $ref: '#/definitions/proto.Session'
+    type: object
+  proto.SessionBundleParams:
+    properties:
+      root:
+        type: string
+      session_id:
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.SessionHit:
+    properties:
+      created_at:
+        type: string
+      match:
+        type: string
+      message_id:
+        type: string
+      role:
+        type: string
+      score:
+        type: number
+      session_id:
+        type: string
+      session_title:
+        type: string
+      snippet:
+        type: string
+      workspace_id:
+        type: string
+      workspace_root:
+        type: string
+    type: object
+  proto.SessionModel:
+    properties:
+      default:
+        description: |-
+          Default reports that the session follows the workspace's large
+          model (no ModelRef, or one that no longer resolves).
+        type: boolean
+      large:
+        allOf:
+        - $ref: '#/definitions/config.SelectedModel'
+        description: |-
+          Large is the model the session's top-level turns run on: the
+          resolved ModelRef, else the workspace's large model.
+      model_ref:
+        description: |-
+          ModelRef is the session's own model reference; empty when the
+          session follows the workspace's large model.
+        type: string
+      small:
+        allOf:
+        - $ref: '#/definitions/config.SelectedModel'
+        description: |-
+          Small is the model used for the session's titles and summaries. It
+          is always the workspace's small model.
+    type: object
+  proto.SessionModelRequest:
+    properties:
+      model:
+        allOf:
+        - $ref: '#/definitions/config.SelectedModel'
+        description: Model selects a provider and model explicitly.
+      model_ref:
+        description: ModelRef is a role name, "provider/model", or a bare model id.
+        type: string
+      model_type:
+        allOf:
+        - $ref: '#/definitions/config.SelectedModelType'
+        description: |-
+          ModelType is the slot to set; only "large" (the default) is
+          per-session.
+    type: object
+  proto.SessionOverview:
+    properties:
+      animal:
+        type: string
+      color:
+        description: |-
+          Color and Animal are the session's swarm identity (see
+          [session.Session.Color] / .Animal). Empty when the session
+          has not yet been backfilled; the picker/sidebar should fall
+          back to no color square in that case.
+        type: string
+      favorite:
+        description: |-
+          Favorite pins the session to the top of the sidebar inbox (below
+          sessions blocked on a permission prompt). It is read from the
+          session's database (attached or detached) so it persists.
+        type: boolean
+      id:
+        type: string
+      is_busy:
+        type: boolean
+      owner_name:
+        type: string
+      owner_node:
+        description: |-
+          OwnerNode is the cluster node that owns (may write) the session; ""
+          means the node that produced this overview. OwnerName is its
+          display name. ReadOnly marks a replica shown because its owner is
+          unreachable.
+        type: string
+      owner_unreachable_since:
+        type: integer
+      read_only:
+        type: boolean
+      replica_reason:
+        description: |-
+          ReplicaReason explains a ReadOnly replica, e.g. "owner unreachable:
+          context deadline exceeded". OwnerUnreachableSince is when this node
+          started failing to reach the owner (unix ms; 0 if unknown).
+        type: string
+      scheduled:
+        description: |-
+          Scheduled is true when the session has at least one active (not
+          paused) loop or cron wake-up on the node that owns it.
+        type: boolean
+      stop_reason:
+        description: |-
+          StopReason is how the session's most recent turn ended (see
+          session.StopReason): "", running, completed, user_canceled, error,
+          or interrupted.
+        type: string
+      title:
+        type: string
+      unread:
+        type: boolean
+      updated_at:
+        type: integer
+      working_dir:
+        type: string
+    type: object
+  proto.SessionTombstone:
+    properties:
+      id:
+        type: string
+      node_id:
+        type: string
+      root:
+        type: string
+    type: object
+  proto.SetGoalRequest:
+    properties:
+      condition:
+        type: string
+      session_id:
+        type: string
+    type: object
+  proto.SetWorkingDirRequest:
+    properties:
+      working_dir:
+        type: string
+    type: object
+  proto.ShellCommandRequest:
+    properties:
+      client_id:
+        description: |-
+          ClientID identifies the client that initiated the command so the
+          server can run it in that client's launch directory. Multiple
+          clients can share one workspace (subdirectories or sibling git
+          worktrees collapsing to the same project root); without it the
+          command would run in whichever client created the workspace first.
+        type: string
+      command:
+        type: string
+      session_id:
+        type: string
+    type: object
+  proto.ShellCommandResponse:
+    properties:
+      exit_code:
+        type: integer
+      output:
+        type: string
+    type: object
+  proto.SkillDiscoveryState:
+    enum:
+    - 0
+    - 1
+    type: integer
+    x-enum-varnames:
+    - SkillStateNormal
+    - SkillStateError
+  proto.SkillInfo:
+    properties:
+      description:
+        type: string
+      id:
+        type: string
+      label:
+        type: string
+      name:
+        type: string
+      source:
+        type: string
+      user_invocable:
+        type: boolean
+    type: object
+  proto.SkillReadResult:
+    properties:
+      builtin:
+        type: boolean
+      description:
+        type: string
+      name:
+        type: string
+      source:
+        type: string
+    type: object
+  proto.SkillState:
+    properties:
+      error: {}
+      name:
+        type: string
+      path:
+        type: string
+      state:
+        $ref: '#/definitions/proto.SkillDiscoveryState'
+    type: object
+  proto.SwarmMessage:
+    properties:
+      body:
+        type: string
+      btw:
+        type: boolean
+      sender_animal:
+        type: string
+      sender_color:
+        type: string
+      sender_session_id:
+        type: string
+      sender_workspace_id:
+        type: string
+      text:
+        type: string
+    type: object
+  proto.SwarmTarget:
+    properties:
+      address:
+        type: string
+      path:
+        description: |-
+          Path is the workspace's project root; clients connect to it to
+          operate on the session.
+        type: string
+      session_id:
+        type: string
+      workspace_id:
+        type: string
+    type: object
+  proto.Todo:
+    properties:
+      active_form:
+        type: string
+      content:
+        type: string
+      status:
+        type: string
+    type: object
   proto.VersionInfo:
     properties:
+      build_id:
+        type: string
       commit:
         type: string
       go_version:
         type: string
+      persistent:
+        description: |-
+          Persistent is true when the server runs as a daemon that does not
+          exit after its last workspace closes.
+        type: boolean
       platform:
         type: string
+      protocol:
+        type: integer
       version:
+        type: string
+    type: object
+  proto.VoiceClientSecret:
+    properties:
+      expires_at:
+        description: ExpiresAt is the secret's expiry in unix seconds.
+        type: integer
+      value:
+        type: string
+    type: object
+  proto.VoiceClientSecretRequest:
+    properties:
+      session_id:
         type: string
     type: object
   proto.Workspace:
     properties:
+      client_id:
+        type: string
       config:
-        $ref: '#/definitions/github_com_charmbracelet_crush_internal_config.Config'
+        $ref: '#/definitions/github_com_taigrr_crush_internal_config.Config'
       data_dir:
         type: string
       debug:
@@ -685,14 +2659,156 @@ definitions:
         items:
           type: string
         type: array
+      git_branch:
+        type: string
       id:
         type: string
+      isolated:
+        type: boolean
       path:
         type: string
+      skills:
+        items:
+          $ref: '#/definitions/proto.SkillState'
+        type: array
       version:
+        type: string
+      working_dir:
         type: string
       yolo:
         type: boolean
+    type: object
+  proto.WorkspaceOverview:
+    properties:
+      attached:
+        type: boolean
+      data_dir:
+        type: string
+      error:
+        type: string
+      last_error:
+        type: string
+      next_cursor:
+        description: |-
+          NextCursor, on a single-workspace page (root query parameter), is
+          passed back as after to fetch the following page. Empty on the
+          last page and on full listings.
+        type: string
+      node_id:
+        description: |-
+          NodeID and NodeName identify the cluster node that owns the
+          workspace. Empty means the server answering the request.
+        type: string
+      node_name:
+        type: string
+      root:
+        type: string
+      session_count:
+        description: |-
+          SessionCount is the workspace's total number of listed sessions
+          when the request asked for a bounded list (limit); Sessions then
+          holds only the first limit of them in display order. Zero when the
+          list is complete.
+        type: integer
+      sessions:
+        items:
+          $ref: '#/definitions/proto.SessionOverview'
+        type: array
+      stale:
+        description: |-
+          Stale marks a remote node's last good overview served because the
+          latest refresh failed; StaleSince is when it was fetched (unix ms)
+          and LastError why the refresh failed. On a node-level Unavailable
+          marker StaleSince is the last successful fetch, if any.
+        type: boolean
+      stale_since:
+        type: integer
+      unavailable:
+        description: |-
+          Unavailable marks a workspace (or, with an empty Root, a whole
+          cluster node) whose sessions could not be read in time; Error says
+          why. Sessions is then empty or a stale subset.
+        type: boolean
+      workspace_id:
+        type: string
+    type: object
+  proto.WorkspaceRoot:
+    properties:
+      attached:
+        type: boolean
+      data_dir:
+        type: string
+      last_used_at:
+        type: integer
+      root:
+        type: string
+      session_count:
+        type: integer
+      workspace_id:
+        type: string
+    type: object
+  proto.WorkspaceRoots:
+    properties:
+      roots:
+        items:
+          $ref: '#/definitions/proto.WorkspaceRoot'
+        type: array
+    type: object
+  schedule.Job:
+    properties:
+      created_at:
+        type: string
+      cron:
+        type: string
+      every:
+        type: string
+      id:
+        type: string
+      kind:
+        $ref: '#/definitions/schedule.Kind'
+      last_run:
+        type: string
+      max_runs:
+        type: integer
+      next_run:
+        type: string
+      paused:
+        type: boolean
+      permission_policy:
+        description: |-
+          PermissionPolicy is the turn permission policy captured when the
+          job was created, so headless deny-mode callers stay denied.
+        type: string
+      prompt:
+        type: string
+      runs:
+        type: integer
+      session_id:
+        type: string
+      workspace_root:
+        type: string
+    type: object
+  schedule.Kind:
+    enum:
+    - loop
+    - cron
+    type: string
+    x-enum-varnames:
+    - KindLoop
+    - KindCron
+  server.CreateWorktreeRequest:
+    properties:
+      from_snapshot_id:
+        type: string
+      name:
+        type: string
+    type: object
+  server.MergeWorktreeRequest:
+    properties:
+      rebase:
+        type: boolean
+      target_branch:
+        type: string
     type: object
   time.Duration:
     enum:
@@ -715,6 +2831,47 @@ definitions:
     - Second
     - Minute
     - Hour
+  transfer.ConflictPolicy:
+    enum:
+    - ""
+    - backup
+    - keep
+    type: string
+    x-enum-varnames:
+    - ConflictRefuse
+    - ConflictBackup
+    - ConflictKeep
+  transfer.Install:
+    properties:
+      dir:
+        description: |-
+          Dir is the package directory relative to the project root ("."
+          for the root itself).
+        type: string
+      error:
+        description: Error explains a skipped or failed install.
+        type: string
+      status:
+        description: Status is "started", "skipped" (tool not on PATH), "ok" or "failed".
+        type: string
+      tool:
+        description: Tool is "bun" or "npm".
+        type: string
+    type: object
+  transfer.Plan:
+    enum:
+    - fresh
+    - overlay
+    - backup
+    - db-only
+    - git
+    type: string
+    x-enum-varnames:
+    - PlanFresh
+    - PlanOverlay
+    - PlanBackup
+    - PlanDBOnly
+    - PlanGit
 info:
   contact:
     name: Charm
@@ -724,10 +2881,537 @@ info:
     sessions, agents, LSP, MCP, and more.
   license:
     name: MIT
-    url: https://github.com/charmbracelet/crush/blob/main/LICENSE
+    url: https://github.com/taigrr/crush/blob/main/LICENSE
   title: Crush API
   version: "1.0"
 paths:
+  /client/v1/info:
+    get:
+      description: Device client listener (TLS, default :7733); the path is absolute,
+        not under the /v1 base path.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.Info'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Client node info
+      tags:
+      - client
+      x-crush-scope: never
+  /client/v1/pair/abort:
+    post:
+      consumes:
+      - application/json
+      description: Device client listener (TLS, default :7733); the path is absolute,
+        not under the /v1 base path.
+      parameters:
+      - description: Abort
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/pairing.AbortRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.StateResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Abort pairing
+      tags:
+      - client
+      x-crush-scope: never
+  /client/v1/pair/claim:
+    post:
+      consumes:
+      - application/json
+      description: Device client listener (TLS, default :7733); the path is absolute,
+        not under the /v1 base path.
+      parameters:
+      - description: Claim
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/pairing.ClaimRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.ClaimResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Claim a pairing offer
+      tags:
+      - client
+      x-crush-scope: never
+  /client/v1/pair/confirm:
+    post:
+      consumes:
+      - application/json
+      description: Device client listener (TLS, default :7733); the path is absolute,
+        not under the /v1 base path.
+      parameters:
+      - description: Confirm
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/pairing.ConfirmRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.StateResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Confirm the SAS
+      tags:
+      - client
+      x-crush-scope: never
+  /client/v1/pair/poll:
+    post:
+      consumes:
+      - application/json
+      description: Device client listener (TLS, default :7733); the path is absolute,
+        not under the /v1 base path.
+      parameters:
+      - description: Poll
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/pairing.PollRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.PollResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Poll the pairing outcome
+      tags:
+      - client
+      x-crush-scope: never
+  /cluster:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Cluster status
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/approve:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Approve a node join request
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/dashboard:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/cluster.NodeDashboard'
+            type: array
+        "501":
+          description: Not Implemented
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Cluster dashboard
+      tags:
+      - cluster
+      x-crush-scope: sessions:read
+  /cluster/deny:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Deny a node join request
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/devices:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/pairing.Device'
+            type: array
+        "501":
+          description: Not Implemented
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List paired devices
+      tags:
+      - devices
+      x-crush-scope: never
+  /cluster/devices/{device_id}/revoke:
+    post:
+      parameters:
+      - description: Device ID
+        in: path
+        name: device_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.Device'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Revoke a paired device
+      tags:
+      - devices
+      x-crush-scope: never
+  /cluster/init:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Create a cluster
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/join:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Join a cluster
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/leave:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Leave the cluster
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/name:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Rename this node
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/pairing/accept:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Code or payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/pairing.AcceptRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.OfferView'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Accept a device pairing code
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/pairing/offers:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Offer options
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/pairing.CreateOfferRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.OfferView'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Create a pairing offer
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/pairing/offers/{offer_id}:
+    get:
+      parameters:
+      - description: Offer ID (base64url)
+        in: path
+        name: offer_id
+        required: true
+        type: string
+      - description: Wait until the state differs from this
+        in: query
+        name: state
+        type: string
+      - description: Maximum wait (≤ 30000)
+        in: query
+        name: wait_ms
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.OfferView'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Get a pairing offer
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/pairing/offers/{offer_id}/approve:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Offer ID (base64url)
+        in: path
+        name: offer_id
+        required: true
+        type: string
+      - description: Role
+        in: body
+        name: request
+        schema:
+          $ref: '#/definitions/pairing.ApproveRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.OfferView'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "410":
+          description: Gone
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Approve a pairing offer
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/pairing/offers/{offer_id}/qr.png:
+    get:
+      parameters:
+      - description: Offer ID (base64url)
+        in: path
+        name: offer_id
+        required: true
+        type: string
+      produces:
+      - image/png
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Pairing offer QR code
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/pairing/offers/{offer_id}/reject:
+    post:
+      parameters:
+      - description: Offer ID (base64url)
+        in: path
+        name: offer_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/pairing.OfferView'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/pairing.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/pairing.Error'
+      summary: Reject a pairing offer
+      tags:
+      - pairing
+      x-crush-scope: never
+  /cluster/ping:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Ping every member
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/rotate:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Rotate the cluster key
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/token:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Get a join token
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/upgrade:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Upgrade every member
+      tags:
+      - cluster
+      x-crush-scope: never
   /config:
     get:
       produces:
@@ -736,10 +3420,11 @@ paths:
         "200":
           description: OK
           schema:
-            type: object
+            $ref: '#/definitions/proto.ServerConfig'
       summary: Get server config
       tags:
       - system
+      x-crush-scope: never
   /control:
     post:
       consumes:
@@ -761,6 +3446,36 @@ paths:
       summary: Send server control command
       tags:
       - system
+      x-crush-scope: never
+  /debug/goroutines:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Dump goroutines
+      tags:
+      - debug
+      x-crush-scope: never
+  /debug/logs:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Tail server logs
+      tags:
+      - debug
+      x-crush-scope: never
+  /events:
+    get:
+      produces:
+      - text/event-stream
+      responses:
+        "200":
+          description: OK
+      summary: Stream global attention events (SSE)
+      tags:
+      - events
+      x-crush-scope: sessions:read
   /health:
     get:
       responses:
@@ -769,6 +3484,599 @@ paths:
       summary: Health check
       tags:
       - system
+      x-crush-scope: never
+  /history/search:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Query, limit, scope
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.NodeSearchHistoryParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.NodeSearchHistoryResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Search history across this node
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /migrate/execute:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Execute a migration
+      tags:
+      - transfer
+      x-crush-scope: never
+  /migrate/plan:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Plan a migration
+      tags:
+      - transfer
+      x-crush-scope: never
+  /peek-messages:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Target workspace root and session id
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.PeekMessagesParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Peek a session's messages in any known workspace
+      tags:
+      - sessions
+      x-crush-scope: never
+  /peek-session-info:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Target workspace root and session id
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.PeekMessagesParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.PeekSessionInfoResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Peek a session's info in any known workspace
+      tags:
+      - sessions
+      x-crush-scope: never
+  /replication/changes:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Stream replication changes
+      tags:
+      - replication
+      x-crush-scope: never
+  /replication/digest:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Hash owned sessions
+      tags:
+      - replication
+      x-crush-scope: never
+  /replication/projects:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: List replicated projects
+      tags:
+      - replication
+      x-crush-scope: never
+  /replication/repair:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Serve drifted sessions
+      tags:
+      - replication
+      x-crush-scope: never
+  /schedules:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/schedule.Job'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List scheduled wake-ups
+      tags:
+      - schedules
+      x-crush-scope: never
+  /schedules/{jid}:
+    delete:
+      parameters:
+      - description: Schedule ID
+        in: path
+        name: jid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Delete scheduled wake-up
+      tags:
+      - schedules
+      x-crush-scope: never
+  /schedules/{jid}/pause:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Schedule ID
+        in: path
+        name: jid
+        required: true
+        type: string
+      - description: Pause state
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SchedulePause'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Pause or resume scheduled wake-up
+      tags:
+      - schedules
+      x-crush-scope: never
+  /session-bundle:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace (id or root) and session id
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SessionBundleParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SessionBundle'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get a session bundle
+      tags:
+      - sessions
+      x-crush-scope: never
+  /session-import/candidates:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Discover importable sessions
+      tags:
+      - sessions
+      x-crush-scope: never
+  /session-import/sources:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: List session import sources
+      tags:
+      - sessions
+      x-crush-scope: never
+  /session-overviews:
+    get:
+      description: Flat, cluster-wide session list sorted by updated_at desc then
+        id, paged by an opaque keyset cursor. With since, only the rows changed since
+        that sync cursor plus tombstones (delta sync).
+      parameters:
+      - description: Page size (1..200, default 50)
+        in: query
+        name: limit
+        type: integer
+      - description: Opaque cursor from next_cursor
+        in: query
+        name: cursor
+        type: string
+      - description: Only this node's sessions
+        in: query
+        name: local
+        type: string
+      - description: 'Opaque sync_cursor of an earlier response: return only changes
+          since it'
+        in: query
+        name: since
+        type: string
+      - description: 'row: slim rows (no data_dir); cursor: only sync_cursor, no rows'
+        enum:
+        - row
+        - cursor
+        in: query
+        name: fields
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DeviceSessionOverviewPage'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List session overviews
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /sessions:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace root, first prompt, optional model
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.DeviceCreateSessionParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DeviceCreatedSession'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Create a session and prompt it
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
+  /sessions/{sid}:
+    get:
+      parameters:
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root
+        in: query
+        name: root
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DeviceSession'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get session by id
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /sessions/{sid}/messages:
+    get:
+      parameters:
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root
+        in: query
+        name: root
+        type: string
+      - description: Page size (1..500, default 200)
+        in: query
+        name: limit
+        type: integer
+      - description: Return messages older than this message id
+        in: query
+        name: before
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DeviceSessionMessages'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get session messages by session id
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /sessions/{sid}/open:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.DeviceSessionOpenParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DeviceSessionOpen'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Open a session's workspace
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
+  /sessions/batch:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Operation and targets
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SessionBatchRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SessionBatchResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Apply an operation to many sessions
+      tags:
+      - sessions
+      x-crush-scope: never
+  /sessions/move:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Move request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.MoveSessionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.MoveSessionResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Move a session
+      tags:
+      - transfer
+      x-crush-scope: sessions:move
+  /swarm/resolve:
+    get:
+      description: Finds the workspace and session that own a swarm address (color-animal[-shorthash]
+        or a session UUID), across every running or registered workspace.
+      parameters:
+      - description: Swarm address
+        in: query
+        name: address
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SwarmTarget'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Resolve swarm address
+      tags:
+      - swarm
+      x-crush-scope: sessions:read
+  /transfer/import:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Import a transfer bundle
+      tags:
+      - transfer
+      x-crush-scope: never
+  /transfer/preflight:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Check a transfer bundle
+      tags:
+      - transfer
+      x-crush-scope: never
+  /transfers:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: List outgoing transfers
+      tags:
+      - transfer
+      x-crush-scope: never
+  /transfers/incoming:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: List incoming transfers
+      tags:
+      - transfer
+      x-crush-scope: never
   /version:
     get:
       produces:
@@ -781,6 +4089,103 @@ paths:
       summary: Get server version
       tags:
       - system
+      x-crush-scope: never
+  /voice/client-secret:
+    post:
+      consumes:
+      - application/json
+      description: Returns an ephemeral xAI realtime secret. The node's credential
+        never leaves it. 424 when no xAI credential is configured.
+      parameters:
+      - description: Voice secret request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.VoiceClientSecretRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.VoiceClientSecret'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "424":
+          description: Failed Dependency
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "502":
+          description: Bad Gateway
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Mint a realtime voice client secret
+      tags:
+      - voice
+      x-crush-scope: sessions:prompt
+  /workspace-overviews:
+    get:
+      parameters:
+      - description: Max sessions per workspace (display order); session_count then
+          carries the total. Omitted or 0 lists all.
+        in: query
+        name: limit
+        type: integer
+      - description: 'Non-empty: only this node''s workspaces (node-to-node fetch)'
+        in: query
+        name: local
+        type: string
+      - description: 'Page one local workspace''s sessions: the response is that single
+          workspace, limit sessions after the after cursor, with next_cursor set while
+          more follow.'
+        in: query
+        name: root
+        type: string
+      - description: Paging cursor from a previous page's next_cursor (requires root)
+        in: query
+        name: after
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/proto.WorkspaceOverview'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List workspace/session overviews
+      tags:
+      - workspaces
+      x-crush-scope: sessions:read
+  /workspace-roots:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.WorkspaceRoots'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List workspace roots
+      tags:
+      - workspaces
+      x-crush-scope: sessions:read
   /workspaces:
     get:
       produces:
@@ -795,6 +4200,7 @@ paths:
       summary: List workspaces
       tags:
       - workspaces
+      x-crush-scope: sessions:read
     post:
       consumes:
       - application/json
@@ -823,6 +4229,7 @@ paths:
       summary: Create workspace
       tags:
       - workspaces
+      x-crush-scope: never
   /workspaces/{id}:
     delete:
       parameters:
@@ -841,6 +4248,7 @@ paths:
       summary: Delete workspace
       tags:
       - workspaces
+      x-crush-scope: never
     get:
       parameters:
       - description: Workspace ID
@@ -866,6 +4274,7 @@ paths:
       summary: Get workspace
       tags:
       - workspaces
+      x-crush-scope: sessions:read
   /workspaces/{id}/agent:
     get:
       parameters:
@@ -892,6 +4301,7 @@ paths:
       summary: Get agent info
       tags:
       - agent
+      x-crush-scope: sessions:read
     post:
       consumes:
       - application/json
@@ -908,14 +4318,18 @@ paths:
         schema:
           $ref: '#/definitions/proto.AgentMessage'
       responses:
-        "200":
-          description: OK
+        "202":
+          description: Accepted
         "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/proto.Error'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/proto.Error'
         "500":
@@ -925,6 +4339,30 @@ paths:
       summary: Send message to agent
       tags:
       - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/cancel:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Cancel all agent sessions
+      tags:
+      - agent
+      x-crush-scope: never
   /workspaces/{id}/agent/default-small-model:
     get:
       parameters:
@@ -955,6 +4393,7 @@ paths:
       summary: Get default small model
       tags:
       - agent
+      x-crush-scope: never
   /workspaces/{id}/agent/init:
     post:
       parameters:
@@ -977,6 +4416,7 @@ paths:
       summary: Initialize agent
       tags:
       - agent
+      x-crush-scope: never
   /workspaces/{id}/agent/sessions/{sid}:
     get:
       parameters:
@@ -1008,6 +4448,7 @@ paths:
       summary: Get agent session
       tags:
       - agent
+      x-crush-scope: sessions:read
   /workspaces/{id}/agent/sessions/{sid}/cancel:
     post:
       parameters:
@@ -1035,6 +4476,136 @@ paths:
       summary: Cancel agent session
       tags:
       - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/sessions/{sid}/cwd:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Working directory
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SetWorkingDirRequest'
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set session working directory
+      tags:
+      - agent
+      x-crush-scope: never
+  /workspaces/{id}/agent/sessions/{sid}/goal:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.GoalStatus'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get goal status
+      tags:
+      - agent
+      x-crush-scope: sessions:read
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Goal
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SetGoalRequest'
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set goal
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/sessions/{sid}/goal/clear:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Clear goal
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/agent/sessions/{sid}/prompts/clear:
     post:
       parameters:
@@ -1062,6 +4633,7 @@ paths:
       summary: Clear prompt queue
       tags:
       - agent
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/agent/sessions/{sid}/prompts/list:
     get:
       parameters:
@@ -1095,6 +4667,41 @@ paths:
       summary: List queued prompts
       tags:
       - agent
+      x-crush-scope: sessions:read
+  /workspaces/{id}/agent/sessions/{sid}/prompts/promote-btw:
+    post:
+      description: Converts the next queued prompt waiting for its own turn into a
+        /btw aside folded into the active turn at its next step.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.PromoteQueuedResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Promote next queued prompt to /btw
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/agent/sessions/{sid}/prompts/queued:
     get:
       parameters:
@@ -1126,6 +4733,90 @@ paths:
       summary: Get queued prompt status
       tags:
       - agent
+      x-crush-scope: sessions:read
+  /workspaces/{id}/agent/sessions/{sid}/runs/{rid}/drop:
+    post:
+      description: Removes the queued prompt sent with the given run ID, without cancelling
+        the session's active turn.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Run ID
+        in: path
+        name: rid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.DropQueuedRunResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Drop a queued run
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/sessions/{sid}/shell:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Shell command
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.ShellCommandRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.ShellCommandResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Run shell command
+      tags:
+      - agent
+      x-crush-scope: shell
   /workspaces/{id}/agent/sessions/{sid}/summarize:
     post:
       parameters:
@@ -1153,6 +4844,70 @@ paths:
       summary: Summarize session
       tags:
       - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/sessions/{sid}/title:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Regenerate session title
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/agent/sessions/{sid}/tools/cancel:
+    post:
+      description: Cancels the session's running tool calls without canceling its
+        turn or queued prompts. Each canceled call returns a canceled result to the
+        model.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.CancelToolCallsResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Cancel in-flight tool calls
+      tags:
+      - agent
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/agent/update:
     post:
       parameters:
@@ -1175,6 +4930,7 @@ paths:
       summary: Update agent
       tags:
       - agent
+      x-crush-scope: never
   /workspaces/{id}/config:
     get:
       parameters:
@@ -1201,6 +4957,7 @@ paths:
       summary: Get workspace config
       tags:
       - workspaces
+      x-crush-scope: never
   /workspaces/{id}/config/compact:
     post:
       consumes:
@@ -1235,6 +4992,7 @@ paths:
       summary: Set compact mode
       tags:
       - config
+      x-crush-scope: never
   /workspaces/{id}/config/import-copilot:
     post:
       parameters:
@@ -1261,6 +5019,7 @@ paths:
       summary: Import Copilot credentials
       tags:
       - config
+      x-crush-scope: never
   /workspaces/{id}/config/model:
     post:
       consumes:
@@ -1295,6 +5054,7 @@ paths:
       summary: Set the preferred model
       tags:
       - config
+      x-crush-scope: config:model
   /workspaces/{id}/config/provider-key:
     post:
       consumes:
@@ -1329,6 +5089,7 @@ paths:
       summary: Set provider API key
       tags:
       - config
+      x-crush-scope: never
   /workspaces/{id}/config/refresh-oauth:
     post:
       consumes:
@@ -1363,6 +5124,30 @@ paths:
       summary: Refresh OAuth token
       tags:
       - config
+      x-crush-scope: never
+  /workspaces/{id}/config/reload:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Reload config from disk
+      tags:
+      - config
+      x-crush-scope: never
   /workspaces/{id}/config/remove:
     post:
       consumes:
@@ -1397,6 +5182,7 @@ paths:
       summary: Remove a config field
       tags:
       - config
+      x-crush-scope: never
   /workspaces/{id}/config/set:
     post:
       consumes:
@@ -1431,6 +5217,72 @@ paths:
       summary: Set a config field
       tags:
       - config
+      x-crush-scope: never
+  /workspaces/{id}/current-session:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Client ID (UUID)
+        in: query
+        name: client_id
+        required: true
+        type: string
+      - description: Current session selection
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.CurrentSession'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set current session for a client
+      tags:
+      - workspaces
+      x-crush-scope: never
+  /workspaces/{id}/embeddings/backfill:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Embed past messages
+      tags:
+      - embeddings
+      x-crush-scope: never
+  /workspaces/{id}/embeddings/pending:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Count messages awaiting embeddings
+      tags:
+      - embeddings
+      x-crush-scope: never
+  /workspaces/{id}/embeddings/status:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Embedding index status
+      tags:
+      - embeddings
+      x-crush-scope: never
   /workspaces/{id}/events:
     get:
       parameters:
@@ -1455,6 +5307,7 @@ paths:
       summary: Stream workspace events (SSE)
       tags:
       - workspaces
+      x-crush-scope: sessions:read
   /workspaces/{id}/filetracker/lastread:
     get:
       parameters:
@@ -1490,6 +5343,7 @@ paths:
       summary: Get last read time for file
       tags:
       - filetracker
+      x-crush-scope: never
   /workspaces/{id}/filetracker/read:
     post:
       consumes:
@@ -1524,6 +5378,116 @@ paths:
       summary: Record file read
       tags:
       - filetracker
+      x-crush-scope: never
+  /workspaces/{id}/fork:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Fork params
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/fork.ForkParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Fork conversation
+      tags:
+      - forks
+      x-crush-scope: never
+  /workspaces/{id}/git/branches:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              type: string
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List git branches
+      tags:
+      - git
+      x-crush-scope: never
+  /workspaces/{id}/history/search:
+    post:
+      consumes:
+      - application/json
+      description: Hybrid substring and semantic search over a workspace's messages,
+        collapsed to one hit per session.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Search query and options
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SearchHistoryParams'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SearchHistoryResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Search session history
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
   /workspaces/{id}/lsps:
     get:
       parameters:
@@ -1552,6 +5516,7 @@ paths:
       summary: List LSP clients
       tags:
       - lsp
+      x-crush-scope: sessions:read
   /workspaces/{id}/lsps/{lsp}/diagnostics:
     get:
       parameters:
@@ -1583,6 +5548,7 @@ paths:
       summary: Get LSP diagnostics
       tags:
       - lsp
+      x-crush-scope: sessions:read
   /workspaces/{id}/lsps/start:
     post:
       consumes:
@@ -1617,6 +5583,7 @@ paths:
       summary: Start LSP server
       tags:
       - lsp
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/lsps/stop:
     post:
       parameters:
@@ -1639,6 +5606,71 @@ paths:
       summary: Stop all LSP servers
       tags:
       - lsp
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/mcp/auth-url:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: Get an MCP OAuth URL
+      tags:
+      - mcp
+      x-crush-scope: never
+  /workspaces/{id}/mcp/authenticate:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Start MCP OAuth authentication
+      tags:
+      - mcp
+      x-crush-scope: never
+  /workspaces/{id}/mcp/docker/disable:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Disable Docker MCP
+      tags:
+      - mcp
+      x-crush-scope: never
+  /workspaces/{id}/mcp/docker/enable:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Enable Docker MCP
+      tags:
+      - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/get-prompt:
     post:
       consumes:
@@ -1677,6 +5709,16 @@ paths:
       summary: Get MCP prompt
       tags:
       - mcp
+      x-crush-scope: never
+  /workspaces/{id}/mcp/pending-auth:
+    get:
+      produces:
+      - application/json
+      responses: {}
+      summary: List MCP servers awaiting OAuth
+      tags:
+      - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/read-resource:
     post:
       consumes:
@@ -1715,6 +5757,7 @@ paths:
       summary: Read MCP resource
       tags:
       - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/refresh-prompts:
     post:
       consumes:
@@ -1749,6 +5792,7 @@ paths:
       summary: Refresh MCP prompts
       tags:
       - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/refresh-resources:
     post:
       consumes:
@@ -1783,6 +5827,7 @@ paths:
       summary: Refresh MCP resources
       tags:
       - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/refresh-tools:
     post:
       consumes:
@@ -1817,6 +5862,7 @@ paths:
       summary: Refresh MCP tools
       tags:
       - mcp
+      x-crush-scope: never
   /workspaces/{id}/mcp/states:
     get:
       parameters:
@@ -1845,6 +5891,39 @@ paths:
       summary: Get MCP client states
       tags:
       - mcp
+      x-crush-scope: sessions:read
+  /workspaces/{id}/messages/{msgid}/snapshot:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Message ID
+        in: path
+        name: msgid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get snapshot by message
+      tags:
+      - snapshots
+      x-crush-scope: never
   /workspaces/{id}/messages/user:
     get:
       parameters:
@@ -1860,7 +5939,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_crush_internal_proto.Message'
+              $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
             type: array
         "404":
           description: Not Found
@@ -1873,6 +5952,7 @@ paths:
       summary: Get all user messages for workspace
       tags:
       - workspaces
+      x-crush-scope: never
   /workspaces/{id}/permissions/grant:
     post:
       consumes:
@@ -1892,6 +5972,8 @@ paths:
       responses:
         "200":
           description: OK
+          schema:
+            $ref: '#/definitions/proto.PermissionGrantResponse'
         "400":
           description: Bad Request
           schema:
@@ -1907,6 +5989,7 @@ paths:
       summary: Grant permission
       tags:
       - permissions
+      x-crush-scope: permissions:answer
   /workspaces/{id}/permissions/skip:
     get:
       parameters:
@@ -1933,6 +6016,7 @@ paths:
       summary: Get skip permissions status
       tags:
       - permissions
+      x-crush-scope: sessions:read
     post:
       consumes:
       - application/json
@@ -1966,6 +6050,68 @@ paths:
       summary: Set skip permissions
       tags:
       - permissions
+      x-crush-scope: permissions:always
+  /workspaces/{id}/permissions/sysadmin:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.PermissionSysadminRequest'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get sysadmin mode status
+      tags:
+      - permissions
+      x-crush-scope: never
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Sysadmin mode request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.PermissionSysadminRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set sysadmin mode
+      tags:
+      - permissions
+      x-crush-scope: never
   /workspaces/{id}/project/init:
     post:
       parameters:
@@ -1988,6 +6134,7 @@ paths:
       summary: Mark project as initialized
       tags:
       - project
+      x-crush-scope: never
   /workspaces/{id}/project/init-prompt:
     get:
       parameters:
@@ -2014,6 +6161,7 @@ paths:
       summary: Get project initialization prompt
       tags:
       - project
+      x-crush-scope: never
   /workspaces/{id}/project/needs-init:
     get:
       parameters:
@@ -2040,6 +6188,7 @@ paths:
       summary: Check if project needs initialization
       tags:
       - project
+      x-crush-scope: never
   /workspaces/{id}/providers:
     get:
       parameters:
@@ -2054,7 +6203,9 @@ paths:
         "200":
           description: OK
           schema:
-            type: object
+            items:
+              $ref: '#/definitions/proto.ProviderInfo'
+            type: array
         "404":
           description: Not Found
           schema:
@@ -2066,6 +6217,53 @@ paths:
       summary: Get workspace providers
       tags:
       - workspaces
+      x-crush-scope: sessions:read
+  /workspaces/{id}/questions/answer:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Question answer
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.QuestionAnswer'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.QuestionAnswerResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Answer question
+      tags:
+      - questions
+      x-crush-scope: permissions:answer
+  /workspaces/{id}/session-import:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Import a session from another agent
+      tags:
+      - sessions
+      x-crush-scope: never
   /workspaces/{id}/sessions:
     get:
       parameters:
@@ -2094,6 +6292,7 @@ paths:
       summary: List sessions
       tags:
       - sessions
+      x-crush-scope: sessions:read
     post:
       consumes:
       - application/json
@@ -2103,7 +6302,7 @@ paths:
         name: id
         required: true
         type: string
-      - description: Session creation params (title)
+      - description: Session creation params (title, optional model_ref)
         in: body
         name: request
         required: true
@@ -2131,6 +6330,7 @@ paths:
       summary: Create session
       tags:
       - sessions
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/sessions/{sid}:
     delete:
       parameters:
@@ -2158,6 +6358,7 @@ paths:
       summary: Delete session
       tags:
       - sessions
+      x-crush-scope: never
     get:
       parameters:
       - description: Workspace ID
@@ -2188,6 +6389,7 @@ paths:
       summary: Get session
       tags:
       - sessions
+      x-crush-scope: sessions:read
     put:
       consumes:
       - application/json
@@ -2230,6 +6432,77 @@ paths:
       summary: Update session
       tags:
       - sessions
+      x-crush-scope: never
+  /workspaces/{id}/sessions/{sid}/archive:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root (routes to a detached workspace when id is not
+          attached)
+        in: query
+        name: root
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Archive a session
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/sessions/{sid}/favorite:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root (routes to a detached workspace when id is not
+          attached)
+        in: query
+        name: root
+        type: string
+      - description: Whether the session should be favorited (default true)
+        in: query
+        name: favorite
+        type: boolean
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Favorite or unfavorite a session
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
   /workspaces/{id}/sessions/{sid}/filetracker/files:
     get:
       parameters:
@@ -2263,6 +6536,7 @@ paths:
       summary: List tracked files for session
       tags:
       - filetracker
+      x-crush-scope: never
   /workspaces/{id}/sessions/{sid}/history:
     get:
       parameters:
@@ -2296,6 +6570,7 @@ paths:
       summary: Get session history
       tags:
       - sessions
+      x-crush-scope: sessions:read
   /workspaces/{id}/sessions/{sid}/messages:
     get:
       parameters:
@@ -2316,7 +6591,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_crush_internal_proto.Message'
+              $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
             type: array
         "404":
           description: Not Found
@@ -2329,6 +6604,7 @@ paths:
       summary: Get session messages
       tags:
       - sessions
+      x-crush-scope: sessions:read
   /workspaces/{id}/sessions/{sid}/messages/user:
     get:
       parameters:
@@ -2349,7 +6625,7 @@ paths:
           description: OK
           schema:
             items:
-              $ref: '#/definitions/github_com_charmbracelet_crush_internal_proto.Message'
+              $ref: '#/definitions/github_com_taigrr_crush_internal_proto.Message'
             type: array
         "404":
           description: Not Found
@@ -2362,4 +6638,899 @@ paths:
       summary: Get user messages for session
       tags:
       - sessions
+      x-crush-scope: sessions:read
+  /workspaces/{id}/sessions/{sid}/milestones:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/milestone.Milestone'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List session milestones
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /workspaces/{id}/sessions/{sid}/model:
+    get:
+      description: The large model is per-session (model_ref); the small model is
+        always the workspace's.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SessionModel'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get a session's model
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+    post:
+      consumes:
+      - application/json
+      description: 'Sets the session''s large model (model_ref or model); an empty
+        body clears it so the session follows the workspace default. model_type "small"
+        is rejected: the small model is workspace-wide.'
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Session model
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SessionModelRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SessionModel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set a session's model
+      tags:
+      - sessions
+      x-crush-scope: config:model
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Session model
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.SessionModelRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.SessionModel'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Set a session's model
+      tags:
+      - sessions
+      x-crush-scope: never
+  /workspaces/{id}/sessions/{sid}/pending:
+    get:
+      description: Lists the permission requests and questions that the session, or
+        any of its sub-agent sessions, is waiting on.
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.PendingPrompts'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get pending prompts
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /workspaces/{id}/sessions/{sid}/seen:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root (routes to a detached workspace when id is not
+          attached)
+        in: query
+        name: root
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Mark a session as read
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/sessions/{sid}/snapshots:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              type: object
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List snapshots
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/sessions/{sid}/unarchive:
+    post:
+      parameters:
+      - description: Workspace ID (use \
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Workspace root, used to resolve a detached workspace
+        in: query
+        name: root
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Unarchive a session
+      tags:
+      - sessions
+      x-crush-scope: sessions:prompt
+  /workspaces/{id}/sessions/{sid}/worktrees:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              type: object
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List worktrees
+      tags:
+      - worktrees
+      x-crush-scope: never
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Worktree creation params
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/server.CreateWorktreeRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Create worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/sessions/{sid}/worktrees/{wtid}/switch:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      - description: Worktree ID
+        in: path
+        name: wtid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Switch worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/sessions/{sid}/worktrees/active:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Session ID
+        in: path
+        name: sid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get active worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/sessions/archived:
+    get:
+      parameters:
+      - description: Workspace ID (use \
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Workspace root, used to resolve a detached workspace
+        in: query
+        name: root
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/proto.Session'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List archived sessions
+      tags:
+      - sessions
+      x-crush-scope: sessions:read
+  /workspaces/{id}/skills:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/proto.SkillInfo'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List visible skills
+      tags:
+      - skills
+      x-crush-scope: never
+  /workspaces/{id}/skills/read:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Read skill request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/proto.ReadSkillRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proto.ReadSkillResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Read skill content
+      tags:
+      - skills
+      x-crush-scope: never
+  /workspaces/{id}/skills/states:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/proto.SkillState'
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get skill discovery states
+      tags:
+      - skills
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/{snapid}:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Snapshot ID
+        in: path
+        name: snapid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get snapshot
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/{snapid}/diff:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Snapshot ID
+        in: path
+        name: snapid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get snapshot diff
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/{snapid}/restore:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Snapshot ID
+        in: path
+        name: snapid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Restore snapshot
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/enabled:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Check if snapshots are enabled
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/gc:
+    post:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Run snapshot garbage collection
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/snapshots/stats:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get snapshot stats
+      tags:
+      - snapshots
+      x-crush-scope: never
+  /workspaces/{id}/worktrees:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              type: object
+            type: array
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: List all worktrees
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/worktrees/{wtid}:
+    delete:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Worktree ID
+        in: path
+        name: wtid
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Delete worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Worktree ID
+        in: path
+        name: wtid
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Get worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/worktrees/{wtid}/merge:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Worktree ID
+        in: path
+        name: wtid
+        required: true
+        type: string
+      - description: Merge params
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/server.MergeWorktreeRequest'
+      responses:
+        "200":
+          description: OK
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Merge worktree
+      tags:
+      - worktrees
+      x-crush-scope: never
+  /workspaces/{id}/worktrees/enabled:
+    get:
+      parameters:
+      - description: Workspace ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/proto.Error'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/proto.Error'
+      summary: Check if worktrees are enabled
+      tags:
+      - worktrees
+      x-crush-scope: never
 swagger: "2.0"

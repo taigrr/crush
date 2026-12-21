@@ -5,8 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/taigrr/crush/internal/shell"
+	"github.com/taigrr/fantasy"
 )
 
 const (
@@ -55,5 +55,6 @@ func NewJobKillTool() fantasy.AgentTool {
 
 			result := fmt.Sprintf("Background shell %s terminated successfully", params.ShellID)
 			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(result), metadata), nil
-		})
+		},
+	)
 }

@@ -7,7 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/message"
 )
 
 // CreateMessageParams represents parameters for creating a message.
@@ -105,6 +106,25 @@ func (tc TextContent) String() string {
 }
 
 func (TextContent) isPart() {}
+
+// SwarmMessage is the proto twin of [message.SwarmMessage]: a
+// user-role part carrying a cross-session message from another
+// session, plus enough metadata for the UI to render a "colored
+// square + name" header.
+type SwarmMessage struct {
+	Text              string `json:"text"`
+	Body              string `json:"body"`
+	SenderSessionID   string `json:"sender_session_id"`
+	SenderColor       string `json:"sender_color"`
+	SenderAnimal      string `json:"sender_animal"`
+	SenderWorkspaceID string `json:"sender_workspace_id,omitempty"`
+	BTW               bool   `json:"btw,omitempty"`
+}
+
+// String returns the swarm message's text as a string.
+func (sm SwarmMessage) String() string { return sm.Text }
+
+func (SwarmMessage) isPart() {}
 
 // ImageURLContent represents an image URL part of a message.
 type ImageURLContent struct {
@@ -496,6 +516,7 @@ type partType string
 const (
 	reasoningType  partType = "reasoning"
 	textType       partType = "text"
+	swarmType      partType = "swarm_message"
 	imageURLType   partType = "image_url"
 	binaryType     partType = "binary"
 	toolCallType   partType = "tool_call"
@@ -520,6 +541,8 @@ func MarshalParts(parts []ContentPart) ([]byte, error) {
 			typ = reasoningType
 		case TextContent:
 			typ = textType
+		case SwarmMessage:
+			typ = swarmType
 		case ImageURLContent:
 			typ = imageURLType
 		case BinaryContent:
@@ -575,6 +598,12 @@ func UnmarshalParts(data []byte) ([]ContentPart, error) {
 				return nil, err
 			}
 			parts = append(parts, part)
+		case swarmType:
+			part := SwarmMessage{}
+			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
+				return nil, err
+			}
+			parts = append(parts, part)
 		case imageURLType:
 			part := ImageURLContent{}
 			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
@@ -619,6 +648,47 @@ type Attachment struct {
 	FileName string `json:"file_name"`
 	MimeType string `json:"mime_type"`
 	Content  []byte `json:"content"`
+}
+
+// ToMessage converts a proto Attachment to a [message.Attachment].
+func (a Attachment) ToMessage() message.Attachment {
+	return message.Attachment{
+		FilePath: a.FilePath,
+		FileName: a.FileName,
+		MimeType: a.MimeType,
+		Content:  a.Content,
+	}
+}
+
+// AttachmentFromMessage converts a [message.Attachment] to a proto
+// Attachment.
+func AttachmentFromMessage(a message.Attachment) Attachment {
+	return Attachment{
+		FilePath: a.FilePath,
+		FileName: a.FileName,
+		MimeType: a.MimeType,
+		Content:  a.Content,
+	}
+}
+
+// AttachmentsToMessage converts a slice of proto Attachments to a slice
+// of [message.Attachment].
+func AttachmentsToMessage(as []Attachment) []message.Attachment {
+	out := make([]message.Attachment, len(as))
+	for i, a := range as {
+		out[i] = a.ToMessage()
+	}
+	return out
+}
+
+// AttachmentsFromMessage converts a slice of [message.Attachment] to a
+// slice of proto Attachments.
+func AttachmentsFromMessage(as []message.Attachment) []Attachment {
+	out := make([]Attachment, len(as))
+	for i, a := range as {
+		out[i] = AttachmentFromMessage(a)
+	}
+	return out
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.

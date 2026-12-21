@@ -8,8 +8,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/pubsub"
 )
 
 // TestSetupSubscriber_NormalFlow verifies that events published to the source
@@ -28,7 +28,8 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 	ch := out.Subscribe(ctx)
 
 	var wg sync.WaitGroup
-	setupSubscriber(ctx, &wg, "test", src.Subscribe, out)
+	app := &App{serviceEventsWG: &wg, events: out}
+	app.subscribe(ctx, "test", src.Subscribe)
 
 	// Yield so the subscriber goroutine can call src.Subscribe before we publish.
 	time.Sleep(10 * time.Millisecond)
@@ -61,7 +62,8 @@ func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 	defer out.Shutdown()
 
 	var wg sync.WaitGroup
-	setupSubscriber(ctx, &wg, "test", src.Subscribe, out)
+	app := &App{serviceEventsWG: &wg, events: out}
+	app.subscribe(ctx, "test", src.Subscribe)
 
 	src.Publish(pubsub.CreatedEvent, "event")
 	cancel()
@@ -72,7 +74,7 @@ func TestSetupSubscriber_ContextCancellation(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("setupSubscriber goroutine did not exit after context cancellation")
+		t.Fatal("subscribe goroutine did not exit after context cancellation")
 	}
 }
 

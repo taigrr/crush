@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/charmbracelet/crush/internal/config/config",
+  "$id": "https://github.com/taigrr/crush/internal/config/config",
   "$ref": "#/$defs/Config",
   "$defs": {
     "Attribution": {
@@ -19,11 +19,30 @@
           "type": "boolean",
           "description": "Deprecated: use trailer_style instead",
           "deprecated": true
-        },
-        "generated_with": {
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ClusterConfig": {
+      "properties": {
+        "autobalance": {
           "type": "boolean",
-          "description": "Add Generated with Crush line to commit messages and issues and PRs",
-          "default": true
+          "description": "Start each new crush run job on the least loaded online cluster node (moving it there before the first turn)",
+          "default": false
+        },
+        "autobalance_margin": {
+          "type": "number",
+          "maximum": 1,
+          "minimum": 0,
+          "description": "How much less loaded (0-1 score) another node must be before autobalance moves a job there",
+          "default": 0.15
+        },
+        "device_max_conns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Maximum concurrent NATS connections per paired device on this node; extra connections close the oldest (0 = unlimited)",
+          "default": 2
         }
       },
       "additionalProperties": false,
@@ -61,7 +80,7 @@
             "$ref": "#/$defs/SelectedModel"
           },
           "type": "object",
-          "description": "Model configurations for different model types"
+          "description": "Model configurations by role. Built-in roles: large (the model you talk to), small (titles/summaries), worker (optional default for delegated work via the agent/review tools). Any other key defines a named role usable as the model parameter on those tools"
         },
         "providers": {
           "additionalProperties": {
@@ -99,10 +118,65 @@
           },
           "type": "object",
           "description": "User-defined shell commands that fire on hook events (e.g. PreToolUse)"
+        },
+        "snapshots": {
+          "$ref": "#/$defs/SnapshotsConfig",
+          "description": "Filesystem snapshot configuration"
+        },
+        "worktree": {
+          "$ref": "#/$defs/WorktreeConfig",
+          "description": "Git worktree configuration"
+        },
+        "embedding": {
+          "$ref": "#/$defs/EmbeddingConfig",
+          "description": "Global text-embedding model for vector/hybrid history search. Must be set globally (~/.config/crush); workspace overrides are ignored."
+        },
+        "cluster": {
+          "$ref": "#/$defs/ClusterConfig",
+          "description": "Cluster behavior for this machine (see docs/cluster.md)"
         }
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "EmbeddingConfig": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "The embedding model provider id that matches a key in the providers config",
+          "examples": [
+            "bedrock"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "description": "The embedding model id as used by the provider API",
+          "examples": [
+            "amazon.titan-embed-text-v2:0"
+          ]
+        },
+        "dimensions": {
+          "type": "integer",
+          "description": "Requested output vector dimensions for models that support it",
+          "examples": [
+            1024
+          ]
+        },
+        "normalize": {
+          "type": "boolean",
+          "description": "Request unit-normalized embedding vectors"
+        },
+        "hybrid_search": {
+          "type": "boolean",
+          "description": "Fuse semantic vector search with substring search (default true)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "provider",
+        "model"
+      ]
     },
     "HookConfig": {
       "properties": {
@@ -125,6 +199,27 @@
       "required": [
         "command"
       ]
+    },
+    "ImageLimits": {
+      "properties": {
+        "max_long_edge": {
+          "type": "integer"
+        },
+        "max_bytes_per_image": {
+          "type": "integer"
+        },
+        "max_aggregate_pixels": {
+          "type": "integer"
+        },
+        "max_aggregate_bytes": {
+          "type": "integer"
+        },
+        "max_images": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "LSPConfig": {
       "properties": {
@@ -290,6 +385,23 @@
           },
           "type": "object",
           "description": "HTTP headers for HTTP/SSE MCP servers"
+        },
+        "oauth": {
+          "type": "boolean",
+          "description": "Enable OAuth 2.1 authorization flow for this MCP server (HTTP transport only)",
+          "default": false
+        },
+        "oauth_client_id": {
+          "type": "string",
+          "description": "Pre-registered OAuth client ID for servers without dynamic client registration"
+        },
+        "oauth_client_secret": {
+          "type": "string",
+          "description": "Pre-registered OAuth client secret paired with oauth_client_id"
+        },
+        "oauth_callback_port": {
+          "type": "integer",
+          "description": "Fixed localhost port for the OAuth callback"
         }
       },
       "additionalProperties": false,
@@ -347,6 +459,24 @@
         },
         "options": {
           "$ref": "#/$defs/ModelOptions"
+        },
+        "image": {
+          "$ref": "#/$defs/ImageLimits"
+        },
+        "supports_1m_context": {
+          "type": "boolean"
+        },
+        "long_context_cost_per_1m_in": {
+          "type": "number"
+        },
+        "long_context_cost_per_1m_out": {
+          "type": "number"
+        },
+        "long_context_cost_per_1m_in_cached": {
+          "type": "number"
+        },
+        "dimensions": {
+          "type": "integer"
         }
       },
       "additionalProperties": false,
@@ -383,6 +513,27 @@
         },
         "provider_options": {
           "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "OAuthClient": {
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "auth_url": {
+          "type": "string"
+        },
+        "token_url": {
+          "type": "string"
+        },
+        "auth_style": {
+          "type": "integer"
         }
       },
       "additionalProperties": false,
@@ -492,8 +643,20 @@
         },
         "disable_notifications": {
           "type": "boolean",
-          "description": "Disable desktop notifications",
+          "description": "Deprecated: Use notification_style instead. Disable desktop notifications",
           "default": false
+        },
+        "notification_style": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "native",
+            "osc",
+            "bell",
+            "disabled"
+          ],
+          "description": "Notification style to use. Options: auto (default)",
+          "default": "auto"
         },
         "disabled_skills": {
           "items": {
@@ -504,6 +667,14 @@
           },
           "type": "array",
           "description": "List of skill names to disable and hide from the agent"
+        },
+        "sound": {
+          "$ref": "#/$defs/SoundOptions",
+          "description": "Server-side notification sound settings"
+        },
+        "voice": {
+          "$ref": "#/$defs/VoiceOptions",
+          "description": "Realtime voice settings for paired mobile devices"
         }
       },
       "additionalProperties": false,
@@ -525,6 +696,24 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "PostCreateHook": {
+      "properties": {
+        "if_exists": {
+          "type": "string",
+          "description": "File to check for (e.g. bun.lockb)"
+        },
+        "run": {
+          "type": "string",
+          "description": "Command to run (e.g. bun i)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "if_exists",
+        "run"
+      ]
     },
     "ProviderConfig": {
       "properties": {
@@ -692,6 +881,73 @@
         "provider"
       ]
     },
+    "SnapshotsConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable automatic filesystem snapshots",
+          "default": true
+        },
+        "exclude": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Glob patterns to exclude from snapshots (e.g. node_modules)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SoundEvent": {
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "description": "Disable this notification sound",
+          "default": false
+        },
+        "path": {
+          "type": "string",
+          "description": "Path to a custom sound file (WAV or MP3). When empty a bundled sound is used.",
+          "examples": [
+            "~/.config/crush/done.wav"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "SoundOptions": {
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "description": "Disable all notification sounds",
+          "default": false
+        },
+        "end_of_turn": {
+          "$ref": "#/$defs/SoundEvent",
+          "description": "Sound played when an agent turn finishes successfully"
+        },
+        "swarm": {
+          "$ref": "#/$defs/SoundEvent",
+          "description": "Sound played when a swarm message is dispatched to another session"
+        },
+        "blocked": {
+          "$ref": "#/$defs/SoundEvent",
+          "description": "Sound played when a session becomes blocked awaiting the user (permission or question)"
+        },
+        "tool_error": {
+          "$ref": "#/$defs/SoundEvent",
+          "description": "Sound played when a tool call fails"
+        },
+        "queued": {
+          "$ref": "#/$defs/SoundEvent",
+          "description": "Sound played when a message is queued behind an active turn"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "TUIOptions": {
       "properties": {
         "compact_mode": {
@@ -707,6 +963,10 @@
           ],
           "description": "Diff mode for the TUI interface"
         },
+        "theme": {
+          "type": "string",
+          "description": "UI color theme name (builtin or from themes/*.lua)"
+        },
         "completions": {
           "$ref": "#/$defs/Completions",
           "description": "Completions UI options"
@@ -714,6 +974,23 @@
         "transparent": {
           "type": "boolean",
           "description": "Enable transparent background for the TUI interface",
+          "default": false
+        },
+        "low_bandwidth": {
+          "type": "boolean",
+          "description": "Reduced-motion mode: simpler spinner and slower framerate",
+          "default": false
+        },
+        "sessions_sidebar_width": {
+          "type": "integer",
+          "maximum": 80,
+          "minimum": 20,
+          "description": "Width in columns of the left session navigator",
+          "default": 30
+        },
+        "persist_sessions_sidebar": {
+          "type": "boolean",
+          "description": "Keep the left session navigator open when switching chats",
           "default": false
         }
       },
@@ -733,13 +1010,15 @@
         },
         "expires_at": {
           "type": "integer"
+        },
+        "client": {
+          "$ref": "#/$defs/OAuthClient"
         }
       },
       "additionalProperties": false,
       "type": "object",
       "required": [
         "access_token",
-        "refresh_token",
         "expires_in",
         "expires_at"
       ]
@@ -783,6 +1062,45 @@
         },
         "grep": {
           "$ref": "#/$defs/ToolGrep"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "VoiceOptions": {
+      "properties": {
+        "api_key": {
+          "type": "string",
+          "description": "xAI API key used to mint realtime voice secrets for paired devices (supports $VAR and $(cmd))",
+          "examples": [
+            "$XAI_API_KEY"
+          ]
+        },
+        "base_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "Override the xAI API base URL used for realtime voice secrets",
+          "examples": [
+            "https://api.x.ai/v1"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "WorktreeConfig": {
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable Crush-managed git worktrees",
+          "default": true
+        },
+        "post_create": {
+          "items": {
+            "$ref": "#/$defs/PostCreateHook"
+          },
+          "type": "array",
+          "description": "Commands to run after creating a worktree"
         }
       },
       "additionalProperties": false,

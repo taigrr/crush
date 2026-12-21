@@ -3,12 +3,12 @@ package model
 import (
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/workspace"
 )
 
 func TestCurrentModelSupportsImages(t *testing.T) {
@@ -92,4 +92,16 @@ type testWorkspace struct {
 
 func (w *testWorkspace) Config() *config.Config {
 	return w.cfg
+}
+
+func (w *testWorkspace) ConnectionState() workspace.ConnectionState {
+	return workspace.ConnectionStateConnected
+}
+
+func (w *testWorkspace) WorkingDir() string {
+	return "/tmp/crush-test"
+}
+
+func (w *testWorkspace) AgentIsReady() bool {
+	return false
 }

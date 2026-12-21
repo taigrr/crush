@@ -2,14 +2,17 @@ package permission
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/google/uuid"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/pubsub"
 )
 
 // hookApprovalKey is the unexported context key used to mark a tool call as
@@ -45,6 +48,7 @@ type CreatePermissionRequest struct {
 }
 
 type PermissionNotification struct {
+	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
 	Denied     bool   `json:"denied"`
@@ -61,15 +65,123 @@ type PermissionRequest struct {
 	Path        string `json:"path"`
 }
 
+// SessionPolicy controls how permission requests raised by one session
+// are resolved, independently of the workspace-wide skip toggle.
+type SessionPolicy string
+
+const (
+	// SessionPolicyPrompt is the default: requests are published and wait
+	// for a client to answer. Set explicitly on a run (see [WithPolicy])
+	// it also overrides the workspace-wide skip toggle, so a run whose
+	// caller asked to decide every request is never auto-approved
+	// because someone enabled yolo mode in the TUI.
+	SessionPolicyPrompt SessionPolicy = "prompt"
+	// SessionPolicyAllow approves every request for the session.
+	SessionPolicyAllow SessionPolicy = "allow"
+	// SessionPolicyDeny denies every request that is not pre-approved by
+	// the allowed-tools list or a PreToolUse hook. It wins over the
+	// workspace-wide skip toggle so an unattended run can never be
+	// escalated by someone enabling yolo mode in the TUI.
+	SessionPolicyDeny SessionPolicy = "deny"
+)
+
+// policyKey carries a run's permission policy on its context.
+type policyKey struct{}
+
+// WithPolicy returns a context whose permission requests follow policy.
+// It is set per agent call, so a policy applies to exactly the turn
+// (and the sub-agents it starts) that asked for it. An empty policy
+// masks any policy inherited from a parent context, restoring the
+// session's default behavior.
+func WithPolicy(ctx context.Context, policy SessionPolicy) context.Context {
+	return context.WithValue(ctx, policyKey{}, policy)
+}
+
+// PolicyFromContext returns the policy set by [WithPolicy], or "" when
+// none applies.
+func PolicyFromContext(ctx context.Context) SessionPolicy {
+	p, _ := ctx.Value(policyKey{}).(SessionPolicy)
+	return p
+}
+
+// EffectivePolicy returns the policy that governs a request from
+// sessionID made under ctx. explicit is true when the policy came from
+// the run (ctx) rather than the session's stored default.
+//
+// A session that auto-approves itself (an agentic fetch sub-agent) stays
+// auto-approved under a delegated run: the caller already approved the
+// tool call that started it. Only an explicit deny overrides that.
+func EffectivePolicy(ctx context.Context, svc Service, sessionID string) (policy SessionPolicy, explicit bool) {
+	stored := svc.SessionPolicy(sessionID)
+	p := PolicyFromContext(ctx)
+	switch {
+	case p == "":
+		return stored, false
+	case p == SessionPolicyPrompt && stored == SessionPolicyAllow:
+		return stored, false
+	default:
+		return p, true
+	}
+}
+
+// ParseSessionPolicy validates s. The empty string maps to
+// [SessionPolicyPrompt].
+func ParseSessionPolicy(s string) (SessionPolicy, error) {
+	switch SessionPolicy(s) {
+	case "", SessionPolicyPrompt:
+		return SessionPolicyPrompt, nil
+	case SessionPolicyAllow, SessionPolicyDeny:
+		return SessionPolicy(s), nil
+	default:
+		return "", fmt.Errorf("invalid session permission policy %q", s)
+	}
+}
+
 type Service interface {
 	pubsub.Subscriber[PermissionRequest]
-	GrantPersistent(permission PermissionRequest)
-	Grant(permission PermissionRequest)
-	Deny(permission PermissionRequest)
+	// GrantPersistent grants a permission request and remembers the grant
+	// for the session. It returns true if this call actually resolved the
+	// pending request; false if the request had already been resolved
+	// (e.g., by another concurrent caller) or is unknown.
+	GrantPersistent(permission PermissionRequest) bool
+	// Grant grants a permission request. It returns true if this call
+	// actually resolved the pending request; false if the request had
+	// already been resolved or is unknown.
+	Grant(permission PermissionRequest) bool
+	// Deny denies a permission request. It returns true if this call
+	// actually resolved the pending request; false if the request had
+	// already been resolved or is unknown.
+	Deny(permission PermissionRequest) bool
+	// CancelAll resolves every still-pending request as denied,
+	// publishing a resolution notification for each. Called on workspace
+	// teardown so no agent goroutine is left blocked in Request and no
+	// client is left showing a zombie prompt for a session that no
+	// longer exists.
+	CancelAll()
 	Request(ctx context.Context, opts CreatePermissionRequest) (bool, error)
+	// AutoApproveSession is shorthand for setting [SessionPolicyAllow].
 	AutoApproveSession(sessionID string)
+	// SetSessionPolicy sets how requests for sessionID are resolved.
+	// [SessionPolicyPrompt] clears any override.
+	SetSessionPolicy(sessionID string, policy SessionPolicy)
+	// SessionPolicy returns the policy for sessionID.
+	SessionPolicy(sessionID string) SessionPolicy
+	// PendingRequests returns the still-unanswered requests raised by
+	// sessionID, or by every session when sessionID is empty.
+	PendingRequests(sessionID string) []PermissionRequest
 	SetSkipRequests(skip bool)
 	SkipRequests() bool
+	// SetSysadminMode toggles ephemeral sysadmin mode. When enabled, the
+	// bash tool's sysadmin command filter becomes a no-op so commands
+	// like curl, ssh, sudo, etc. are allowed.
+	SetSysadminMode(enabled bool)
+	SysadminMode() bool
+	// RepublishPending re-emits the request event for every still-pending
+	// request in the given session. A client that just switched to (or
+	// re-attached to) a workspace was not subscribed when the request was
+	// first published; republishing lets its prompt surface on switch
+	// (switch-to-grant) instead of staying invisibly blocked.
+	RepublishPending(sessionID string)
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 }
 
@@ -84,82 +196,157 @@ type PermissionKey struct {
 type permissionService struct {
 	*pubsub.Broker[PermissionRequest]
 
-	notificationBroker    *pubsub.Broker[PermissionNotification]
-	workingDir            string
-	sessionPermissions    *csync.Map[PermissionKey, bool]
-	pendingRequests       *csync.Map[string, chan bool]
-	autoApproveSessions   map[string]bool
-	autoApproveSessionsMu sync.RWMutex
-	skip                  bool
-	allowedTools          []string
+	notificationBroker *pubsub.Broker[PermissionNotification]
+	workingDir         string
+	sessionPermissions *csync.Map[PermissionKey, bool]
+	pendingRequests    *csync.Map[string, pendingPermission]
+	sessionPolicies    map[string]SessionPolicy
+	sessionPoliciesMu  sync.RWMutex
+	skip               atomic.Bool
+	sysadmin           atomic.Bool
+	allowedTools       []string
 
-	// used to make sure we only process one request at a time
-	requestMu       sync.Mutex
-	activeRequest   *PermissionRequest
-	activeRequestMu sync.Mutex
+	// perSessionMu serializes permission requests within a single
+	// session WITHOUT blocking other sessions. A workspace runs many
+	// sessions concurrently (e.g. swarm-dispatched background turns); a
+	// single workspace-wide mutex held across the blocking wait in
+	// Request would wedge every other session's prompt behind one
+	// in-flight request (head-of-line blocking) — in client/server mode
+	// this manifested as a silent stall when a background session hit a
+	// prompt. Keyed by session ID.
+	//
+	// Bound: one entry per distinct session ID for the lifetime of the
+	// process. It is never pruned — there is no session-teardown hook on
+	// this service, and deleting a mutex on request resolution would
+	// race a concurrent Request about to lock it. This matches the
+	// existing per-session maps here (sessionPermissions,
+	// sessionPolicies), is bounded by the total number of sessions,
+	// and each entry is a tiny *sync.Mutex, so the footprint is
+	// negligible.
+	perSessionMu *csync.Map[string, *sync.Mutex]
+	// perSessionMuCreate serializes creation of per-session mutexes so
+	// two concurrent Request calls for the same session cannot create
+	// (and then lock) two different mutex instances — which would defeat
+	// the serialization. It guards only the tiny create-if-absent step,
+	// never held across a request wait.
+	perSessionMuCreate sync.Mutex
 }
 
-func (s *permissionService) GrantPersistent(permission PermissionRequest) {
-	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-		ToolCallID: permission.ToolCallID,
-		Granted:    true,
-	})
-	respCh, ok := s.pendingRequests.Get(permission.ID)
-	if ok {
-		respCh <- true
-	}
-
-	s.sessionPermissions.Set(PermissionKey{
-		SessionID: permission.SessionID,
-		ToolName:  permission.ToolName,
-		Action:    permission.Action,
-		Path:      permission.Path,
-	}, true)
-
-	s.activeRequestMu.Lock()
-	if s.activeRequest != nil && s.activeRequest.ID == permission.ID {
-		s.activeRequest = nil
-	}
-	s.activeRequestMu.Unlock()
+// pendingPermission is the in-flight state for a published request.
+// The full request is stored (not just the channel) so a resolution
+// notification is always built from the trusted, server-minted request
+// and CancelAll can publish a correct notification for each pending
+// entry at teardown.
+type pendingPermission struct {
+	req    PermissionRequest
+	respCh chan bool
 }
 
-func (s *permissionService) Grant(permission PermissionRequest) {
-	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-		ToolCallID: permission.ToolCallID,
-		Granted:    true,
-	})
-	respCh, ok := s.pendingRequests.Get(permission.ID)
-	if ok {
-		respCh <- true
+// sessionLock returns the mutex guarding requests for a session,
+// creating it on first use. Creation is serialized by perSessionMuCreate
+// so every caller for a given session observes the same mutex instance.
+func (s *permissionService) sessionLock(sessionID string) *sync.Mutex {
+	s.perSessionMuCreate.Lock()
+	defer s.perSessionMuCreate.Unlock()
+	if mu, ok := s.perSessionMu.Get(sessionID); ok {
+		return mu
 	}
-
-	s.activeRequestMu.Lock()
-	if s.activeRequest != nil && s.activeRequest.ID == permission.ID {
-		s.activeRequest = nil
-	}
-	s.activeRequestMu.Unlock()
+	mu := &sync.Mutex{}
+	s.perSessionMu.Set(sessionID, mu)
+	return mu
 }
 
-func (s *permissionService) Deny(permission PermissionRequest) {
-	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-		ToolCallID: permission.ToolCallID,
-		Granted:    false,
-		Denied:     true,
-	})
-	respCh, ok := s.pendingRequests.Get(permission.ID)
-	if ok {
-		respCh <- false
+// resolve atomically removes the pending request entry for the given
+// permission and, if it was still pending, publishes exactly one
+// PermissionNotification and forwards the outcome to the waiter on
+// respCh. It returns true if this call resolved the request, false if
+// it had already been resolved (e.g., by another concurrent caller) or
+// the request ID is unknown.
+//
+// If onResolve is non-nil it runs after the pending entry has been
+// taken but before the notification is published or the waiter is
+// unblocked. This lets GrantPersistent record the session permission
+// only when it actually wins the race, so a losing GrantPersistent
+// that lost to a Deny does not leak an auto-approve entry.
+//
+// All three public resolution methods (Grant, GrantPersistent, Deny)
+// route through this helper so multi-subscriber UIs can race safely:
+// the first caller wins, the rest become no-ops.
+func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func()) bool {
+	p, ok := s.pendingRequests.Take(permission.ID)
+	if !ok {
+		return false
 	}
 
-	s.activeRequestMu.Lock()
-	if s.activeRequest != nil && s.activeRequest.ID == permission.ID {
-		s.activeRequest = nil
+	if onResolve != nil {
+		onResolve()
 	}
-	s.activeRequestMu.Unlock()
+
+	// Build the notification from the STORED request so routing
+	// (SessionID/ToolCallID) is always the trusted server-minted value,
+	// not caller-supplied fields.
+	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		SessionID:  p.req.SessionID,
+		ToolCallID: p.req.ToolCallID,
+		Granted:    granted,
+		Denied:     denied,
+	})
+
+	// respCh is buffered (cap 1) and only ever has at most one sender
+	// per request because Take removes the entry under the map lock,
+	// so this send never blocks.
+	p.respCh <- granted
+	return true
+}
+
+// CancelAll resolves every still-pending request as denied. Each entry
+// is resolved through the same atomic Take path as Grant/Deny, so a
+// concurrent real resolution races safely (first wins). Used on
+// workspace teardown to unblock waiting agent goroutines and clear
+// zombie prompts.
+func (s *permissionService) CancelAll() {
+	for id := range s.pendingRequests.Seq2() {
+		s.resolve(PermissionRequest{ID: id}, false, true, nil)
+	}
+}
+
+// RepublishPending re-emits the request event for every still-pending
+// request in the given session so a newly-subscribed client surfaces it.
+func (s *permissionService) RepublishPending(sessionID string) {
+	for _, p := range s.pendingRequests.Seq2() {
+		if p.req.SessionID == sessionID {
+			s.Publish(pubsub.CreatedEvent, p.req)
+		}
+	}
+}
+
+func (s *permissionService) GrantPersistent(permission PermissionRequest) bool {
+	// Record the persistent grant only if this call wins the
+	// pending-request race. Otherwise a losing GrantPersistent that
+	// lost to a Deny would still leave an auto-approve entry behind,
+	// silently flipping later denied calls to allowed.
+	return s.resolve(permission, true, false, func() {
+		s.sessionPermissions.Set(PermissionKey{
+			SessionID: permission.SessionID,
+			ToolName:  permission.ToolName,
+			Action:    permission.Action,
+			Path:      permission.Path,
+		}, true)
+	})
+}
+
+func (s *permissionService) Grant(permission PermissionRequest) bool {
+	return s.resolve(permission, true, false, nil)
+}
+
+func (s *permissionService) Deny(permission PermissionRequest) bool {
+	return s.resolve(permission, false, true, nil)
 }
 
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
-	if s.skip {
+	policy, explicit := EffectivePolicy(ctx, s, opts.SessionID)
+	skipIgnored := policy == SessionPolicyDeny || (explicit && policy == SessionPolicyPrompt)
+	if s.skip.Load() && !skipIgnored {
 		return true, nil
 	}
 
@@ -175,26 +362,38 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// and audit subscribers see the outcome.
 	if hookApproved(ctx, opts.ToolCallID) {
 		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+			SessionID:  opts.SessionID,
 			ToolCallID: opts.ToolCallID,
 			Granted:    true,
 		})
 		return true, nil
 	}
 
-	s.requestMu.Lock()
-	defer s.requestMu.Unlock()
+	if policy == SessionPolicyDeny {
+		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+			SessionID:  opts.SessionID,
+			ToolCallID: opts.ToolCallID,
+			Denied:     true,
+		})
+		return false, nil
+	}
+
+	// Serialize requests within this session only. Different sessions
+	// proceed concurrently so a background session's prompt never blocks
+	// behind another session's in-flight request.
+	mu := s.sessionLock(opts.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
 
 	// tell the UI that a permission was requested
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		SessionID:  opts.SessionID,
 		ToolCallID: opts.ToolCallID,
 	})
 
-	s.autoApproveSessionsMu.RLock()
-	autoApprove := s.autoApproveSessions[opts.SessionID]
-	s.autoApproveSessionsMu.RUnlock()
-
-	if autoApprove {
+	if policy == SessionPolicyAllow {
 		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+			SessionID:  opts.SessionID,
 			ToolCallID: opts.ToolCallID,
 			Granted:    true,
 		})
@@ -232,18 +431,15 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		Path:      permission.Path,
 	}); ok {
 		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+			SessionID:  opts.SessionID,
 			ToolCallID: opts.ToolCallID,
 			Granted:    true,
 		})
 		return true, nil
 	}
 
-	s.activeRequestMu.Lock()
-	s.activeRequest = &permission
-	s.activeRequestMu.Unlock()
-
 	respCh := make(chan bool, 1)
-	s.pendingRequests.Set(permission.ID, respCh)
+	s.pendingRequests.Set(permission.ID, pendingPermission{req: permission, respCh: respCh})
 	defer s.pendingRequests.Del(permission.ID)
 
 	// Publish the request
@@ -251,6 +447,13 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 
 	select {
 	case <-ctx.Done():
+		// The run was cancelled (or otherwise torn down) while the
+		// prompt was still pending. Resolve the request as denied so
+		// any open permission dialog on clients viewing this session
+		// is dismissed; without this the dialog would hang open until
+		// manually closed, making the cancel appear to do nothing.
+		// resolve is a no-op if a concurrent Grant/Deny already won.
+		s.resolve(permission, false, true, nil)
 		return false, ctx.Err()
 	case granted := <-respCh:
 		return granted, nil
@@ -258,9 +461,39 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 }
 
 func (s *permissionService) AutoApproveSession(sessionID string) {
-	s.autoApproveSessionsMu.Lock()
-	s.autoApproveSessions[sessionID] = true
-	s.autoApproveSessionsMu.Unlock()
+	s.SetSessionPolicy(sessionID, SessionPolicyAllow)
+}
+
+func (s *permissionService) SetSessionPolicy(sessionID string, policy SessionPolicy) {
+	s.sessionPoliciesMu.Lock()
+	defer s.sessionPoliciesMu.Unlock()
+	if policy == SessionPolicyPrompt || policy == "" {
+		delete(s.sessionPolicies, sessionID)
+		return
+	}
+	s.sessionPolicies[sessionID] = policy
+}
+
+func (s *permissionService) SessionPolicy(sessionID string) SessionPolicy {
+	s.sessionPoliciesMu.RLock()
+	defer s.sessionPoliciesMu.RUnlock()
+	if policy, ok := s.sessionPolicies[sessionID]; ok {
+		return policy
+	}
+	return SessionPolicyPrompt
+}
+
+func (s *permissionService) PendingRequests(sessionID string) []PermissionRequest {
+	var out []PermissionRequest
+	for _, p := range s.pendingRequests.Seq2() {
+		if sessionID == "" || p.req.SessionID == sessionID {
+			out = append(out, p.req)
+		}
+	}
+	slices.SortFunc(out, func(a, b PermissionRequest) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out
 }
 
 func (s *permissionService) SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification] {
@@ -268,22 +501,32 @@ func (s *permissionService) SubscribeNotifications(ctx context.Context) <-chan p
 }
 
 func (s *permissionService) SetSkipRequests(skip bool) {
-	s.skip = skip
+	s.skip.Store(skip)
 }
 
 func (s *permissionService) SkipRequests() bool {
-	return s.skip
+	return s.skip.Load()
+}
+
+func (s *permissionService) SetSysadminMode(enabled bool) {
+	s.sysadmin.Store(enabled)
+}
+
+func (s *permissionService) SysadminMode() bool {
+	return s.sysadmin.Load()
 }
 
 func NewPermissionService(workingDir string, skip bool, allowedTools []string) Service {
-	return &permissionService{
-		Broker:              pubsub.NewBroker[PermissionRequest](),
-		notificationBroker:  pubsub.NewBroker[PermissionNotification](),
-		workingDir:          workingDir,
-		sessionPermissions:  csync.NewMap[PermissionKey, bool](),
-		autoApproveSessions: make(map[string]bool),
-		skip:                skip,
-		allowedTools:        allowedTools,
-		pendingRequests:     csync.NewMap[string, chan bool](),
+	svc := &permissionService{
+		Broker:             pubsub.NewBroker[PermissionRequest](),
+		notificationBroker: pubsub.NewBroker[PermissionNotification](),
+		workingDir:         workingDir,
+		sessionPermissions: csync.NewMap[PermissionKey, bool](),
+		sessionPolicies:    make(map[string]SessionPolicy),
+		allowedTools:       allowedTools,
+		pendingRequests:    csync.NewMap[string, pendingPermission](),
+		perSessionMu:       csync.NewMap[string, *sync.Mutex](),
 	}
+	svc.skip.Store(skip)
+	return svc
 }

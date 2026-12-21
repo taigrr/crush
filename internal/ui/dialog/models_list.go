@@ -1,14 +1,14 @@
 package dialog
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/sahilm/fuzzy"
+	"github.com/taigrr/crush/internal/ui/list"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // ModelsList is a list specifically for model items and groups.
@@ -85,18 +85,15 @@ func (f *ModelsList) SetSelected(index int) {
 // SetSelectedItem sets the selected item in the list by item ID.
 func (f *ModelsList) SetSelectedItem(itemID string) {
 	if itemID == "" {
-		f.SetSelected(0)
 		return
 	}
 
-	count := 0
-	for _, g := range f.groups {
-		for _, item := range g.Items {
-			if item.ID() == itemID {
-				f.SetSelected(count)
-				return
-			}
-			count++
+	// Walk the selectable model items using the same helpers that
+	// keyboard navigation uses, so we stay in sync with the flat
+	// list layout.
+	for ok := f.SelectFirst(); ok; ok = f.SelectNext() {
+		if mi, is := f.SelectedItem().(*ModelItem); is && mi.ID() == itemID {
+			return
 		}
 	}
 }
@@ -218,8 +215,8 @@ func (f *ModelsList) VisibleItems() []list.Item {
 		matches := fuzzy.Find(query, names)
 
 		// Sort by original index to preserve order within the group
-		sort.SliceStable(matches, func(i, j int) bool {
-			return matches[i].Index < matches[j].Index
+		slices.SortStableFunc(matches, func(a, b fuzzy.Match) int {
+			return cmp.Compare(a.Index, b.Index)
 		})
 
 		for _, match := range matches {
@@ -259,25 +256,4 @@ func (f *ModelsList) VisibleItems() []list.Item {
 func (f *ModelsList) Render() string {
 	f.SetItems(f.VisibleItems()...)
 	return f.List.Render()
-}
-
-type modelGroups []ModelGroup
-
-func (m modelGroups) Len() int {
-	n := 0
-	for _, g := range m {
-		n += len(g.Items)
-	}
-	return n
-}
-
-func (m modelGroups) String(i int) string {
-	count := 0
-	for _, g := range m {
-		if i < count+len(g.Items) {
-			return g.Items[i-count].Filter()
-		}
-		count += len(g.Items)
-	}
-	return ""
 }

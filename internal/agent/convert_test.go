@@ -4,8 +4,8 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/fantasy"
 )
 
 func TestConvertToToolResult_InvalidBase64(t *testing.T) {

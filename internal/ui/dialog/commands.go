@@ -9,12 +9,12 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/commands"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/taigrr/crush/internal/commands"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/list"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // CommandsID is the identifier for the commands dialog.
@@ -175,20 +175,10 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			return ActionClose{}
 		case key.Matches(msg, c.keyMap.Previous):
 			c.list.Focus()
-			if c.list.IsSelectedFirst() {
-				c.list.SelectLast()
-			} else {
-				c.list.SelectPrev()
-			}
-			c.list.ScrollToSelected()
+			selectPrevWrap(c.list)
 		case key.Matches(msg, c.keyMap.Next):
 			c.list.Focus()
-			if c.list.IsSelectedLast() {
-				c.list.SelectFirst()
-			} else {
-				c.list.SelectNext()
-			}
-			c.list.ScrollToSelected()
+			selectNextWrap(c.list)
 		case key.Matches(msg, c.keyMap.Select):
 			if selectedItem := c.list.SelectedItem(); selectedItem != nil {
 				if item, ok := selectedItem.(*CommandItem); ok && item != nil {
@@ -284,10 +274,7 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	innerWidth := width - c.com.Styles.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
+	heightOffset := filterDialogChromeHeight(t)
 
 	c.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1)) // (1) cursor padding
 
@@ -390,11 +377,21 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 		}
 	case UserCommands:
 		for _, cmd := range c.customCommands {
-			action := ActionRunCustomCommand{
-				Content:   cmd.Content,
-				Arguments: cmd.Arguments,
+			var action Action
+			if cmd.Skill != nil {
+				action = ActionAttachSkill{ID: cmd.Skill.SkillFilePath, Name: cmd.Skill.Name}
+			} else {
+				action = ActionRunCustomCommand{
+					Content:   cmd.Content,
+					Arguments: cmd.Arguments,
+					Skill:     cmd.Skill,
+				}
 			}
-			commandItems = append(commandItems, NewCommandItem(c.com.Styles, "custom_"+cmd.ID, cmd.Name, "", action))
+			item := NewCommandItem(c.com.Styles, "custom_"+cmd.ID, cmd.Name, "", action)
+			if cmd.Skill != nil {
+				item = item.WithDescription(cmd.Skill.Description)
+			}
+			commandItems = append(commandItems, item)
 		}
 	case MCPPrompts:
 		for _, cmd := range c.mcpPrompts {
@@ -421,7 +418,8 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	commands := []*CommandItem{
 		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}),
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
-		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
+		NewCommandItem(c.com.Styles, "import_sessions", "Import Sessions", "", ActionOpenDialog{SessionImportID}),
+		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+m", ActionOpenDialog{ModelsID}),
 	}
 
 	// Only show compact command if there's an active session
@@ -458,12 +456,22 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	if c.windowWidth >= sidebarCompactModeBreakpoint && c.hasSession {
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sidebar", "Toggle Sidebar", "", ActionToggleCompactMode{}))
 	}
+	persistLabel := "Enable Persistent Sidebar"
+	if c.com.Config().Options.TUI.PersistSessionsSidebar {
+		persistLabel = "Disable Persistent Sidebar"
+	}
+	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_persist_sidebar", persistLabel, "", ActionTogglePersistSidebar{}))
+
+	// Theme picker is always available.
+	commands = append(commands, NewCommandItem(c.com.Styles, "select_theme", "Select Theme", "", ActionOpenDialog{
+		DialogID: ThemeID,
+	}))
 	if c.hasSession {
 		cfgPrime := c.com.Config()
 		agentCfg := cfgPrime.Agents[config.AgentCoder]
 		model := cfgPrime.GetModelByType(agentCfg.Model)
 		if model != nil && model.SupportsImages {
-			commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", "ctrl+f", ActionOpenDialog{
+			commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", "", ActionOpenDialog{
 				DialogID: FilePickerID,
 			}))
 		}
@@ -501,20 +509,53 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
 	}
 
-	// Add a command for toggling notifications.
-	cfg = c.com.Config()
-	notificationsDisabled := cfg != nil && cfg.Options != nil && cfg.Options.DisableNotifications
-	notificationLabel := "Disable Notifications"
-	if notificationsDisabled {
-		notificationLabel = "Enable Notifications"
-	}
-	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_notifications", notificationLabel, "", ActionToggleNotifications{}))
+	// Add a command for selecting notification style via picker dialog.
+	notificationLabel := "Notification Style"
+	commands = append(commands, NewCommandItem(c.com.Styles, "select_notifications", notificationLabel, "", ActionOpenDialog{DialogID: NotificationsID}))
 
-	commands = append(commands,
-		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "", ActionToggleYoloMode{}),
+	// Embedding model picker is always available (global setting).
+	commands = append(commands, NewCommandItem(c.com.Styles, "select_embedding", "Embedding Model", "", ActionOpenDialog{DialogID: EmbeddingsID}))
+	commands = append(commands, NewCommandItem(c.com.Styles, "embed_history", "Embed History", "", ActionStartBackfill{}))
+
+	commands = append(
+		commands,
+		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "ctrl+y", ActionToggleYoloMode{}),
+		NewCommandItem(c.com.Styles, "toggle_sysadmin", c.sysadminLabel(), "", ActionToggleSysadminMode{}),
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),
 	)
+
+	// Add reload config command if sysadmin mode is enabled.
+	if c.com.Workspace.PermissionSysadminMode() {
+		commands = append(commands, NewCommandItem(c.com.Styles, "reload_config", "Reload Config", "", ActionReloadConfig{}))
+	}
+
+	// Add snapshot commands if enabled and has session.
+	if c.hasSession && c.com.Workspace.SnapshotsEnabled() {
+		commands = append(commands, NewCommandItem(c.com.Styles, "snapshots", "View Snapshots", "", ActionOpenSnapshotsDialog{SessionID: c.sessionID}))
+	}
+
+	commands = append(commands, NewCommandItem(c.com.Styles, "schedules", "Scheduled Wake-ups", "", ActionOpenDialog{DialogID: SchedulesID}))
+
+	// Add milestones command if there's an active session.
+	if c.hasSession {
+		commands = append(commands, NewCommandItem(c.com.Styles, "milestones", "View Milestones", "ctrl+q", ActionOpenDialog{DialogID: MilestonesID}))
+	}
+
+	// Add worktree commands if enabled.
+	// "Manage Worktrees" is always available to view/delete existing worktrees.
+	// "Create Worktree" requires a session since worktrees are tied to sessions.
+	if c.com.Workspace.WorktreesEnabled() {
+		commands = append(commands, NewCommandItem(c.com.Styles, "worktrees", "Manage Worktrees", "", ActionOpenWorktreesDialog{SessionID: c.sessionID}))
+		if c.hasSession {
+			commands = append(commands, NewCommandItem(c.com.Styles, "new_worktree", "Create Worktree", "", ActionCreateWorktree{SessionID: c.sessionID}))
+		}
+	}
+
+	// Add garbage collection command if snapshots enabled.
+	if c.com.Workspace.SnapshotsEnabled() {
+		commands = append(commands, NewCommandItem(c.com.Styles, "gc", "Run Garbage Collection", "", ActionRunSnapshotGC{}))
+	}
 
 	// Add transparent background toggle.
 	transparentLabel := "Disable Background Color"
@@ -523,8 +564,32 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_transparent", transparentLabel, "", ActionToggleTransparentBackground{}))
 
-	commands = append(commands,
-		NewCommandItem(c.com.Styles, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"),
+	// Reduced-motion / low-bandwidth toggle. Mirrors the
+	// CRUSH_LOW_BANDWIDTH env var; the persisted value lives in
+	// options.tui.low_bandwidth.
+	lowBandwidthLabel := "Enable Low Bandwidth Mode"
+	if cfg.LowBandwidthEnabled() {
+		lowBandwidthLabel = "Disable Low Bandwidth Mode"
+	}
+	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_low_bandwidth", lowBandwidthLabel, "", ActionToggleLowBandwidth{}))
+
+	// Sound effects mute toggle. Mirrors options.sound.disabled.
+	soundLabel := "Mute Sound Effects"
+	if cfg != nil && cfg.Options != nil && cfg.Options.Sound != nil && cfg.Options.Sound.Disabled {
+		soundLabel = "Unmute Sound Effects"
+	}
+	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sound", soundLabel, "", ActionToggleSound{}))
+
+	commands = append(commands, NewCommandItem(c.com.Styles, "pair_device", "Pair Mobile Device", "", ActionOpenPairDevice{}).WithAliases("phone", "rush", "qr", "mobile"))
+	commands = append(commands, NewCommandItem(c.com.Styles, "cluster_dashboard", "Cluster Dashboard", "", ActionOpenClusterDashboard{}).WithAliases("machines", "nodes", "servers"))
+	commands = append(commands, NewCommandItem(c.com.Styles, "migrate_all", "Migrate All Jobs to Cluster", "", ActionOpenMigrate{}).WithAliases("offload", "evacuate", "cluster"))
+	if c.hasSession {
+		commands = append(commands, NewCommandItem(c.com.Styles, "move_session", "Move Session to Another Machine", "", ActionOpenMoveSession{}).WithAliases("migrate", "offload", "cluster"))
+	}
+
+	commands = append(
+		commands,
+		NewCommandItem(c.com.Styles, "quit", "Quit", "ctrl+c", ActionQuit{}).WithAliases("exit"),
 	)
 
 	return commands
@@ -547,15 +612,24 @@ func (c *Commands) SetMCPPrompts(mcpPrompts []commands.MCPPrompt) {
 }
 
 // StartLoading implements [LoadingDialog].
-func (a *Commands) StartLoading() tea.Cmd {
-	if a.loading {
+func (c *Commands) StartLoading() tea.Cmd {
+	if c.loading {
 		return nil
 	}
-	a.loading = true
-	return a.spinner.Tick
+	c.loading = true
+	return c.spinner.Tick
 }
 
 // StopLoading implements [LoadingDialog].
-func (a *Commands) StopLoading() {
-	a.loading = false
+func (c *Commands) StopLoading() {
+	c.loading = false
+}
+
+// sysadminLabel returns the command palette label for the sysadmin mode
+// toggle, reflecting current state.
+func (c *Commands) sysadminLabel() string {
+	if c.com.Workspace.PermissionSysadminMode() {
+		return "Disable Sysadmin Mode"
+	}
+	return "Enable Sysadmin Mode"
 }

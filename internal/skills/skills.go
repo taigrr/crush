@@ -3,7 +3,6 @@
 package skills
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,10 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/charlievieth/fastwalk"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"gopkg.in/yaml.v3"
+
+	"github.com/taigrr/crush/internal/startuptrace"
 )
 
 const (
@@ -29,22 +30,21 @@ const (
 var (
 	namePattern    = regexp.MustCompile(`^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$`)
 	promptReplacer = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;", "'", "&apos;")
-
-	latestStates   []*SkillState
-	latestStatesMu sync.RWMutex
 )
 
 // Skill represents a parsed SKILL.md file.
 type Skill struct {
-	Name          string            `yaml:"name" json:"name"`
-	Description   string            `yaml:"description" json:"description"`
-	License       string            `yaml:"license,omitempty" json:"license,omitempty"`
-	Compatibility string            `yaml:"compatibility,omitempty" json:"compatibility,omitempty"`
-	Metadata      map[string]string `yaml:"metadata,omitempty" json:"metadata,omitempty"`
-	Instructions  string            `yaml:"-" json:"instructions"`
-	Path          string            `yaml:"-" json:"path"`
-	SkillFilePath string            `yaml:"-" json:"skill_file_path"`
-	Builtin       bool              `yaml:"-" json:"builtin"`
+	Name                   string            `yaml:"name" json:"name"`
+	Description            string            `yaml:"description" json:"description"`
+	UserInvocable          bool              `yaml:"user-invocable" json:"user_invocable"`
+	DisableModelInvocation bool              `yaml:"disable-model-invocation" json:"disable_model_invocation"`
+	License                string            `yaml:"license,omitempty" json:"license,omitempty"`
+	Compatibility          string            `yaml:"compatibility,omitempty" json:"compatibility,omitempty"`
+	Metadata               map[string]string `yaml:"metadata,omitempty" json:"metadata,omitempty"`
+	Instructions           string            `yaml:"-" json:"instructions"`
+	Path                   string            `yaml:"-" json:"path"`
+	SkillFilePath          string            `yaml:"-" json:"skill_file_path"`
+	Builtin                bool              `yaml:"-" json:"builtin"`
 }
 
 // DiscoveryState represents the outcome of discovering a single skill file.
@@ -70,18 +70,6 @@ type Event struct {
 	States []*SkillState
 }
 
-var broker = pubsub.NewBroker[Event]()
-
-// SubscribeEvents returns a channel that receives events when skill discovery state changes.
-func SubscribeEvents(ctx context.Context) <-chan pubsub.Event[Event] {
-	return broker.Subscribe(ctx)
-}
-
-// PublishStates publishes a skill discovery event with the given states.
-func PublishStates(states []*SkillState) {
-	broker.Publish(pubsub.UpdatedEvent, Event{States: cloneStates(states)})
-}
-
 // cloneStates returns a deep copy of the given state slice so callers cannot
 // accidentally mutate the source.
 func cloneStates(states []*SkillState) []*SkillState {
@@ -94,22 +82,6 @@ func cloneStates(states []*SkillState) []*SkillState {
 		result[i] = &clone
 	}
 	return result
-}
-
-// GetLatestStates returns the latest discovery states.
-func GetLatestStates() []*SkillState {
-	latestStatesMu.RLock()
-	defer latestStatesMu.RUnlock()
-	return cloneStates(latestStates)
-}
-
-// SetLatestStates stores the given states in the package-level cache so that
-// GetLatestStates can return them synchronously before the first pubsub event
-// arrives.
-func SetLatestStates(states []*SkillState) {
-	latestStatesMu.Lock()
-	latestStates = cloneStates(states)
-	latestStatesMu.Unlock()
 }
 
 // Validate checks if the skill meets spec requirements.
@@ -220,7 +192,7 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 	var skills []*Skill
 	var states []*SkillState
 	var mu sync.Mutex
-	seen := make(map[string]bool)
+	seen := make(map[string]struct{})
 	addState := func(name, path string, state DiscoveryState, err error) {
 		mu.Lock()
 		states = append(states, &SkillState{
@@ -232,6 +204,12 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 		mu.Unlock()
 	}
 
+	var visited atomic.Int64
+	endWalk := startuptrace.Span("skills.walk")
+	defer func() {
+		endWalk()
+		startuptrace.Count("skills.walk_entries", int(visited.Load()))
+	}()
 	for _, base := range paths {
 		// We use fastwalk with Follow: true instead of filepath.WalkDir because
 		// WalkDir doesn't follow symlinked directories at any depth—only entry
@@ -242,6 +220,7 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 			ToSlash: fastwalk.DefaultToSlash(),
 		}
 		err := fastwalk.Walk(&conf, base, func(path string, d os.DirEntry, err error) error {
+			visited.Add(1)
 			if err != nil {
 				slog.Warn("Failed to walk skills path entry", "base", base, "path", path, "error", err)
 				addState("", path, StateError, err)
@@ -251,11 +230,11 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 				return nil
 			}
 			mu.Lock()
-			if seen[path] {
+			if _, ok := seen[path]; ok {
 				mu.Unlock()
 				return nil
 			}
-			seen[path] = true
+			seen[path] = struct{}{}
 			mu.Unlock()
 			skill, err := Parse(path)
 			if err != nil {
@@ -293,6 +272,7 @@ func DiscoverWithStates(paths []string) ([]*Skill, []*SkillState) {
 }
 
 // ToPromptXML generates XML for injection into the system prompt.
+// Skills with DisableModelInvocation set to true are excluded.
 func ToPromptXML(skills []*Skill) string {
 	if len(skills) == 0 {
 		return ""
@@ -301,6 +281,10 @@ func ToPromptXML(skills []*Skill) string {
 	var sb strings.Builder
 	sb.WriteString("<available_skills>\n")
 	for _, s := range skills {
+		// Skip skills that have disable-model-invocation set
+		if s.DisableModelInvocation {
+			continue
+		}
 		sb.WriteString("  <skill>\n")
 		fmt.Fprintf(&sb, "    <name>%s</name>\n", escape(s.Name))
 		fmt.Fprintf(&sb, "    <description>%s</description>\n", escape(s.Description))
@@ -311,6 +295,20 @@ func ToPromptXML(skills []*Skill) string {
 		sb.WriteString("  </skill>\n")
 	}
 	sb.WriteString("</available_skills>")
+	return sb.String()
+}
+
+// FormatInvocation generates XML for a skill when invoked as a user command.
+func (s *Skill) FormatInvocation() string {
+	var sb strings.Builder
+	sb.WriteString("<loaded_skill>\n")
+	fmt.Fprintf(&sb, "  <name>%s</name>\n", escape(s.Name))
+	fmt.Fprintf(&sb, "  <description>%s</description>\n", escape(s.Description))
+	fmt.Fprintf(&sb, "  <location>%s</location>\n", escape(s.SkillFilePath))
+	sb.WriteString("  <instructions>\n")
+	sb.WriteString(escape(s.Instructions))
+	sb.WriteString("\n  </instructions>\n")
+	sb.WriteString("</loaded_skill>")
 	return sb.String()
 }
 
@@ -372,14 +370,14 @@ func Filter(all []*Skill, disabled []string) []*Skill {
 		return all
 	}
 
-	disabledSet := make(map[string]bool, len(disabled))
+	disabledSet := make(map[string]struct{}, len(disabled))
 	for _, name := range disabled {
-		disabledSet[name] = true
+		disabledSet[name] = struct{}{}
 	}
 
 	result := make([]*Skill, 0, len(all))
 	for _, s := range all {
-		if !disabledSet[s.Name] {
+		if _, disabled := disabledSet[s.Name]; !disabled {
 			result = append(result, s)
 		}
 	}

@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -9,14 +8,14 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/pkg/browser"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/oauth"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/util"
 )
 
 type OAuthProvider interface {
@@ -66,7 +65,6 @@ type OAuth struct {
 	expiresIn       int
 	interval        int
 	token           *oauth.Token
-	cancelFunc      context.CancelFunc
 }
 
 var _ Dialog = (*OAuth)(nil)
@@ -82,22 +80,23 @@ func newOAuth(
 ) (*OAuth, tea.Cmd) {
 	t := com.Styles
 
-	m := OAuth{}
-	m.com = com
-	m.isOnboarding = isOnboarding
-	m.provider = provider
-	m.model = model
-	m.modelType = modelType
-	m.oAuthProvider = oAuthProvider
-	m.width = 60
-	m.State = OAuthStateInitializing
+	m := OAuth{
+		com:           com,
+		isOnboarding:  isOnboarding,
+		provider:      provider,
+		model:         model,
+		modelType:     modelType,
+		oAuthProvider: oAuthProvider,
+		width:         60,
+		State:         OAuthStateInitializing,
 
-	m.spinner = spinner.New(
-		spinner.WithSpinner(spinner.Dot),
-		spinner.WithStyle(t.Dialog.OAuth.Spinner),
-	)
+		spinner: spinner.New(
+			spinner.WithSpinner(spinner.Dot),
+			spinner.WithStyle(t.Dialog.OAuth.Spinner),
+		),
 
-	m.help = help.New()
+		help: help.New(),
+	}
 	m.help.Styles = t.DialogHelpStyles()
 
 	m.keyMap.Copy = key.NewBinding(
@@ -179,7 +178,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// View renders the device flow dialog.
+// Draw renders the device flow dialog.
 func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	var (
 		t           = m.com.Styles
@@ -343,22 +342,22 @@ func (m *OAuth) ShortHelp() []key.Binding {
 	}
 }
 
-func (d *OAuth) copyCode() tea.Cmd {
-	if d.State != OAuthStateDisplay {
+func (m *OAuth) copyCode() tea.Cmd {
+	if m.State != OAuthStateDisplay {
 		return nil
 	}
-	return common.CopyToClipboard(d.userCode, "Code copied to clipboard")
+	return common.CopyToClipboard(m.userCode, "Code copied to clipboard")
 }
 
-func (d *OAuth) copyCodeAndOpenURL() tea.Cmd {
-	if d.State != OAuthStateDisplay {
+func (m *OAuth) copyCodeAndOpenURL() tea.Cmd {
+	if m.State != OAuthStateDisplay {
 		return nil
 	}
 	return common.CopyToClipboardWithCallback(
-		d.userCode,
+		m.userCode,
 		"Code copied and URL opened",
 		func() tea.Msg {
-			if err := browser.OpenURL(d.verificationURL); err != nil {
+			if err := browser.OpenURL(m.verificationURL); err != nil {
 				return ActionOAuthErrored{fmt.Errorf("failed to open browser: %w", err)}
 			}
 			return nil

@@ -1,6 +1,7 @@
 package fsext
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,8 +12,8 @@ import (
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/charlievieth/fastwalk"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/home"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/home"
 )
 
 type FileInfo struct {
@@ -86,15 +87,23 @@ func (w *FastGlobWalker) ShouldSkipDir(path string) bool {
 //
 // Does not respect gitignore.
 func Glob(pattern string, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(pattern, cwd, limit, false)
+	return globWithDoubleStar(context.Background(), pattern, cwd, limit, false)
 }
 
 // GlobGitignoreAware globs files respecting gitignore.
 func GlobGitignoreAware(pattern string, cwd string, limit int) ([]string, bool, error) {
-	return globWithDoubleStar(pattern, cwd, limit, true)
+	return globWithDoubleStar(context.Background(), pattern, cwd, limit, true)
 }
 
-func globWithDoubleStar(pattern, searchPath string, limit int, gitignore bool) ([]string, bool, error) {
+// GlobGitignoreAwareContext globs files respecting gitignore, honoring ctx.
+//
+// If ctx is cancelled or its deadline expires mid-walk, the matches collected
+// so far are returned together with ctx.Err().
+func GlobGitignoreAwareContext(ctx context.Context, pattern string, cwd string, limit int) ([]string, bool, error) {
+	return globWithDoubleStar(ctx, pattern, cwd, limit, true)
+}
+
+func globWithDoubleStar(ctx context.Context, pattern, searchPath string, limit int, gitignore bool) ([]string, bool, error) {
 	// Normalize pattern to forward slashes on Windows so their config can use
 	// backslashes
 	pattern = filepath.ToSlash(pattern)
@@ -102,11 +111,14 @@ func globWithDoubleStar(pattern, searchPath string, limit int, gitignore bool) (
 	walker := NewFastGlobWalker(searchPath)
 	found := csync.NewSlice[FileInfo]()
 	conf := fastwalk.Config{
-		Follow:  true,
+		Follow:  false,
 		ToSlash: fastwalk.DefaultToSlash(),
 		Sort:    fastwalk.SortFilesFirst,
 	}
 	err := fastwalk.Walk(&conf, searchPath, func(path string, d os.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return nil // Skip files we can't access
 		}
@@ -147,7 +159,8 @@ func globWithDoubleStar(pattern, searchPath string, limit int, gitignore bool) (
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, filepath.SkipAll) {
+	ctxErr := ctx.Err()
+	if err != nil && !errors.Is(err, filepath.SkipAll) && ctxErr == nil {
 		return nil, false, fmt.Errorf("fastwalk error: %w", err)
 	}
 
@@ -160,7 +173,7 @@ func globWithDoubleStar(pattern, searchPath string, limit int, gitignore bool) (
 	for i, m := range matches {
 		results[i] = m.Path
 	}
-	return results, truncated || errors.Is(err, filepath.SkipAll), nil
+	return results, truncated || errors.Is(err, filepath.SkipAll), ctxErr
 }
 
 // ShouldExcludeFile checks if a file should be excluded from processing
@@ -228,12 +241,14 @@ func ToUnixLineEndings(content string) (string, bool) {
 	return content, false
 }
 
-// ToWindowsLineEndings converts Unix line endings (LF) to Windows line endings (CRLF).
+// ToWindowsLineEndings converts Unix line endings (LF) to Windows line endings
+// (CRLF). It first normalizes any existing CRLF to LF so that mixed content is
+// handled correctly and existing CRLF sequences are never doubled into CRCRLF.
+// The boolean reports whether the content changed.
 func ToWindowsLineEndings(content string) (string, bool) {
-	if !strings.Contains(content, "\r\n") {
-		return strings.ReplaceAll(content, "\n", "\r\n"), true
-	}
-	return content, false
+	unix := strings.ReplaceAll(content, "\r\n", "\n")
+	converted := strings.ReplaceAll(unix, "\n", "\r\n")
+	return converted, converted != content
 }
 
 func truncate[T any](input []T, limit int) ([]T, bool) {

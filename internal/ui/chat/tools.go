@@ -1,27 +1,37 @@
 package chat
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/tree"
-	"github.com/charmbracelet/crush/internal/agent"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/diff"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/stringext"
-	"github.com/charmbracelet/crush/internal/ui/anim"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/taigrr/crush/internal/agent"
+	"github.com/taigrr/crush/internal/agent/tools"
+	"github.com/taigrr/crush/internal/diff"
+	"github.com/taigrr/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/hooks"
+	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/stringext"
+	"github.com/taigrr/crush/internal/ui/anim"
+	"github.com/taigrr/crush/internal/ui/common"
+	fimage "github.com/taigrr/crush/internal/ui/image"
+	"github.com/taigrr/crush/internal/ui/list"
+	"github.com/taigrr/crush/internal/ui/styles"
+	_ "golang.org/x/image/webp" // WebP decoding.
 )
 
 // responseContextHeight limits the number of lines displayed in tool output.
@@ -29,6 +39,11 @@ const responseContextHeight = 10
 
 // toolBodyLeftPaddingTotal represents the padding that should be applied to each tool body
 const toolBodyLeftPaddingTotal = 2
+
+const (
+	defaultImageCols = 60
+	defaultImageRows = 20
+)
 
 // ToolStatus represents the current state of a tool call.
 type ToolStatus int
@@ -52,6 +67,8 @@ type ToolMessageItem interface {
 	SetMessageID(id string)
 	SetStatus(status ToolStatus)
 	Status() ToolStatus
+	SetImageConfig(cfg *ImageConfig)
+	TransmitImage() tea.Cmd
 }
 
 // Compactable is an interface for tool items that can render in a compacted mode.
@@ -98,6 +115,17 @@ type ToolRenderOpts struct {
 	Compact         bool
 	IsSpinning      bool
 	Status          ToolStatus
+	ImageConfig     *ImageConfig
+}
+
+// ImageConfig holds configuration for inline image rendering.
+type ImageConfig struct {
+	Encoding   fimage.Encoding
+	CellWidth  int
+	CellHeight int
+	Tmux       bool
+	MaxCols    int
+	MaxRows    int
 }
 
 // IsPending returns true if the tool call is still pending (not finished and
@@ -119,6 +147,24 @@ func (o *ToolRenderOpts) HasResult() bool {
 // HasEmptyResult returns true if the result is nil or has empty content.
 func (o *ToolRenderOpts) HasEmptyResult() bool {
 	return o.Result == nil || o.Result.Content == ""
+}
+
+// renderPlainTool renders the standard tool layout: a header, then any
+// early state (canceled, error, permission), then the result as plain text.
+func renderPlainTool(sty *styles.Styles, opts *ToolRenderOpts, name string, width int, params ...string) string {
+	header := toolHeader(sty, opts.Status, name, width, opts.Compact, params...)
+	if opts.Compact {
+		return header
+	}
+	if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
+		return joinToolParts(header, earlyState)
+	}
+	if opts.HasEmptyResult() {
+		return header
+	}
+	bodyWidth := width - toolBodyLeftPaddingTotal
+	body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
+	return joinToolParts(header, body)
 }
 
 // ToolRenderer represents an interface for rendering tool calls.
@@ -146,9 +192,6 @@ type baseToolMessageItem struct {
 	result       *message.ToolResult
 	messageID    string
 	status       ToolStatus
-	// we use this so we can efficiently cache
-	// tools that have a capped width (e.x bash.. and others)
-	hasCappedWidth bool
 	// isCompact indicates this tool should render in compact mode.
 	isCompact bool
 	// spinningFunc allows tools to override the default spinning logic.
@@ -158,6 +201,9 @@ type baseToolMessageItem struct {
 	sty             *styles.Styles
 	anim            *anim.Anim
 	expandedContent bool
+
+	// imageConfig holds configuration for inline image rendering.
+	imageConfig *ImageConfig
 }
 
 var _ Expandable = (*baseToolMessageItem)(nil)
@@ -170,9 +216,6 @@ func newBaseToolMessageItem(
 	toolRenderer ToolRenderer,
 	canceled bool,
 ) *baseToolMessageItem {
-	// we only do full width for diffs (as far as I know)
-	hasCappedWidth := toolCall.Name != tools.EditToolName && toolCall.Name != tools.MultiEditToolName
-
 	status := ToolStatusRunning
 	if canceled {
 		status = ToolStatusCanceled
@@ -189,7 +232,6 @@ func newBaseToolMessageItem(
 		toolCall:                 toolCall,
 		result:                   result,
 		status:                   status,
-		hasCappedWidth:           hasCappedWidth,
 	}
 	t.anim = anim.New(anim.Settings{
 		ID:          toolCall.ID,
@@ -247,6 +289,8 @@ func NewToolMessageItem(
 		item = NewDiagnosticsToolMessageItem(sty, toolCall, result, canceled)
 	case agent.AgentToolName:
 		item = NewAgentToolMessageItem(sty, toolCall, result, canceled)
+	case agent.ReviewToolName:
+		item = NewReviewToolMessageItem(sty, toolCall, result, canceled)
 	case tools.AgenticFetchToolName:
 		item = NewAgenticFetchToolMessageItem(sty, toolCall, result, canceled)
 	case tools.WebFetchToolName:
@@ -287,40 +331,32 @@ func (t *baseToolMessageItem) ID() string {
 	return t.toolCall.ID
 }
 
-// StartAnimation starts the assistant message animation if it should be spinning.
-func (t *baseToolMessageItem) StartAnimation() tea.Cmd {
-	if !t.isSpinning() {
-		return nil
-	}
-	return t.anim.Start()
+// Spinning implements [Animatable].
+func (t *baseToolMessageItem) Spinning() bool {
+	return t.isSpinning()
 }
 
-// Animate progresses the assistant message animation if it should be spinning.
+// Advance implements [Animatable].
 //
 // Bumps the F6 list-cache version so the next draw re-renders this
-// item: a spinner tick mutates anim's internal frame counter, which
-// changes the rendered output but is invisible to the per-item
-// caches. Without the bump the list cache would serve the previously
-// rendered frame indefinitely and the spinner would appear frozen.
-// The ID gate keeps unrelated ticks (routed here by a future change
-// to chat.Animate's dispatch) from churning the cache.
-func (t *baseToolMessageItem) Animate(msg anim.StepMsg) tea.Cmd {
-	if !t.isSpinning() {
-		return nil
-	}
-	if msg.ID != t.toolCall.ID {
-		return nil
+// item: a spinner frame mutates anim's internal counter, which changes
+// the rendered output but is invisible to the per-item caches. Without
+// the bump the list cache would serve the previously rendered frame
+// indefinitely and the spinner would appear frozen.
+func (t *baseToolMessageItem) Advance() bool {
+	if !t.isSpinning() || !t.anim.Advance() {
+		return false
 	}
 	t.Bump()
-	return t.anim.Animate(msg)
+	return true
 }
 
 // RawRender implements [MessageItem].
 func (t *baseToolMessageItem) RawRender(width int) string {
+	// Tools render at full width (like diffs): command output, code, and
+	// search results benefit from the whole terminal rather than the
+	// prose readability cap used for assistant/user text.
 	toolItemWidth := width - MessageLeftPaddingTotal
-	if t.hasCappedWidth {
-		toolItemWidth = cappedMessageWidth(width)
-	}
 
 	content, height, ok := t.getCachedRender(toolItemWidth)
 	// if we are spinning or there is no cache rerender
@@ -333,6 +369,7 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 			Compact:         t.isCompact,
 			IsSpinning:      t.isSpinning(),
 			Status:          t.computeStatus(),
+			ImageConfig:     t.imageConfig,
 		})
 
 		// Prepend hook indicator if hooks ran for this tool call.
@@ -433,6 +470,45 @@ func (t *baseToolMessageItem) SetStatus(status ToolStatus) {
 // Status returns the current tool status.
 func (t *baseToolMessageItem) Status() ToolStatus {
 	return t.status
+}
+
+// SetImageConfig sets the image rendering configuration.
+func (t *baseToolMessageItem) SetImageConfig(cfg *ImageConfig) {
+	t.imageConfig = cfg
+}
+
+// TransmitImage transmits the image data to the terminal if the result contains
+// an image and the terminal supports inline image rendering.
+func (t *baseToolMessageItem) TransmitImage() tea.Cmd {
+	if t.result == nil || t.imageConfig == nil {
+		return nil
+	}
+	if t.result.Data == "" || !strings.HasPrefix(t.result.MIMEType, "image/") {
+		return nil
+	}
+	if t.imageConfig.Encoding != fimage.EncodingKitty {
+		return nil
+	}
+
+	data, err := base64.StdEncoding.DecodeString(t.result.Data)
+	if err != nil {
+		return nil
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+
+	cols, rows := imageRenderDims(t.imageConfig)
+
+	id := t.toolCall.ID
+	cs := fimage.CellSize{
+		Width:  t.imageConfig.CellWidth,
+		Height: t.imageConfig.CellHeight,
+	}
+
+	return t.imageConfig.Encoding.Transmit(id, img, cs, cols, rows, t.imageConfig.Tmux)
 }
 
 // computeStatus computes the effective status considering the result.
@@ -536,12 +612,18 @@ func toolEarlyStateContent(sty *styles.Styles, opts *ToolRenderOpts, width int) 
 	return msg, true
 }
 
-// toolErrorContent formats an error message with ERROR tag.
+// toolErrorContent formats an error message with an ERROR or WARN tag.
 func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int) string {
 	if result == nil {
 		return ""
 	}
 	errContent := strings.ReplaceAll(result.Content, "\n", " ")
+	if strings.Contains(errContent, "User denied permission") {
+		deniedTag := sty.Tool.WarnTag.Render("WARN")
+		deniedTagWidth := lipgloss.Width(deniedTag)
+		errContent = ansi.Truncate(errContent, width-deniedTagWidth-3, "…")
+		return fmt.Sprintf("%s %s", deniedTag, sty.Tool.WarnMessage.Render(errContent))
+	}
 	errTag := sty.Tool.ErrorTag.Render("ERROR")
 	tagWidth := lipgloss.Width(errTag)
 	errContent = ansi.Truncate(errContent, width-tagWidth-3, "…")
@@ -563,12 +645,11 @@ func toolIcon(sty *styles.Styles, status ToolStatus) string {
 	}
 }
 
-// toolParamList formats parameters as "main (key=value, ...)" with truncation.
-// toolParamList formats tool parameters as "main (key=value, ...)" with truncation.
+// toolParamList formats parameters as "main (key=value, ...)" and wraps
+// the result across multiple lines at the given width instead of
+// truncating, so long commands and paths remain fully readable. Each
+// wrapped line is styled independently. A width <= 0 disables wrapping.
 func toolParamList(sty *styles.Styles, params []string, width int) string {
-	// minSpaceForMainParam is the min space required for the main param
-	// if this is less that the value set we will only show the main param nothing else
-	const minSpaceForMainParam = 30
 	if len(params) == 0 {
 		return ""
 	}
@@ -583,19 +664,22 @@ func toolParamList(sty *styles.Styles, params []string, width int) string {
 		}
 	}
 
-	// Try to include key=value pairs if there's enough space.
 	output := mainParam
 	if len(kvPairs) > 0 {
-		partsStr := strings.Join(kvPairs, ", ")
-		if remaining := width - lipgloss.Width(partsStr) - 3; remaining >= minSpaceForMainParam {
-			output = fmt.Sprintf("%s (%s)", mainParam, partsStr)
-		}
+		output = fmt.Sprintf("%s (%s)", mainParam, strings.Join(kvPairs, ", "))
 	}
 
-	if width >= 0 {
-		output = ansi.Truncate(output, width, "…")
+	if width > 0 {
+		// ansi.Wrap word-wraps and falls back to hard-wrapping words
+		// (e.g. long paths with no spaces) that exceed the width.
+		output = ansi.Wrap(output, width, "")
 	}
-	return sty.Tool.ParamMain.Render(output)
+
+	lines := strings.Split(output, "\n")
+	for i := range lines {
+		lines[i] = sty.Tool.ParamMain.Render(lines[i])
+	}
+	return strings.Join(lines, "\n")
 }
 
 // toolHeader builds the tool header line: "● ToolName params..."
@@ -607,10 +691,27 @@ func toolHeader(sty *styles.Styles, status ToolStatus, name string, width int, n
 	}
 	toolName := nameStyle.Render(name)
 	prefix := fmt.Sprintf("%s %s ", icon, toolName)
+	return joinToolHeaderParams(sty, prefix, width, params...)
+}
+
+// joinToolHeaderParams composes a header from a styled prefix and a param
+// list, wrapping the params at the remaining width and indenting
+// continuation lines so they align under the first param — the header
+// reads as a single logical line that happens to span multiple rows.
+func joinToolHeaderParams(sty *styles.Styles, prefix string, width int, params ...string) string {
 	prefixWidth := lipgloss.Width(prefix)
-	remainingWidth := width - prefixWidth
-	paramsStr := toolParamList(sty, params, remainingWidth)
-	return prefix + paramsStr
+	paramsStr := toolParamList(sty, params, width-prefixWidth)
+	if paramsStr == "" {
+		return prefix
+	}
+	lines := strings.Split(paramsStr, "\n")
+	if len(lines) > 1 {
+		indent := strings.Repeat(" ", prefixWidth)
+		for i := 1; i < len(lines); i++ {
+			lines[i] = indent + lines[i]
+		}
+	}
+	return prefix + strings.Join(lines, "\n")
 }
 
 // toolOutputPlainContent renders plain text with optional expansion support.
@@ -690,19 +791,50 @@ func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, wid
 
 	// Add truncation message if needed.
 	if len(lines) > maxLines && !expanded {
-		out = append(out, sty.Tool.ContentCodeTruncation.
-			Width(width).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines)),
+		out = append(
+			out, sty.Tool.ContentCodeTruncation.
+				Width(width).
+				Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines)),
 		)
 	}
 
 	return sty.Tool.Body.Render(strings.Join(out, "\n"))
 }
 
-// toolOutputImageContent renders image data with size info.
-func toolOutputImageContent(sty *styles.Styles, data, mediaType string) string {
+// imageRenderDims returns the column/row budget for inline image rendering.
+// Transmit and render must use identical dimensions, else the cache key never
+// matches and the image falls back to a chip.
+func imageRenderDims(cfg *ImageConfig) (cols, rows int) {
+	cols, rows = cfg.MaxCols, cfg.MaxRows
+	if cols <= 0 {
+		cols = defaultImageCols
+	}
+	if rows <= 0 {
+		rows = defaultImageRows
+	}
+	return cols, rows
+}
+
+// toolOutputImageContent renders image data inline when supported, otherwise
+// as a text summary.
+func toolOutputImageContent(sty *styles.Styles, toolCallID, data, mediaType string, imgCfg *ImageConfig) string {
 	dataSize := len(data) * 3 / 4
 	sizeStr := formatSize(dataSize)
+
+	if imgCfg != nil && imgCfg.Encoding == fimage.EncodingKitty {
+		cols, rows := imageRenderDims(imgCfg)
+
+		if fimage.HasTransmitted(toolCallID, cols, rows) {
+			imgRender := imgCfg.Encoding.Render(toolCallID, cols, rows)
+			infoLine := fmt.Sprintf(
+				"%s %s %s",
+				sty.Tool.MediaType.Render(mediaType),
+				sty.Tool.ResourceLoadedIndicator.Render(styles.ArrowRightIcon),
+				sty.Tool.ResourceSize.Render(sizeStr),
+			)
+			return sty.Tool.Body.Render(imgRender + "\n" + infoLine)
+		}
+	}
 
 	return sty.Tool.Body.Render(fmt.Sprintf(
 		"%s %s %s %s",
@@ -851,7 +983,8 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 		arrowStyle = sty.Tool.HookDeniedLabel
 	}
 
-	return fmt.Sprintf("%s %s%s%s %s %s",
+	return fmt.Sprintf(
+		"%s %s%s%s %s %s",
 		labelStyle.Render("Hook"),
 		name,
 		namePad,
@@ -1030,6 +1163,29 @@ func roundedEnumerator(lPadding, width int) tree.Enumerator {
 	}
 }
 
+// roundedIndenter creates a tree indenter whose width matches
+// [roundedEnumerator] for the same (lPadding, width) arguments. The
+// lipgloss tree renderer uses the indenter both for the continuation
+// lines of multi-line children and as the prefix for nested subtrees.
+// The default indenter is a fixed 3 columns wide, so pairing it with a
+// wider custom enumerator misaligns wrapped tool output and floats the
+// vertical connector bars. Keeping the two in lockstep fixes that.
+func roundedIndenter(lPadding, width int) tree.Indenter {
+	if width == 0 {
+		width = 2
+	}
+	if lPadding == 0 {
+		lPadding = 1
+	}
+	return func(children tree.Children, index int) string {
+		padding := strings.Repeat(" ", lPadding)
+		if children.Length()-1 == index {
+			return padding + " " + strings.Repeat(" ", width)
+		}
+		return padding + "│" + strings.Repeat(" ", width)
+	}
+}
+
 // toolOutputMarkdownContent renders markdown content with optional truncation.
 func toolOutputMarkdownContent(sty *styles.Styles, content string, width int, expanded bool) string {
 	content = stringext.NormalizeSpace(content)
@@ -1063,9 +1219,10 @@ func toolOutputMarkdownContent(sty *styles.Styles, content string, width int, ex
 	}
 
 	if len(lines) > maxLines && !expanded {
-		out = append(out, sty.Tool.ContentTruncation.
-			Width(width).
-			Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines)),
+		out = append(
+			out, sty.Tool.ContentTruncation.
+				Width(width).
+				Render(fmt.Sprintf(assistantMessageTruncateFormat, len(lines)-maxLines)),
 		)
 	}
 
@@ -1109,156 +1266,144 @@ func (t *baseToolMessageItem) formatToolForCopy() string {
 	return strings.Join(parts, "\n\n")
 }
 
+// copyFields accumulates "**Label:** value" lines for clipboard formatting.
+type copyFields []string
+
+// add appends a "**label:** value" line unconditionally.
+func (f *copyFields) addf(label, format string, args ...any) {
+	*f = append(*f, fmt.Sprintf("**"+label+":** "+format, args...))
+}
+
+// addIf appends a line only when cond is true.
+func (f *copyFields) addIff(cond bool, label, format string, args ...any) {
+	if cond {
+		f.addf(label, format, args...)
+	}
+}
+
+func (f copyFields) String() string {
+	return strings.Join(f, "\n")
+}
+
+// unmarshalParams decodes the tool call input into T, reporting whether it
+// succeeded.
+func unmarshalParams[T any](input string) (T, bool) {
+	var params T
+	ok := json.Unmarshal([]byte(input), &params) == nil
+	return params, ok
+}
+
 // formatParametersForCopy formats tool parameters for clipboard copying.
 func (t *baseToolMessageItem) formatParametersForCopy() string {
+	input := t.toolCall.Input
 	switch t.toolCall.Name {
 	case tools.BashToolName:
-		var params tools.BashParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			cmd := strings.ReplaceAll(params.Command, "\n", " ")
+		if p, ok := unmarshalParams[tools.BashParams](input); ok {
+			cmd := strings.ReplaceAll(p.Command, "\n", " ")
 			cmd = strings.ReplaceAll(cmd, "\t", "    ")
 			return fmt.Sprintf("**Command:** %s", cmd)
 		}
 	case tools.ViewToolName:
-		var params tools.ViewParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
-			if params.Limit > 0 {
-				parts = append(parts, fmt.Sprintf("**Limit:** %d", params.Limit))
-			}
-			if params.Offset > 0 {
-				parts = append(parts, fmt.Sprintf("**Offset:** %d", params.Offset))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.ViewParams](input); ok {
+			var f copyFields
+			f.addf("File", "%s", fsext.PrettyPath(p.FilePath))
+			f.addIff(p.Limit > 0, "Limit", "%d", p.Limit)
+			f.addIff(p.Offset > 0, "Offset", "%d", p.Offset)
+			return f.String()
 		}
 	case tools.EditToolName:
-		var params tools.EditParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
+		if p, ok := unmarshalParams[tools.EditParams](input); ok {
+			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(p.FilePath))
 		}
 	case tools.MultiEditToolName:
-		var params tools.MultiEditParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath)))
-			parts = append(parts, fmt.Sprintf("**Edits:** %d", len(params.Edits)))
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.MultiEditParams](input); ok {
+			var f copyFields
+			f.addf("File", "%s", fsext.PrettyPath(p.FilePath))
+			f.addf("Edits", "%d", len(p.Edits))
+			return f.String()
 		}
 	case tools.WriteToolName:
-		var params tools.WriteParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(params.FilePath))
+		if p, ok := unmarshalParams[tools.WriteParams](input); ok {
+			return fmt.Sprintf("**File:** %s", fsext.PrettyPath(p.FilePath))
 		}
 	case tools.FetchToolName:
-		var params tools.FetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			if params.Format != "" {
-				parts = append(parts, fmt.Sprintf("**Format:** %s", params.Format))
-			}
-			if params.Timeout > 0 {
-				parts = append(parts, fmt.Sprintf("**Timeout:** %ds", params.Timeout))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.FetchParams](input); ok {
+			var f copyFields
+			f.addf("URL", "%s", p.URL)
+			f.addIff(p.Format != "", "Format", "%s", p.Format)
+			f.addIff(p.Timeout > 0, "Timeout", "%ds", p.Timeout)
+			return f.String()
 		}
 	case tools.AgenticFetchToolName:
-		var params tools.AgenticFetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			if params.URL != "" {
-				parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			}
-			if params.Prompt != "" {
-				parts = append(parts, fmt.Sprintf("**Prompt:** %s", params.Prompt))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.AgenticFetchParams](input); ok {
+			var f copyFields
+			f.addIff(p.URL != "", "URL", "%s", p.URL)
+			f.addIff(p.Prompt != "", "Prompt", "%s", p.Prompt)
+			return f.String()
 		}
 	case tools.WebFetchToolName:
-		var params tools.WebFetchParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**URL:** %s", params.URL)
+		if p, ok := unmarshalParams[tools.WebFetchParams](input); ok {
+			return fmt.Sprintf("**URL:** %s", p.URL)
 		}
 	case tools.GrepToolName:
-		var params tools.GrepParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**Pattern:** %s", params.Pattern))
-			if params.Path != "" {
-				parts = append(parts, fmt.Sprintf("**Path:** %s", params.Path))
-			}
-			if params.Include != "" {
-				parts = append(parts, fmt.Sprintf("**Include:** %s", params.Include))
-			}
-			if params.LiteralText {
-				parts = append(parts, "**Literal:** true")
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.GrepParams](input); ok {
+			var f copyFields
+			f.addf("Pattern", "%s", p.Pattern)
+			f.addIff(p.Path != "", "Path", "%s", p.Path)
+			f.addIff(p.Include != "", "Include", "%s", p.Include)
+			f.addIff(p.LiteralText, "Literal", "true")
+			return f.String()
 		}
 	case tools.GlobToolName:
-		var params tools.GlobParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**Pattern:** %s", params.Pattern))
-			if params.Path != "" {
-				parts = append(parts, fmt.Sprintf("**Path:** %s", params.Path))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.GlobParams](input); ok {
+			var f copyFields
+			f.addf("Pattern", "%s", p.Pattern)
+			f.addIff(p.Path != "", "Path", "%s", p.Path)
+			return f.String()
 		}
 	case tools.LSToolName:
-		var params tools.LSParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			path := params.Path
+		if p, ok := unmarshalParams[tools.LSParams](input); ok {
+			path := p.Path
 			if path == "" {
 				path = "."
 			}
 			return fmt.Sprintf("**Path:** %s", fsext.PrettyPath(path))
 		}
 	case tools.DownloadToolName:
-		var params tools.DownloadParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**URL:** %s", params.URL))
-			parts = append(parts, fmt.Sprintf("**File Path:** %s", fsext.PrettyPath(params.FilePath)))
-			if params.Timeout > 0 {
-				parts = append(parts, fmt.Sprintf("**Timeout:** %s", (time.Duration(params.Timeout)*time.Second).String()))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.DownloadParams](input); ok {
+			var f copyFields
+			f.addf("URL", "%s", p.URL)
+			f.addf("File Path", "%s", fsext.PrettyPath(p.FilePath))
+			f.addIff(p.Timeout > 0, "Timeout", "%s", (time.Duration(p.Timeout) * time.Second).String())
+			return f.String()
 		}
 	case tools.SourcegraphToolName:
-		var params tools.SourcegraphParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			var parts []string
-			parts = append(parts, fmt.Sprintf("**Query:** %s", params.Query))
-			if params.Count > 0 {
-				parts = append(parts, fmt.Sprintf("**Count:** %d", params.Count))
-			}
-			if params.ContextWindow > 0 {
-				parts = append(parts, fmt.Sprintf("**Context:** %d", params.ContextWindow))
-			}
-			return strings.Join(parts, "\n")
+		if p, ok := unmarshalParams[tools.SourcegraphParams](input); ok {
+			var f copyFields
+			f.addf("Query", "%s", p.Query)
+			f.addIff(p.Count > 0, "Count", "%d", p.Count)
+			f.addIff(p.ContextWindow > 0, "Context", "%d", p.ContextWindow)
+			return f.String()
 		}
 	case tools.DiagnosticsToolName:
 		return "**Project:** diagnostics"
 	case agent.AgentToolName:
-		var params agent.AgentParams
-		if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-			return fmt.Sprintf("**Task:**\n%s", params.Prompt)
+		if p, ok := unmarshalParams[agent.AgentParams](input); ok {
+			return fmt.Sprintf("**Task:**\n%s", p.Prompt)
 		}
 	}
 
-	var params map[string]any
-	if json.Unmarshal([]byte(t.toolCall.Input), &params) == nil {
-		var parts []string
-		for key, value := range params {
+	if params, ok := unmarshalParams[map[string]any](input); ok {
+		var f copyFields
+		keys := slices.Sorted(maps.Keys(params))
+		for _, key := range keys {
 			displayKey := strings.ReplaceAll(key, "_", " ")
 			if len(displayKey) > 0 {
 				displayKey = strings.ToUpper(displayKey[:1]) + displayKey[1:]
 			}
-			parts = append(parts, fmt.Sprintf("**%s:** %v", displayKey, value))
+			f.addf(displayKey, "%v", params[key])
 		}
-		return strings.Join(parts, "\n")
+		return f.String()
 	}
 
 	return ""
@@ -1609,46 +1754,35 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 	return result.String()
 }
 
+// prettyToolNames maps built-in tool names to their human-readable display
+// names. Tool names not present here (e.g. MCP tools) fall back to
+// humanizedToolName.
+var prettyToolNames = map[string]string{
+	agent.AgentToolName:        "Agent",
+	agent.ReviewToolName:       "Review",
+	tools.BashToolName:         "Bash",
+	tools.JobOutputToolName:    "Job: Output",
+	tools.JobKillToolName:      "Job: Kill",
+	tools.DownloadToolName:     "Download",
+	tools.EditToolName:         "Edit",
+	tools.MultiEditToolName:    "Multi-Edit",
+	tools.FetchToolName:        "Fetch",
+	tools.AgenticFetchToolName: "Agentic Fetch",
+	tools.WebFetchToolName:     "Fetch",
+	tools.WebSearchToolName:    "Search",
+	tools.GlobToolName:         "Glob",
+	tools.GrepToolName:         "Grep",
+	tools.LSToolName:           "List",
+	tools.SourcegraphToolName:  "Sourcegraph",
+	tools.TodosToolName:        "To-Do",
+	tools.ViewToolName:         "View",
+	tools.WriteToolName:        "Write",
+}
+
 // prettifyToolName returns a human-readable name for tool names.
 func prettifyToolName(name string) string {
-	switch name {
-	case agent.AgentToolName:
-		return "Agent"
-	case tools.BashToolName:
-		return "Bash"
-	case tools.JobOutputToolName:
-		return "Job: Output"
-	case tools.JobKillToolName:
-		return "Job: Kill"
-	case tools.DownloadToolName:
-		return "Download"
-	case tools.EditToolName:
-		return "Edit"
-	case tools.MultiEditToolName:
-		return "Multi-Edit"
-	case tools.FetchToolName:
-		return "Fetch"
-	case tools.AgenticFetchToolName:
-		return "Agentic Fetch"
-	case tools.WebFetchToolName:
-		return "Fetch"
-	case tools.WebSearchToolName:
-		return "Search"
-	case tools.GlobToolName:
-		return "Glob"
-	case tools.GrepToolName:
-		return "Grep"
-	case tools.LSToolName:
-		return "List"
-	case tools.SourcegraphToolName:
-		return "Sourcegraph"
-	case tools.TodosToolName:
-		return "To-Do"
-	case tools.ViewToolName:
-		return "View"
-	case tools.WriteToolName:
-		return "Write"
-	default:
-		return humanizedToolName(name)
+	if pretty, ok := prettyToolNames[name]; ok {
+		return pretty
 	}
+	return humanizedToolName(name)
 }

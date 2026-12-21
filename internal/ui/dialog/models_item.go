@@ -1,14 +1,14 @@
 package dialog
 
 import (
-	"charm.land/catwalk/pkg/catwalk"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/list"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/list"
+	"github.com/taigrr/crush/internal/ui/styles"
 )
 
 // ModelGroup represents a group of model items.
@@ -39,6 +39,32 @@ func (m *ModelGroup) Finished() bool {
 // AppendItems appends [ModelItem]s to the group.
 func (m *ModelGroup) AppendItems(items ...*ModelItem) {
 	m.Items = append(m.Items, items...)
+}
+
+// appendModelItems builds a ModelItem for each model, appends it to group,
+// and registers it in itemsMap (keyed by item ID). It returns the ID of the
+// item matching currentModel, or "" if none match. This centralizes the
+// item-construction loop shared by the unknown-provider and known-provider
+// branches of setProviderItems.
+func appendModelItems(
+	t *styles.Styles,
+	group *ModelGroup,
+	provider catwalk.Provider,
+	models []catwalk.Model,
+	typ ModelType,
+	currentModel config.SelectedModel,
+	itemsMap map[string]*ModelItem,
+) string {
+	var selectedID string
+	for _, model := range models {
+		item := NewModelItem(t, provider, model, typ, false)
+		group.AppendItems(item)
+		itemsMap[item.ID()] = item
+		if model.ID == currentModel.Model && string(provider.ID) == currentModel.Provider {
+			selectedID = item.ID()
+		}
+	}
+	return selectedID
 }
 
 // Render implements [list.Item].

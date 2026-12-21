@@ -4,13 +4,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
-	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/commands"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/taigrr/crush/internal/agent"
+	mcptools "github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/commands"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/oauth"
+	"github.com/taigrr/crush/internal/proto"
+	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/crush/internal/skills"
+	"github.com/taigrr/crush/internal/sound"
+	"github.com/taigrr/crush/internal/startuptrace"
 )
+
+// publishConfigChanged publishes a ConfigChanged event on the workspace's
+// event broker so all subscribers (e.g. remote clients) refresh their
+// cached config snapshot.
+func publishConfigChanged(ws *Workspace) {
+	if ws == nil || ws.App == nil {
+		return
+	}
+	ws.SendEvent(pubsub.Event[proto.ConfigChanged]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.ConfigChanged{WorkspaceID: ws.ID},
+	})
+}
 
 // MCPResourceContents holds the contents of an MCP resource returned
 // by the backend.
@@ -21,6 +40,51 @@ type MCPResourceContents struct {
 	Blob     []byte `json:"blob,omitempty"`
 }
 
+// ReloadConfig re-reads the workspace's config files from disk and
+// refreshes the in-memory config, providers, and agents. Clients are
+// notified via a ConfigChanged event.
+func (b *Backend) ReloadConfig(workspaceID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if ws.Cfg == nil {
+		return fmt.Errorf("workspace has no config")
+	}
+	if err := ws.Cfg.ReloadFromDisk(b.ctx); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
+}
+
+// reloadWorkspaceConfig refreshes a persisted workspace's config from
+// disk when a client (re)connects to a deduplicated workspace. The
+// server outlives its clients, so a workspace can be handed back to a
+// reconnecting client with config that has since changed on disk. We
+// only reload when the tracked config files are actually stale to avoid
+// reconfiguring providers on every connect. Best-effort: failures are
+// logged, not fatal.
+func (b *Backend) reloadWorkspaceConfig(ws *Workspace) {
+	if ws == nil || ws.Cfg == nil {
+		return
+	}
+	endStale := startuptrace.Span("srv.config_staleness")
+	dirty := ws.Cfg.ConfigStaleness().Dirty
+	endStale()
+	if !dirty {
+		return
+	}
+	defer startuptrace.Span("srv.config_reload")()
+	if err := ws.Cfg.ReloadFromDisk(b.ctx); err != nil {
+		slog.Warn("Failed to reload workspace config on client connect",
+			"workspace", ws.ID, "error", err)
+		return
+	}
+	slog.Info("Reloaded workspace config from disk on client connect", "workspace", ws.ID)
+	publishConfigChanged(ws)
+}
+
 // SetConfigField sets a key/value pair in the config file for the
 // given scope.
 func (b *Backend) SetConfigField(workspaceID string, scope config.Scope, key string, value any) error {
@@ -28,7 +92,34 @@ func (b *Backend) SetConfigField(workspaceID string, scope config.Scope, key str
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.SetConfigField(scope, key, value)
+	if err := ws.Cfg.SetConfigField(scope, key, value); err != nil {
+		return err
+	}
+	// The master sound mute is server-wide, not per-workspace: apply it to
+	// the process immediately so every running workspace is silenced, not
+	// just the one that issued the change. It is persisted at global scope
+	// above so it also survives restarts.
+	if key == "options.sound.disabled" {
+		if muted, ok := coerceBool(value); ok {
+			sound.SetMuted(muted)
+		}
+	}
+	publishConfigChanged(ws)
+	return nil
+}
+
+// coerceBool best-effort converts a JSON-decoded config value to a bool.
+// Values arrive as `any` across the socket, so a bool may present as a
+// bool or, defensively, as a string.
+func coerceBool(v any) (bool, bool) {
+	switch b := v.(type) {
+	case bool:
+		return b, true
+	case string:
+		return b == "true", true
+	default:
+		return false, false
+	}
 }
 
 // RemoveConfigField removes a key from the config file for the given
@@ -38,7 +129,11 @@ func (b *Backend) RemoveConfigField(workspaceID string, scope config.Scope, key 
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.RemoveConfigField(scope, key)
+	if err := ws.Cfg.RemoveConfigField(scope, key); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // UpdatePreferredModel updates the preferred model for the given type
@@ -48,7 +143,11 @@ func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, m
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.UpdatePreferredModel(scope, modelType, model)
+	if err := ws.Cfg.UpdatePreferredModel(scope, modelType, model); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // SetCompactMode sets the compact mode setting and persists it.
@@ -57,7 +156,11 @@ func (b *Backend) SetCompactMode(workspaceID string, scope config.Scope, enabled
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.SetCompactMode(scope, enabled)
+	if err := ws.Cfg.SetCompactMode(scope, enabled); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
@@ -66,7 +169,11 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.SetProviderAPIKey(scope, providerID, apiKey)
+	if err := ws.Cfg.SetProviderAPIKey(scope, providerID, apiKey); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
@@ -76,6 +183,9 @@ func (b *Backend) ImportCopilot(workspaceID string) (*oauth.Token, bool, error) 
 		return nil, false, err
 	}
 	token, ok := ws.Cfg.ImportCopilot()
+	if ok {
+		publishConfigChanged(ws)
+	}
 	return token, ok, nil
 }
 
@@ -85,7 +195,11 @@ func (b *Backend) RefreshOAuthToken(ctx context.Context, workspaceID string, sco
 	if err != nil {
 		return err
 	}
-	return ws.Cfg.RefreshOAuthToken(ctx, scope, providerID)
+	if err := ws.Cfg.RefreshOAuthToken(ctx, scope, providerID); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // ProjectNeedsInitialization checks whether the project in this
@@ -104,7 +218,11 @@ func (b *Backend) MarkProjectInitialized(workspaceID string) error {
 	if err != nil {
 		return err
 	}
-	return config.MarkProjectInitialized(ws.Cfg)
+	if err := config.MarkProjectInitialized(ws.Cfg); err != nil {
+		return err
+	}
+	publishConfigChanged(ws)
+	return nil
 }
 
 // InitializePrompt builds the initialization prompt for the workspace.
@@ -114,6 +232,50 @@ func (b *Backend) InitializePrompt(workspaceID string) (string, error) {
 		return "", err
 	}
 	return agent.InitializePrompt(ws.Cfg)
+}
+
+// ReadSkill reads a skill's content by ID.
+func (b *Backend) ReadSkill(ctx context.Context, workspaceID, skillID string) ([]byte, proto.SkillReadResult, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, proto.SkillReadResult{}, err
+	}
+
+	mgr := ws.Skills
+	content, result, err := skills.ReadContent(
+		mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir(), skillID,
+	)
+	if err != nil {
+		return nil, proto.SkillReadResult{}, err
+	}
+	return content, proto.SkillReadResult{
+		Name:        result.Name,
+		Description: result.Description,
+		Source:      string(result.Source),
+		Builtin:     result.Builtin,
+	}, nil
+}
+
+// ListSkills returns the effective visible skills for a workspace.
+func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	mgr := ws.Skills
+	entries := skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir())
+	result := make([]proto.SkillInfo, len(entries))
+	for i, entry := range entries {
+		result[i] = proto.SkillInfo{
+			ID:            entry.ID,
+			Name:          entry.Name,
+			Description:   entry.Description,
+			Label:         entry.Label,
+			Source:        string(entry.Source),
+			UserInvocable: entry.UserInvocable,
+		}
+	}
+	return result, nil
 }
 
 // EnableDockerMCP validates Docker MCP availability, stages the
@@ -141,6 +303,7 @@ func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
 
+	publishConfigChanged(ws)
 	return nil
 }
 
@@ -160,6 +323,7 @@ func (b *Backend) DisableDockerMCP(workspaceID string) error {
 		return err
 	}
 
+	publishConfigChanged(ws)
 	return nil
 }
 
@@ -171,6 +335,35 @@ func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string)
 	}
 	mcptools.RefreshTools(ctx, ws.Cfg, name)
 	return nil
+}
+
+// MCPAuthenticate initiates the OAuth flow for a named MCP server. The
+// browser and callback listener run in this (server) process, which for
+// the local daemon is the same machine as the user.
+func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return mcptools.AuthenticateMCP(ctx, ws.Cfg, name)
+}
+
+// MCPPendingAuth returns the MCP servers awaiting OAuth authorization.
+func (b *Backend) MCPPendingAuth(workspaceID string) []mcptools.PendingAuthServer {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil
+	}
+	return mcptools.PendingAuthMCPs(ws.Cfg)
+}
+
+// MCPAuthURL returns the current OAuth authorization URL for a named MCP
+// server, or empty if none is in progress.
+func (b *Backend) MCPAuthURL(workspaceID, name string) string {
+	if _, err := b.GetWorkspace(workspaceID); err != nil {
+		return ""
+	}
+	return mcptools.MCPAuthURL(name)
 }
 
 // ReadMCPResource reads a resource from a named MCP server.
@@ -202,13 +395,4 @@ func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[
 		return "", err
 	}
 	return commands.GetMCPPrompt(ws.Cfg, clientID, promptID, args)
-}
-
-// GetWorkingDir returns the working directory for a workspace.
-func (b *Backend) GetWorkingDir(workspaceID string) (string, error) {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return "", err
-	}
-	return ws.Cfg.WorkingDir(), nil
 }

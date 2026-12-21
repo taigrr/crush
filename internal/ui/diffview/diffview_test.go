@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/alecthomas/chroma/v2/styles"
-	"github.com/charmbracelet/crush/internal/ui/diffview"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/golden"
+	"github.com/taigrr/crush/internal/ui/diffview"
 )
 
 //go:embed testdata/TestDefault.before
@@ -340,10 +340,18 @@ func assertLineWidth(t *testing.T, expected int, output string) {
 	}
 }
 
-func assertHeight(t *testing.T, expected int, output string) {
-	output = strings.TrimSuffix(output, "\n")
-	lines := strings.Count(output, "\n") + 1
-	if lines != expected {
-		t.Errorf("expected output height to be == %d, got %d", expected, lines)
+func TestSharedHighlightCacheIdenticalOutput(t *testing.T) {
+	before := "package main\n\nfunc a() int { return 1 }\n// comment\n"
+	after := "package main\n\nfunc a() int { return 2 }\n// comment\n"
+	render := func() string {
+		return diffview.New().Before("x.go", before).After("x.go", after).
+			ChromaStyle(styles.Get("dracula")).Width(80).String()
+	}
+	first := render()
+	if second := render(); first != second {
+		t.Fatalf("cached render differs:\n%q\n%q", first, second)
+	}
+	if !strings.Contains(first, "\x1b[") {
+		t.Fatal("expected highlighted output")
 	}
 }

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,9 +13,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/server"
+	"github.com/google/uuid"
+	"github.com/taigrr/crush/internal/proto"
 )
 
 // DummyHost is used to satisfy the http.Client's requirement for a URL.
@@ -22,19 +22,14 @@ const DummyHost = "api.crush.localhost"
 
 // Client represents an RPC client connected to a Crush server.
 type Client struct {
-	h       *http.Client
-	path    string
-	network string
-	addr    string
-}
-
-// DefaultClient creates a new [Client] connected to the default server address.
-func DefaultClient(path string) (*Client, error) {
-	host, err := server.ParseHostURL(server.DefaultHost())
-	if err != nil {
-		return nil, err
-	}
-	return NewClient(path, host.Scheme, host.Host)
+	h        *http.Client
+	path     string
+	network  string
+	addr     string
+	clientID string
+	// nodeID routes every request through the attached server to another
+	// cluster node (see [Client.ForNode]). Empty means the attached server.
+	nodeID string
 }
 
 // NewClient creates a new [Client] connected to the server at the given
@@ -44,6 +39,7 @@ func NewClient(path, network, address string) (*Client, error) {
 	c.path = filepath.Clean(path)
 	c.network = network
 	c.addr = address
+	c.clientID = uuid.New().String()
 	p := &http.Protocols{}
 	p.SetHTTP1(true)
 	p.SetUnencryptedHTTP2(true)
@@ -65,9 +61,16 @@ func (c *Client) Path() string {
 	return c.path
 }
 
-// GetGlobalConfig retrieves the server's configuration.
-func (c *Client) GetGlobalConfig(ctx context.Context) (*config.Config, error) {
-	var cfg config.Config
+// ClientID returns the per-process client ID minted in [NewClient].
+// The server uses it as a presence/coordination handle.
+func (c *Client) ClientID() string {
+	return c.clientID
+}
+
+// GetGlobalConfig retrieves a redacted summary of the server's
+// configuration.
+func (c *Client) GetGlobalConfig(ctx context.Context) (*proto.ServerConfig, error) {
+	var cfg proto.ServerConfig
 	rsp, err := c.get(ctx, "/config", nil, nil)
 	if err != nil {
 		return nil, err
@@ -146,6 +149,56 @@ func (c *Client) dialer(ctx context.Context, network, address string) (net.Conn,
 	}
 }
 
+// checkResponse closes rsp and reports a transport error or a non-200
+// status as an error wrapped with op.
+func checkResponse(rsp *http.Response, err error, op string) error {
+	if err != nil {
+		return fmt.Errorf("failed to %s: %w", op, err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp, op)
+}
+
+// decodeResponse is checkResponse followed by decoding the JSON body into T.
+func decodeResponse[T any](rsp *http.Response, err error, op string) (T, error) {
+	var v T
+	if err != nil {
+		return v, fmt.Errorf("failed to %s: %w", op, err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp, op); err != nil {
+		return v, err
+	}
+	if err := json.NewDecoder(rsp.Body).Decode(&v); err != nil {
+		return v, fmt.Errorf("failed to %s: decode response: %w", op, err)
+	}
+	return v, nil
+}
+
+// jsonHeader returns a fresh header set for a JSON request body.
+func jsonHeader() http.Header {
+	return http.Header{"Content-Type": []string{"application/json"}}
+}
+
+// clientQuery returns query values carrying this client's ID.
+func (c *Client) clientQuery() url.Values {
+	return url.Values{"client_id": []string{c.clientID}}
+}
+
+// ErrNotFound is wrapped by errors for 404 responses, e.g. a workspace the
+// server no longer has after a restart.
+var ErrNotFound = errors.New("not found")
+
+func checkStatus(rsp *http.Response, op string) error {
+	if rsp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("failed to %s: %w (status code %d)", op, ErrNotFound, rsp.StatusCode)
+	}
+	if rsp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to %s: status code %d", op, rsp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) get(ctx context.Context, path string, query url.Values, headers http.Header) (*http.Response, error) {
 	return c.sendReq(ctx, http.MethodGet, path, query, nil, headers)
 }
@@ -164,7 +217,7 @@ func (c *Client) put(ctx context.Context, path string, query url.Values, body io
 
 func (c *Client) sendReq(ctx context.Context, method, path string, query url.Values, body io.Reader, headers http.Header) (*http.Response, error) {
 	url := (&url.URL{
-		Path:     stdpath.Join("/v1", path),
+		Path:     c.apiPath(path),
 		RawQuery: query.Encode(),
 	}).String()
 	req, err := c.buildReq(ctx, method, url, body, headers)
@@ -202,3 +255,26 @@ func (c *Client) buildReq(ctx context.Context, method, url string, body io.Reade
 
 	return r, nil
 }
+
+// apiPath maps an API-relative path to the URL path, routing through the
+// node proxy when the client targets another cluster node.
+func (c *Client) apiPath(path string) string {
+	p := stdpath.Join("/v1", path)
+	if c.nodeID == "" {
+		return p
+	}
+	return "/v1/nodes/" + url.PathEscape(c.nodeID) + p
+}
+
+// ForNode returns a client that talks to cluster node nodeID through the
+// attached server. It shares the transport and client ID with c. An
+// empty nodeID returns a client for the attached server itself.
+func (c *Client) ForNode(nodeID string) *Client {
+	nc := *c
+	nc.nodeID = nodeID
+	return &nc
+}
+
+// NodeID returns the cluster node this client targets ("" = attached
+// server).
+func (c *Client) NodeID() string { return c.nodeID }

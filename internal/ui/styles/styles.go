@@ -13,7 +13,7 @@ import (
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
-	"github.com/charmbracelet/crush/internal/ui/diffview"
+	"github.com/taigrr/crush/internal/ui/diffview"
 )
 
 const (
@@ -24,6 +24,8 @@ const (
 	HypercreditIcon string = "◆"
 
 	ArrowRightIcon string = "→"
+
+	FavoriteIcon string = "★"
 
 	ToolPending string = "●"
 	ToolSuccess string = "✓"
@@ -43,6 +45,7 @@ const (
 
 	ImageIcon string = "■"
 	TextIcon  string = "≡"
+	SkillIcon string = "▲"
 
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
@@ -51,6 +54,10 @@ const (
 	LSPWarningIcon string = "W"
 	LSPInfoIcon    string = "I"
 	LSPHintIcon    string = "H"
+
+	GitBranchIcon string = "⎇"
+	WrenchIcon    string = "⚙"
+	FolderIcon    string = "⌂"
 )
 
 const (
@@ -113,11 +120,17 @@ type Styles struct {
 	Editor struct {
 		Textarea textarea.Styles
 
-		// Normal mode prompt (default "::: ").
-		PromptNormalFocused lipgloss.Style
-		PromptNormalBlurred lipgloss.Style
+		// Normal mode prompt first-line icon ("> ") and continuation ("::: ").
+		PromptNormalIconFocused lipgloss.Style
+		PromptNormalIconBlurred lipgloss.Style
+		PromptNormalFocused     lipgloss.Style
+		PromptNormalBlurred     lipgloss.Style
 
-		// YOLO mode prompt (" ! " icon + ":::" dots).
+		// Bang mode prompt ("! ") for inputs starting with "!".
+		PromptBangIconFocused lipgloss.Style
+		PromptBangIconBlurred lipgloss.Style
+
+		// YOLO mode prompt (" $ " icon + ":::" dots).
 		PromptYoloIconFocused lipgloss.Style
 		PromptYoloIconBlurred lipgloss.Style
 		PromptYoloDotsFocused lipgloss.Style
@@ -183,16 +196,17 @@ type Styles struct {
 
 	// ModelInfo (model name, provider, reasoning, token/cost summary)
 	ModelInfo struct {
-		Icon             lipgloss.Style // Model icon (◇)
-		Name             lipgloss.Style // Model name text
-		Provider         lipgloss.Style // "via <provider>" text
-		ProviderFallback lipgloss.Style // Provider on its own second line
-		Reasoning        lipgloss.Style // Reasoning effort text
-		TokenCount       lipgloss.Style // "(42K)" token count
-		TokenPercentage  lipgloss.Style // "42%" percent of context window
-		Cost             lipgloss.Style // "$0.42" cost readout
-		HypercreditIcon  lipgloss.Style // Hypercredit icon (◆)
-		HypercreditText  lipgloss.Style // Remaining Hypercredits text
+		Icon                 lipgloss.Style // Model icon (◇)
+		Name                 lipgloss.Style // Model name text
+		Provider             lipgloss.Style // "via <provider>" text
+		ProviderFallback     lipgloss.Style // Provider on its own second line
+		Reasoning            lipgloss.Style // Reasoning effort text
+		TokenCount           lipgloss.Style // "(42K)" token count
+		TokenPercentage      lipgloss.Style // "42%" percent of context window
+		EstimatedUsagePrefix lipgloss.Style // "~" prefix for estimated usage
+		Cost                 lipgloss.Style // "$0.42" cost readout
+		HypercreditIcon      lipgloss.Style // Hypercredit icon (◆)
+		HypercreditText      lipgloss.Style // Remaining Hypercredits text
 	}
 
 	// Resource styles the LSP/MCP/skills sidebar lists: their heading,
@@ -204,7 +218,9 @@ type Styles struct {
 		OfflineIcon     lipgloss.Style // Offline/unstarted/stopped status icon
 		DisabledIcon    lipgloss.Style // Disabled status icon
 		BusyIcon        lipgloss.Style // Busy/starting status icon
+		ScheduledIcon   lipgloss.Style // Session with an active loop or cron wake-up
 		ErrorIcon       lipgloss.Style // Error status icon
+		WarningIcon     lipgloss.Style // Warning status icon
 		OnlineIcon      lipgloss.Style // Online/ready status icon
 		AdditionalText  lipgloss.Style // "None" and "…and N more" text
 		CapabilityCount lipgloss.Style // "N tools" / "N prompts" / "N resources"
@@ -289,6 +305,10 @@ type Styles struct {
 		// Error styles
 		ErrorTag     lipgloss.Style // ERROR tag
 		ErrorMessage lipgloss.Style // Error message text
+
+		// Warning styles (used for permission denied)
+		WarnTag     lipgloss.Style // WARN tag
+		WarnMessage lipgloss.Style // Warning message text
 
 		// Diff styles
 		DiffTruncation lipgloss.Style // Diff truncation message with padding
@@ -467,6 +487,17 @@ type Styles struct {
 			RenamingTitleGradientToColor   color.Color
 			RenamingPlaceholder            lipgloss.Style
 
+			// styles for when we are in archive mode
+			ArchivingView                   lipgloss.Style
+			ArchivingItemFocused            lipgloss.Style
+			ArchivingItemBlurred            lipgloss.Style
+			ArchivingTitle                  lipgloss.Style
+			ArchivingMessage                lipgloss.Style
+			ArchivingTitleGradientFromColor color.Color
+			ArchivingTitleGradientToColor   color.Color
+
+			SeparatorStyle lipgloss.Style // Style for section separators
+
 			InfoBlurred lipgloss.Style // Timestamp text on unfocused session items
 			InfoFocused lipgloss.Style // Timestamp text on the focused session item
 		}
@@ -501,6 +532,7 @@ type Styles struct {
 		Normal   lipgloss.Style
 		Image    lipgloss.Style
 		Text     lipgloss.Style
+		Skill    lipgloss.Style
 		Deleting lipgloss.Style
 	}
 

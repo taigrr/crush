@@ -18,12 +18,22 @@ type PayloadType = string
 const (
 	PayloadTypeLSPEvent               PayloadType = "lsp_event"
 	PayloadTypeMCPEvent               PayloadType = "mcp_event"
+	PayloadTypeSkillEvent             PayloadType = "skill_event"
 	PayloadTypePermissionRequest      PayloadType = "permission_request"
 	PayloadTypePermissionNotification PayloadType = "permission_notification"
+	PayloadTypeQuestionRequest        PayloadType = "question_request"
+	PayloadTypeQuestionNotification   PayloadType = "question_notification"
 	PayloadTypeMessage                PayloadType = "message"
-	PayloadTypeSession                PayloadType = "session"
-	PayloadTypeFile                   PayloadType = "file"
-	PayloadTypeAgentEvent             PayloadType = "agent_event"
+	// PayloadTypeMessageDelta carries a [proto.MessageDelta] (wire 2).
+	PayloadTypeMessageDelta   PayloadType = "message_delta"
+	PayloadTypeSession        PayloadType = "session"
+	PayloadTypeFile           PayloadType = "file"
+	PayloadTypeAgentEvent     PayloadType = "agent_event"
+	PayloadTypeSkillsEvent    PayloadType = "skills_event"
+	PayloadTypeConfigChanged  PayloadType = "config_changed"
+	PayloadTypeRunComplete    PayloadType = "run_complete"
+	PayloadTypeForkProgress   PayloadType = "fork_progress"
+	PayloadTypeAttentionEvent PayloadType = "attention_event"
 )
 
 // Payload wraps a discriminated JSON payload with a type tag.
@@ -48,7 +58,14 @@ type (
 	}
 
 	// Publisher can publish events of type T.
+	//
+	// Publish is best-effort and lossy under back-pressure;
+	// PublishMustDeliver applies the bounded-blocking semantics used
+	// for terminal events that must reach subscribers (finish, tool
+	// result, error, cancel, RunComplete). See [Broker.Publish] and
+	// [Broker.PublishMustDeliver].
 	Publisher[T any] interface {
 		Publish(EventType, T)
+		PublishMustDeliver(context.Context, EventType, T)
 	}
 )

@@ -9,12 +9,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	"github.com/taigrr/fantasy"
 )
 
 const CrushLogsToolName = "crush_logs"
@@ -182,15 +182,15 @@ func readLastLines(filePath string, n int) ([]map[string]any, error) {
 		}
 
 		// Parse lines from end to start to get most recent first.
-		for i := len(lines) - 1; i >= 0; i-- {
-			if len(lines[i]) > maxLogLineSize {
+		for _, line := range slices.Backward(lines) {
+			if len(line) > maxLogLineSize {
 				// Skip oversized lines silently.
 				continue
 			}
 
 			// Try to parse as JSON.
 			var entry map[string]any
-			if err := json.Unmarshal(lines[i], &entry); err != nil {
+			if err := json.Unmarshal(line, &entry); err != nil {
 				// Skip malformed lines silently.
 				continue
 			}
@@ -287,7 +287,7 @@ func formatLogEntry(entry map[string]any) string {
 		for k := range extraFields {
 			keys = append(keys, k)
 		}
-		sort.Strings(keys)
+		slices.Sort(keys)
 
 		for _, k := range keys {
 			b.WriteByte(' ')

@@ -1,18 +1,19 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
 	"log/slog"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/fantasy"
 )
 
 type DiagnosticsParams struct {
@@ -35,7 +36,8 @@ func NewDiagnosticsTool(lspManager *lsp.Manager) fantasy.AgentTool {
 			notifyLSPs(ctx, lspManager, params.FilePath)
 			output := getDiagnostics(params.FilePath, lspManager)
 			return fantasy.NewTextResponse(output), nil
-		})
+		},
+	)
 }
 
 // openInLSPs ensures LSP servers are running and aware of the file, but does
@@ -52,12 +54,16 @@ func openInLSPs(
 
 	manager.Start(ctx, filepath)
 
+	var wg sync.WaitGroup
 	for client := range manager.Clients().Seq() {
 		if !client.HandlesFile(filepath) {
 			continue
 		}
-		_ = client.OpenFileOnDemand(ctx, filepath)
+		wg.Go(func() {
+			_ = client.OpenFileOnDemand(ctx, filepath)
+		})
 	}
+	wg.Wait()
 }
 
 // waitForLSPDiagnostics waits briefly for diagnostics publication after a file
@@ -183,24 +189,31 @@ func writeDiagnostics(output *strings.Builder, tag string, in []string) {
 	if len(in) == 0 {
 		return
 	}
-	output.WriteString("\n<" + tag + ">\n")
+	output.WriteString("\n<")
+	output.WriteString(tag)
+	output.WriteString(">\n")
 	if len(in) > 10 {
 		output.WriteString(strings.Join(in[:10], "\n"))
 		fmt.Fprintf(output, "\n... and %d more diagnostics", len(in)-10)
 	} else {
 		output.WriteString(strings.Join(in, "\n"))
 	}
-	output.WriteString("\n</" + tag + ">\n")
+	output.WriteString("\n</")
+	output.WriteString(tag)
+	output.WriteString(">\n")
 }
 
 func sortDiagnostics(in []string) []string {
-	sort.Slice(in, func(i, j int) bool {
-		iIsError := strings.HasPrefix(in[i], "Error")
-		jIsError := strings.HasPrefix(in[j], "Error")
-		if iIsError != jIsError {
-			return iIsError // Errors come first
+	slices.SortFunc(in, func(a, b string) int {
+		aIsError := strings.HasPrefix(a, "Error")
+		bIsError := strings.HasPrefix(b, "Error")
+		if aIsError != bIsError {
+			if aIsError {
+				return -1
+			}
+			return 1
 		}
-		return in[i] < in[j] // Then alphabetically
+		return cmp.Compare(a, b)
 	})
 	return in
 }

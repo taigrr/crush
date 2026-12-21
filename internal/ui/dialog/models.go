@@ -3,17 +3,19 @@ package dialog
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/util"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/util"
 )
 
 // ModelType represents the type of model to select.
@@ -169,20 +171,10 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			return ActionClose{}
 		case key.Matches(msg, m.keyMap.Previous):
 			m.list.Focus()
-			if m.list.IsSelectedFirst() {
-				m.list.SelectLast()
-			} else {
-				m.list.SelectPrev()
-			}
-			m.list.ScrollToSelected()
+			selectPrevWrap(m.list)
 		case key.Matches(msg, m.keyMap.Next):
 			m.list.Focus()
-			if m.list.IsSelectedLast() {
-				m.list.SelectFirst()
-			} else {
-				m.list.SelectNext()
-			}
-			m.list.ScrollToSelected()
+			selectNextWrap(m.list)
 		case key.Matches(msg, m.keyMap.Select, m.keyMap.Edit):
 			selectedItem := m.list.SelectedItem()
 			if selectedItem == nil {
@@ -259,14 +251,16 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width := max(0, min(defaultModelsDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
 	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
+	heightOffset := filterDialogChromeHeight(t)
 
 	m.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1)) // (1) cursor padding
-	m.list.SetSize(innerWidth, height-heightOffset)
 	m.help.SetWidth(innerWidth)
+
+	listHeight := height - heightOffset
+	m.list.SetSize(innerWidth, listHeight)
+	listTotalHeight := m.list.TotalHeight()
+	listWidth := max(0, innerWidth-3) // Reserve space for scrollbar.
+	m.list.SetSize(listWidth, listHeight)
 
 	rc := NewRenderContext(t, width)
 	rc.Title = "Switch Model"
@@ -281,6 +275,10 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	rc.AddPart(inputView)
 
 	listView := t.Dialog.List.Height(m.list.Height()).Render(m.list.Render())
+	scrollbar := common.Scrollbar(t, listHeight, listTotalHeight, listHeight+1, m.list.Offset())
+	if scrollbar != "" {
+		listView = lipgloss.JoinHorizontal(lipgloss.Top, listView, scrollbar)
+	}
 	rc.AddPart(listView)
 
 	rc.Help = m.help.View(m)
@@ -351,7 +349,7 @@ func (m *Models) setProviderItems() error {
 	recentItems := cfg.RecentModels[selectedType]
 
 	// Track providers already added to avoid duplicates
-	addedProviders := make(map[string]bool)
+	addedProviders := make(map[string]struct{})
 
 	// Get a list of known providers to compare against
 	knownProviders, err := config.Providers(cfg)
@@ -381,16 +379,12 @@ func (m *Models) setProviderItems() error {
 			// Add this unknown provider to the list
 			name := cmp.Or(p.Name, id)
 
-			addedProviders[id] = true
+			addedProviders[id] = struct{}{}
 
 			group := NewModelGroup(t, name, true)
-			for _, model := range p.Models {
-				item := NewModelItem(t, provider, model, m.modelType, false)
-				group.AppendItems(item)
-				itemsMap[item.ID()] = item
-				if model.ID == currentModel.Model && string(provider.ID) == currentModel.Provider {
-					selectedItemID = item.ID()
-				}
+			selected := appendModelItems(t, &group, provider, p.Models, m.modelType, currentModel, itemsMap)
+			if selected != "" {
+				selectedItemID = selected
 			}
 			if len(group.Items) > 0 {
 				groups = append(groups, group)
@@ -398,23 +392,11 @@ func (m *Models) setProviderItems() error {
 		}
 	}
 
-	// Move "Charm Hyper" to first position.
-	// (But still after recent models and custom providers).
-	slices.SortStableFunc(m.providers, func(a, b catwalk.Provider) int {
-		switch {
-		case a.ID == "hyper":
-			return -1
-		case b.ID == "hyper":
-			return 1
-		default:
-			return 0
-		}
-	})
-
-	// Now add known providers from the predefined list
+	// Now add known providers from the predefined list.
+	// Providers already has Hyper at the front of the list.
 	for _, provider := range m.providers {
 		providerID := string(provider.ID)
-		if addedProviders[providerID] {
+		if _, ok := addedProviders[providerID]; ok {
 			continue
 		}
 
@@ -449,13 +431,9 @@ func (m *Models) setProviderItems() error {
 		name := cmp.Or(displayProvider.Name, providerID)
 
 		group := NewModelGroup(t, name, providerConfigured)
-		for _, model := range displayProvider.Models {
-			item := NewModelItem(t, provider, model, m.modelType, false)
-			group.AppendItems(item)
-			itemsMap[item.ID()] = item
-			if model.ID == currentModel.Model && string(provider.ID) == currentModel.Provider {
-				selectedItemID = item.ID()
-			}
+		selected := appendModelItems(t, &group, provider, displayProvider.Models, m.modelType, currentModel, itemsMap)
+		if selected != "" {
+			selectedItemID = selected
 		}
 
 		groups = append(groups, group)
@@ -484,10 +462,14 @@ func (m *Models) setProviderItems() error {
 		}
 
 		if len(validRecentItems) != len(recentItems) {
-			// FIXME: Does this need to be here? Is it mutating the config during a read?
-			if err := m.com.Workspace.SetConfigField(config.ScopeGlobal, fmt.Sprintf("recent_models.%s", selectedType), validRecentItems); err != nil {
-				return fmt.Errorf("failed to update recent models: %w", err)
-			}
+			// Prune stale recent models in the background: building the
+			// list must not wait on a (possibly remote) config write.
+			ws, key := m.com.Workspace, fmt.Sprintf("recent_models.%s", selectedType)
+			go func() {
+				if err := ws.SetConfigField(config.ScopeGlobal, key, validRecentItems); err != nil {
+					slog.Warn("Failed to prune recent models", "error", err)
+				}
+			}()
 		}
 
 		if len(recentGroup.Items) > 0 {
@@ -498,7 +480,11 @@ func (m *Models) setProviderItems() error {
 	// Set model groups in the list.
 	m.list.SetGroups(groups...)
 	m.list.SetSelectedItem(selectedItemID)
-	m.list.ScrollToTop()
+	if selectedItemID != "" {
+		m.list.ScrollToSelected()
+	} else {
+		m.list.ScrollToTop()
+	}
 
 	// Update placeholder based on model type
 	if !m.isOnboarding {

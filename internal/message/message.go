@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/google/uuid"
+	"github.com/taigrr/crush/internal/db"
+	"github.com/taigrr/crush/internal/pubsub"
 )
 
 // defaultUpdateDebounce is the default debounce window for [Service.Update].
@@ -46,11 +46,15 @@ type CreateMessageParams struct {
 type Service interface {
 	pubsub.Subscriber[Message]
 	Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error)
+	// CreateSilent creates a message without publishing a pubsub event.
+	// Use for bulk operations like fork where UI will reload messages from DB.
+	CreateSilent(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error)
 	Update(ctx context.Context, message Message) error
 	Get(ctx context.Context, id string) (Message, error)
 	List(ctx context.Context, sessionID string) ([]Message, error)
 	ListUserMessages(ctx context.Context, sessionID string) ([]Message, error)
 	ListAllUserMessages(ctx context.Context) ([]Message, error)
+	ListAllMessages(ctx context.Context) ([]Message, error)
 	Delete(ctx context.Context, id string) error
 	DeleteSessionMessages(ctx context.Context, sessionID string) error
 
@@ -160,12 +164,27 @@ func (s *service) Delete(ctx context.Context, id string) error {
 }
 
 func (s *service) Create(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
+	message, err := s.createMessage(ctx, sessionID, params)
+	if err != nil {
+		return Message{}, err
+	}
+	// Clone the message before publishing to avoid race conditions with
+	// concurrent modifications to the Parts slice.
+	s.Publish(pubsub.CreatedEvent, message.Clone())
+	return message, nil
+}
+
+func (s *service) CreateSilent(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
+	return s.createMessage(ctx, sessionID, params)
+}
+
+func (s *service) createMessage(ctx context.Context, sessionID string, params CreateMessageParams) (Message, error) {
 	if params.Role != Assistant {
 		params.Parts = append(params.Parts, Finish{
 			Reason: "stop",
 		})
 	}
-	partsJSON, err := marshalParts(params.Parts)
+	partsJSON, err := MarshalParts(params.Parts)
 	if err != nil {
 		return Message{}, err
 	}
@@ -185,14 +204,7 @@ func (s *service) Create(ctx context.Context, sessionID string, params CreateMes
 	if err != nil {
 		return Message{}, err
 	}
-	message, err := s.fromDBItem(dbMessage)
-	if err != nil {
-		return Message{}, err
-	}
-	// Clone the message before publishing to avoid race conditions with
-	// concurrent modifications to the Parts slice.
-	s.Publish(pubsub.CreatedEvent, message.Clone())
-	return message, nil
+	return s.fromDBItem(dbMessage)
 }
 
 func (s *service) DeleteSessionMessages(ctx context.Context, sessionID string) error {
@@ -353,6 +365,10 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		s.mu.Unlock()
 
 		err := s.write(ctx, snap)
+		// The row's updated_at is stamped by SQL; stamp the published
+		// copy the same way so streamed updates and fetched messages
+		// agree on which is newer.
+		snap.UpdatedAt = time.Now().Unix()
 
 		s.mu.Lock()
 		p.flushing = false
@@ -391,7 +407,7 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 // write performs the unguarded SQL write + UpdatedAt stamp. Caller
 // owns publishing.
 func (s *service) write(ctx context.Context, msg Message) error {
-	parts, err := marshalParts(msg.Parts)
+	parts, err := MarshalParts(msg.Parts)
 	if err != nil {
 		return err
 	}
@@ -498,8 +514,23 @@ func (s *service) ListAllUserMessages(ctx context.Context) ([]Message, error) {
 	return messages, nil
 }
 
+func (s *service) ListAllMessages(ctx context.Context) ([]Message, error) {
+	dbMessages, err := s.q.ListAllMessages(ctx)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]Message, len(dbMessages))
+	for i, dbMessage := range dbMessages {
+		messages[i], err = s.fromDBItem(dbMessage)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return messages, nil
+}
+
 func (s *service) fromDBItem(item db.Message) (Message, error) {
-	parts, err := unmarshalParts([]byte(item.Parts))
+	parts, err := UnmarshalParts([]byte(item.Parts))
 	if err != nil {
 		return Message{}, err
 	}
@@ -521,6 +552,7 @@ type partType string
 const (
 	reasoningType  partType = "reasoning"
 	textType       partType = "text"
+	swarmType      partType = "swarm_message"
 	imageURLType   partType = "image_url"
 	binaryType     partType = "binary"
 	toolCallType   partType = "tool_call"
@@ -533,7 +565,7 @@ type partWrapper struct {
 	Data ContentPart `json:"data"`
 }
 
-func marshalParts(parts []ContentPart) ([]byte, error) {
+func MarshalParts(parts []ContentPart) ([]byte, error) {
 	wrappedParts := make([]partWrapper, len(parts))
 
 	for i, part := range parts {
@@ -544,6 +576,8 @@ func marshalParts(parts []ContentPart) ([]byte, error) {
 			typ = reasoningType
 		case TextContent:
 			typ = textType
+		case SwarmMessage:
+			typ = swarmType
 		case ImageURLContent:
 			typ = imageURLType
 		case BinaryContent:
@@ -566,25 +600,19 @@ func marshalParts(parts []ContentPart) ([]byte, error) {
 	return json.Marshal(wrappedParts)
 }
 
-func unmarshalParts(data []byte) ([]ContentPart, error) {
-	temp := []json.RawMessage{}
+func UnmarshalParts(data []byte) ([]ContentPart, error) {
+	var temp []struct {
+		Type partType        `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
 
 	if err := json.Unmarshal(data, &temp); err != nil {
 		return nil, err
 	}
 
-	parts := make([]ContentPart, 0)
+	parts := make([]ContentPart, 0, len(temp))
 
-	for _, rawPart := range temp {
-		var wrapper struct {
-			Type partType        `json:"type"`
-			Data json.RawMessage `json:"data"`
-		}
-
-		if err := json.Unmarshal(rawPart, &wrapper); err != nil {
-			return nil, err
-		}
-
+	for _, wrapper := range temp {
 		switch wrapper.Type {
 		case reasoningType:
 			part := ReasoningContent{}
@@ -594,6 +622,12 @@ func unmarshalParts(data []byte) ([]ContentPart, error) {
 			parts = append(parts, part)
 		case textType:
 			part := TextContent{}
+			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
+				return nil, err
+			}
+			parts = append(parts, part)
+		case swarmType:
+			part := SwarmMessage{}
 			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
 				return nil, err
 			}

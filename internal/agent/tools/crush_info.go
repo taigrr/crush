@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/crush/internal/skills"
+	"github.com/taigrr/fantasy"
 )
 
 const CrushInfoToolName = "crush_info"
@@ -33,7 +33,8 @@ func NewCrushInfoTool(
 		crushInfoDescription,
 		func(ctx context.Context, _ CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			return fantasy.NewTextResponse(buildCrushInfo(cfg, lspManager, allSkills, activeSkills, skillTracker)), nil
-		})
+		},
+	)
 }
 
 func buildCrushInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills []*skills.Skill, activeSkills []*skills.Skill, skillTracker *skills.Tracker) string {
@@ -43,6 +44,7 @@ func buildCrushInfo(cfg *config.ConfigStore, lspManager *lsp.Manager, allSkills 
 	writeConfigStaleness(&b, cfg)
 	writeModels(&b, cfg)
 	writeProviders(&b, cfg)
+	writeModelCatalog(&b, cfg)
 	writeLSP(&b, lspManager, cfg)
 	writeMCP(&b, mcp.GetStates(), cfg)
 	writeSkills(&b, allSkills, activeSkills, skillTracker, cfg)
@@ -59,7 +61,8 @@ func writeConfigFiles(b *strings.Builder, cfg *config.ConfigStore) {
 	b.WriteString("[config_files]\n")
 	paths := cfg.LoadedPaths()
 	for _, p := range paths {
-		b.WriteString(p + "\n")
+		b.WriteString(p)
+		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 }
@@ -100,12 +103,77 @@ func writeModels(b *strings.Builder, cfg *config.ConfigStore) {
 		return
 	}
 	b.WriteString("[model]\n")
-	for _, typ := range []config.SelectedModelType{config.SelectedModelTypeLarge, config.SelectedModelTypeSmall} {
+	order := []config.SelectedModelType{config.SelectedModelTypeLarge, config.SelectedModelTypeSmall, config.SelectedModelTypeWorker}
+	order = append(order, c.ModelRoles()...)
+	for _, typ := range order {
 		m, ok := c.Models[typ]
 		if !ok {
 			continue
 		}
-		fmt.Fprintf(b, "%s = %s (%s)\n", typ, m.Model, m.Provider)
+		line := fmt.Sprintf("%s = %s (%s)", typ, m.Model, m.Provider)
+		if m.ReasoningEffort != "" {
+			line += fmt.Sprintf(" effort=%s", m.ReasoningEffort)
+		}
+		b.WriteString(line)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+}
+
+// writeModelCatalog lists every model the agent may delegate to via the
+// `model` parameter on agent/review/swarm, one per line as provider/model,
+// so the model can pick a delegate without
+// guessing ids. Disabled providers are skipped.
+func writeModelCatalog(b *strings.Builder, cfg *config.ConfigStore) {
+	c := cfg.Config()
+	// Only list providers that a configured role (large/small/worker/
+	// custom) already points at: those are the ones the user has set up
+	// and can actually delegate to. Dumping every enabled provider's full
+	// catalog (openrouter alone is hundreds of models) would bloat every
+	// crush_info call with tokens the model rarely needs.
+	roleProviders := map[string]bool{}
+	for _, sel := range c.Models {
+		if sel.Provider != "" {
+			roleProviders[sel.Provider] = true
+		}
+	}
+	type entry struct {
+		ref, name string
+		reason    bool
+	}
+	var entries []entry
+	for id, pc := range c.Providers.Seq2() {
+		if pc.Disable || !roleProviders[id] {
+			continue
+		}
+		for _, m := range pc.Models {
+			if m.ID == "" {
+				continue
+			}
+			entries = append(entries, entry{ref: id + "/" + m.ID, name: m.Name, reason: m.CanReason})
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.ref, b.ref) })
+	b.WriteString("[model_catalog]\n")
+	b.WriteString("# models on providers referenced by a role; usable as the `model` param on agent/review/swarm (or by role name from [model])\n")
+	const maxCatalogLines = 40
+	for i, e := range entries {
+		if i == maxCatalogLines {
+			fmt.Fprintf(b, "# ... %d more (use provider/model ids directly)\n", len(entries)-maxCatalogLines)
+			break
+		}
+		line := e.ref
+		if e.name != "" && e.name != e.ref {
+			line += " = " + e.name
+		}
+		if e.reason {
+			line += " (reasoning)"
+		}
+		b.WriteString(line)
+		b.WriteString("\n")
 	}
 	b.WriteString("\n")
 }
@@ -170,10 +238,10 @@ func writeLSP(b *strings.Builder, lspManager *lsp.Manager, cfg *config.ConfigSto
 	// Write configured but not running LSP servers
 	c := cfg.Config()
 	if len(c.LSP) > 0 {
-		runtimeNames := make(map[string]bool)
+		runtimeNames := make(map[string]struct{})
 		if lspManager != nil {
 			for name := range lspManager.Clients().Seq2() {
-				runtimeNames[name] = true
+				runtimeNames[name] = struct{}{}
 			}
 		}
 
@@ -184,7 +252,7 @@ func writeLSP(b *strings.Builder, lspManager *lsp.Manager, cfg *config.ConfigSto
 		var entries []configuredEntry
 		for name, lspCfg := range c.LSP {
 			// Skip if already in runtime
-			if runtimeNames[name] {
+			if _, ok := runtimeNames[name]; ok {
 				continue
 			}
 			status := "not_started"
@@ -258,9 +326,9 @@ func writeMCP(b *strings.Builder, states map[string]mcp.ClientInfo, cfg *config.
 	// Write configured but not running MCP servers
 	c := cfg.Config()
 	if len(c.MCP) > 0 {
-		runtimeNames := make(map[string]bool)
+		runtimeNames := make(map[string]struct{})
 		for name := range states {
-			runtimeNames[name] = true
+			runtimeNames[name] = struct{}{}
 		}
 
 		type configuredEntry struct {
@@ -270,7 +338,7 @@ func writeMCP(b *strings.Builder, states map[string]mcp.ClientInfo, cfg *config.
 		var entries []configuredEntry
 		for name, mcpCfg := range c.MCP {
 			// Skip if already in runtime
-			if runtimeNames[name] {
+			if _, ok := runtimeNames[name]; ok {
 				continue
 			}
 			status := "not_started"
@@ -417,7 +485,6 @@ func writeAttribution(b *strings.Builder, cfg *config.ConfigStore) {
 		trailerStyle = config.TrailerStyleCoAuthoredBy
 	}
 	fmt.Fprintf(b, "trailer_style = %s\n", trailerStyle)
-	fmt.Fprintf(b, "generated_with = %v\n", c.Options.Attribution.GeneratedWith)
 	b.WriteString("\n")
 }
 
@@ -460,7 +527,8 @@ func writeHooks(b *strings.Builder, cfg *config.ConfigStore) {
 		if e.timeout > 0 && e.timeout != 30 {
 			line += fmt.Sprintf(" (timeout: %ds)", e.timeout)
 		}
-		b.WriteString(line + "\n")
+		b.WriteString(line)
+		b.WriteString("\n")
 	}
 
 	b.WriteString("\n")
@@ -474,6 +542,8 @@ func lspStateString(state lsp.ServerState) string {
 		return "starting"
 	case lsp.StateReady:
 		return "ready"
+	case lsp.StateWarn:
+		return "ready (warning: no root marker at workspace root)"
 	case lsp.StateError:
 		return "error"
 	case lsp.StateStopped:

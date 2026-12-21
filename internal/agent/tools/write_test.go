@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/fantasy"
 )
 
 type mockFileTrackerService struct{}
@@ -28,9 +28,9 @@ func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 	t.Parallel()
 
 	workingDir := t.TempDir()
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
 
-	tool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, workingDir)
+	tool := NewWriteTool(nil, &mockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, func(context.Context) string { return workingDir })
 
 	input, err := json.Marshal(WriteParams{FilePath: "empty.txt", Content: ""})
 	require.NoError(t, err)

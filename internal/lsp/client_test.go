@@ -6,16 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/env"
 )
 
 func TestClient(t *testing.T) {
-	ctx := context.Background()
-
 	// Create a simple config for testing
 	cfg := config.LSPConfig{
 		Command:   "$THE_CMD", // Use echo as a dummy command that won't fail
@@ -26,7 +24,7 @@ func TestClient(t *testing.T) {
 
 	// Test creating a powernap client - this will likely fail with echo
 	// but we can still test the basic structure
-	client, err := New(ctx, "test", cfg, config.NewShellVariableResolver(env.NewFromMap(map[string]string{
+	client, err := New("test", cfg, config.NewShellVariableResolver(env.NewFromMap(map[string]string{
 		"THE_CMD": "echo",
 	})), ".", false)
 	if err != nil {
@@ -75,7 +73,7 @@ func TestNew_ExpansionFailure_Args(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New(t.Context(), "test-args-fail", cfg, resolver, ".", false)
+	client, err := New("test-args-fail", cfg, resolver, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when args expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp args")
@@ -91,7 +89,7 @@ func TestNew_ExpansionFailure_Env(t *testing.T) {
 	}
 	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
 
-	client, err := New(t.Context(), "test-env-fail", cfg, resolver, ".", false)
+	client, err := New("test-env-fail", cfg, resolver, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when env expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp env")
@@ -105,9 +103,9 @@ func TestNilClient(t *testing.T) {
 	require.False(t, c.HandlesFile("/some/file.go"))
 	require.Equal(t, DiagnosticCounts{}, c.GetDiagnosticCounts())
 	require.Nil(t, c.GetDiagnostics())
-	require.Nil(t, c.OpenFileOnDemand(context.Background(), "/some/file.go"))
-	require.Nil(t, c.NotifyChange(context.Background(), "/some/file.go"))
-	c.WaitForDiagnostics(context.Background(), time.Second)
+	require.Nil(t, c.OpenFileOnDemand(t.Context(), "/some/file.go"))
+	require.Nil(t, c.NotifyChange(t.Context(), "/some/file.go"))
+	c.WaitForDiagnostics(t.Context(), time.Second)
 }
 
 func newTestClient() *Client {
@@ -200,5 +198,5 @@ func TestWaitForDiagnostics_NilClient(t *testing.T) {
 
 	var c *Client
 	// Should not panic.
-	c.WaitForDiagnostics(context.Background(), time.Second)
+	c.WaitForDiagnostics(t.Context(), time.Second)
 }

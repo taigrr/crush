@@ -1,33 +1,38 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/event"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/chat"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/charmtone"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
+	"github.com/taigrr/crush/internal/agent/tools"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/db"
+	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/projects"
+	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/sessionimport"
+	"github.com/taigrr/crush/internal/shell"
+	"github.com/taigrr/crush/internal/ui/chat"
+	"github.com/taigrr/crush/internal/ui/styles/themes"
 )
 
 var sessionCmd = &cobra.Command{
@@ -38,25 +43,29 @@ var sessionCmd = &cobra.Command{
 }
 
 var (
-	sessionListJSON   bool
-	sessionShowJSON   bool
-	sessionLastJSON   bool
-	sessionDeleteJSON bool
-	sessionRenameJSON bool
+	sessionListJSON     bool
+	sessionListAll      bool
+	sessionListArchived bool
+	sessionShowJSON     bool
+	sessionLastJSON     bool
+	sessionDeleteJSON   bool
+	sessionRenameJSON   bool
+	sessionImportJSON   bool
+	sessionImportFrom   string
 )
 
 var sessionListCmd = &cobra.Command{
 	Use:     "list",
 	Aliases: []string{"ls"},
 	Short:   "List all sessions",
-	Long:    "List all sessions. Use --json for machine-readable output.",
+	Long:    "List sessions for the current project. Use --all to list sessions across every known project, --archived to list archived sessions instead of active ones, and --json for machine-readable output.",
 	RunE:    runSessionList,
 }
 
 var sessionShowCmd = &cobra.Command{
 	Use:   "show <id>",
 	Short: "Show session details",
-	Long:  "Show session details. Use --json for machine-readable output. ID can be a UUID, full hash, or hash prefix.",
+	Long:  "Show session details. Use --json for machine-readable output. ID can be a UUID, UUID prefix, full hash, or hash prefix.",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runSessionShow,
 }
@@ -72,7 +81,7 @@ var sessionDeleteCmd = &cobra.Command{
 	Use:     "delete <id>",
 	Aliases: []string{"rm"},
 	Short:   "Delete a session",
-	Long:    "Delete a session by ID. Use --json for machine-readable output. ID can be a UUID, full hash, or hash prefix.",
+	Long:    "Delete a session by ID. Use --json for machine-readable output. ID can be a UUID, UUID prefix, full hash, or hash prefix.",
 	Args:    cobra.ExactArgs(1),
 	RunE:    runSessionDelete,
 }
@@ -80,45 +89,59 @@ var sessionDeleteCmd = &cobra.Command{
 var sessionRenameCmd = &cobra.Command{
 	Use:   "rename <id> <title>",
 	Short: "Rename a session",
-	Long:  "Rename a session by ID. Use --json for machine-readable output. ID can be a UUID, full hash, or hash prefix.",
+	Long:  "Rename a session by ID. Use --json for machine-readable output. ID can be a UUID, UUID prefix, full hash, or hash prefix.",
 	Args:  cobra.MinimumNArgs(2),
 	RunE:  runSessionRename,
 }
 
+var sessionImportCmd = &cobra.Command{
+	Use:   "import <path>",
+	Short: "Import an external coding-agent session",
+	Long:  "Import a Claude Code, Codex, Grok Build, or Pi session transcript. The format is detected automatically unless --from is provided.",
+	Args:  cobra.ExactArgs(1),
+	RunE:  runSessionImport,
+}
+
 func init() {
 	sessionListCmd.Flags().BoolVar(&sessionListJSON, "json", false, "output in JSON format")
+	sessionListCmd.Flags().BoolVarP(&sessionListAll, "all", "a", false, "list sessions across all known projects")
+	sessionListCmd.Flags().BoolVar(&sessionListArchived, "archived", false, "list archived sessions instead of active ones")
 	sessionShowCmd.Flags().BoolVar(&sessionShowJSON, "json", false, "output in JSON format")
 	sessionLastCmd.Flags().BoolVar(&sessionLastJSON, "json", false, "output in JSON format")
 	sessionDeleteCmd.Flags().BoolVar(&sessionDeleteJSON, "json", false, "output in JSON format")
 	sessionRenameCmd.Flags().BoolVar(&sessionRenameJSON, "json", false, "output in JSON format")
+	sessionImportCmd.Flags().BoolVar(&sessionImportJSON, "json", false, "output in JSON format")
+	sessionImportCmd.Flags().StringVar(&sessionImportFrom, "from", string(sessionimport.SourceAuto), "source format: auto, claude, codex, grok, or pi")
 	sessionCmd.AddCommand(sessionListCmd)
 	sessionCmd.AddCommand(sessionShowCmd)
 	sessionCmd.AddCommand(sessionLastCmd)
 	sessionCmd.AddCommand(sessionDeleteCmd)
 	sessionCmd.AddCommand(sessionRenameCmd)
+	sessionCmd.AddCommand(sessionImportCmd)
 }
 
 type sessionServices struct {
 	sessions session.Service
 	messages message.Service
 	cfg      *config.ConfigStore
+	database *sql.DB
 }
 
 func sessionSetup(cmd *cobra.Command) (context.Context, *sessionServices, func(), error) {
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	ctx := cmd.Context()
 
-	cfg, err := config.Init("", dataDir, false)
+	cwd, err := ResolveCwd(cmd)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cfg, err := config.Init(cwd, dataDir, false)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize config: %w", err)
 	}
 	if dataDir == "" {
 		dataDir = cfg.Config().Options.DataDirectory
 	}
-	if shouldEnableMetrics(cfg.Config()) {
-		event.Init()
-	}
-
 	conn, err := db.Connect(ctx, dataDir)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to connect to database: %w", err)
@@ -129,41 +152,91 @@ func sessionSetup(cmd *cobra.Command) (context.Context, *sessionServices, func()
 		sessions: session.NewService(queries, conn),
 		messages: message.NewService(queries),
 		cfg:      cfg,
+		database: conn,
 	}
-	return ctx, svc, func() { conn.Close() }, nil
+	return ctx, svc, func() { _ = db.Release(dataDir) }, nil
 }
 
-func runSessionList(cmd *cobra.Command, _ []string) error {
-	event.SetNonInteractive(true)
-
-	ctx, svc, cleanup, err := sessionSetup(cmd)
+func runSessionImport(cmd *cobra.Command, args []string) error {
+	c, ws, cleanup, err := connectToServer(cmd)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
-	event.SessionListed(sessionListJSON)
-
-	list, err := svc.sessions.List(ctx)
+	ctx := cmd.Context()
+	// The path is resolved on the client and parsed server-side, which
+	// assumes the server shares this filesystem (the local single-user
+	// case). Remote/containerized servers would not see this path.
+	path, err := filepath.Abs(args[0])
 	if err != nil {
-		return fmt.Errorf("failed to list sessions: %w", err)
+		return fmt.Errorf("failed to resolve session path: %w", err)
+	}
+	results, err := c.ImportSessions(ctx, ws.ID, []string{path}, sessionImportFrom)
+	if err != nil {
+		return fmt.Errorf("failed to import session: %w", err)
+	}
+	if len(results) == 0 {
+		return errors.New("import returned no result")
+	}
+	result := results[0]
+
+	out := cmd.OutOrStdout()
+	if sessionImportJSON {
+		encoder := json.NewEncoder(out)
+		encoder.SetEscapeHTML(false)
+		return encoder.Encode(result)
+	}
+	switch {
+	case result.Modified:
+		fmt.Fprintf(out, "Session modified in Crush since import; left unchanged: %s\n", session.HashID(result.ID)[:12])
+	case result.AlreadyExist:
+		fmt.Fprintf(out, "Session already imported: %s\n", session.HashID(result.ID)[:12])
+	default:
+		fmt.Fprintf(out, "Imported %d messages from %s as session %s\n", result.Imported, result.Source, session.HashID(result.ID)[:12])
+	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", warning)
+	}
+	return nil
+}
+
+func runSessionList(cmd *cobra.Command, _ []string) error {
+	var (
+		ctx  context.Context
+		list []listedSession
+	)
+	if sessionListAll {
+		ctx = cmd.Context()
+		var err error
+		list, err = collectAllSessions(ctx, cmd.ErrOrStderr(), sessionListArchived)
+		if err != nil {
+			return err
+		}
+	} else {
+		var (
+			svc     *sessionServices
+			cleanup func()
+			err     error
+		)
+		ctx, svc, cleanup, err = sessionSetup(cmd)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+
+		sessions, err := listSessions(ctx, svc.sessions, sessionListArchived)
+		if err != nil {
+			return fmt.Errorf("failed to list sessions: %w", err)
+		}
+		list = make([]listedSession, len(sessions))
+		for i, s := range sessions {
+			list[i] = listedSession{Session: s}
+		}
 	}
 
 	if sessionListJSON {
-		out := cmd.OutOrStdout()
-		output := make([]sessionJSON, len(list))
-		for i, s := range list {
-			output[i] = sessionJSON{
-				ID:       session.HashID(s.ID),
-				UUID:     s.ID,
-				Title:    s.Title,
-				Created:  time.Unix(s.CreatedAt, 0).Format(time.RFC3339),
-				Modified: time.Unix(s.UpdatedAt, 0).Format(time.RFC3339),
-			}
-		}
-		enc := json.NewEncoder(out)
-		enc.SetEscapeHTML(false)
-		return enc.Encode(output)
+		return writeSessionListJSON(cmd.OutOrStdout(), list)
 	}
 
 	w, cleanup, usingPager := sessionWriter(ctx, len(list))
@@ -171,21 +244,28 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 
 	hashStyle := lipgloss.NewStyle().Foreground(charmtone.Malibu)
 	dateStyle := lipgloss.NewStyle().Foreground(charmtone.Damson)
+	projectStyle := lipgloss.NewStyle().Foreground(charmtone.Squid)
 
 	width := sessionOutputWidth
 	if tw, _, err := term.GetSize(os.Stdout.Fd()); err == nil && tw > 0 {
 		width = tw
 	}
-	// 7 (hash) + 1 (space) + 25 (RFC3339 date) + 1 (space) = 34 chars prefix.
-	titleWidth := max(width-34, 10)
 
 	var writeErr error
 	for _, s := range list {
 		hash := session.HashID(s.ID)[:7]
 		date := time.Unix(s.CreatedAt, 0).Format(time.RFC3339)
 		title := strings.ReplaceAll(s.Title, "\n", " ")
-		title = ansi.Truncate(title, titleWidth, "…")
-		_, writeErr = fmt.Fprintln(w, hashStyle.Render(hash), dateStyle.Render(date), title)
+		// 7 (hash) + 1 (space) + 25 (RFC3339 date) + 1 (space) = 34 chars prefix.
+		titleWidth := max(width-34, 10)
+		if sessionListAll {
+			titleWidth = max(width-34-ansi.StringWidth(s.Project)-1, 10)
+			title = ansi.Truncate(title, titleWidth, "…")
+			_, writeErr = fmt.Fprintln(w, hashStyle.Render(hash), dateStyle.Render(date), projectStyle.Render(s.Project), title)
+		} else {
+			title = ansi.Truncate(title, titleWidth, "…")
+			_, writeErr = fmt.Fprintln(w, hashStyle.Render(hash), dateStyle.Render(date), title)
+		}
 		if writeErr != nil {
 			break
 		}
@@ -196,12 +276,101 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 	return writeErr
 }
 
+// listedSession is a session paired with the project root it belongs to.
+// Project is only set when listing across all known projects.
+type listedSession struct {
+	session.Session
+	Project string
+}
+
+func writeSessionListJSON(out io.Writer, list []listedSession) error {
+	output := make([]sessionJSON, len(list))
+	for i, s := range list {
+		output[i] = sessionJSON{
+			ID:       session.HashID(s.ID),
+			UUID:     s.ID,
+			Title:    s.Title,
+			Project:  s.Project,
+			Created:  time.Unix(s.CreatedAt, 0).Format(time.RFC3339),
+			Modified: time.Unix(s.UpdatedAt, 0).Format(time.RFC3339),
+		}
+		if s.ArchivedAt != 0 {
+			output[i].Archived = time.Unix(s.ArchivedAt, 0).Format(time.RFC3339)
+		}
+	}
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(output)
+}
+
+// collectAllSessions lists sessions from every project in the projects
+// registry, opening each project's database read-only. Projects whose
+// database is missing are skipped; unreadable ones produce a warning on
+// errOut. Results are sorted by most recently updated first.
+//
+// When archived is set, archived sessions are listed instead of active ones.
+func collectAllSessions(ctx context.Context, errOut io.Writer, archived bool) ([]listedSession, error) {
+	known, err := projects.List()
+	if err != nil {
+		return nil, fmt.Errorf("failed to load projects: %w", err)
+	}
+
+	var list []listedSession
+	seen := make(map[string]bool)
+	for _, p := range known {
+		if p.DataDir == "" {
+			continue
+		}
+		key := filepath.Clean(p.DataDir)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		sessions, err := listProjectSessions(ctx, p.DataDir, archived)
+		if err != nil {
+			fmt.Fprintf(errOut, "Warning: skipping %s: %v\n", p.Path, err)
+			continue
+		}
+		for _, s := range sessions {
+			list = append(list, listedSession{Session: s, Project: p.Path})
+		}
+	}
+
+	slices.SortStableFunc(list, func(a, b listedSession) int {
+		return cmp.Compare(b.UpdatedAt, a.UpdatedAt)
+	})
+	return list, nil
+}
+
+func listProjectSessions(ctx context.Context, dataDir string, archived bool) ([]session.Session, error) {
+	conn, err := db.OpenReadOnly(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, nil
+	}
+	defer conn.Close()
+	return listSessions(ctx, session.NewService(db.New(conn), conn), archived)
+}
+
+// listSessions lists active sessions, or archived ones when archived is set.
+func listSessions(ctx context.Context, svc session.Service, archived bool) ([]session.Session, error) {
+	if archived {
+		return svc.ListArchived(ctx)
+	}
+	return svc.List(ctx)
+}
+
 type sessionJSON struct {
 	ID       string `json:"id"`
 	UUID     string `json:"uuid"`
 	Title    string `json:"title"`
+	Project  string `json:"project,omitempty"`
 	Created  string `json:"created"`
 	Modified string `json:"modified"`
+	Archived string `json:"archived,omitempty"`
 }
 
 type sessionMutationResult struct {
@@ -210,32 +379,97 @@ type sessionMutationResult struct {
 	Title   string `json:"title"`
 	Deleted bool   `json:"deleted,omitempty"`
 	Renamed bool   `json:"renamed,omitempty"`
+	// Archived and Unarchived report archive state changes.
+	Archived   bool `json:"archived,omitempty"`
+	Unarchived bool `json:"unarchived,omitempty"`
 }
 
-// resolveSessionID resolves a session ID that can be a UUID, full hash, or hash prefix.
+// sessionScope selects which sessions [resolveSessionIDIn] considers.
+type sessionScope int
+
+const (
+	// sessionScopeAny matches active and archived sessions.
+	sessionScopeAny sessionScope = iota
+	// sessionScopeActive matches only sessions that are not archived.
+	sessionScopeActive
+	// sessionScopeArchived matches only archived sessions.
+	sessionScopeArchived
+)
+
+func (scope sessionScope) includes(sess session.Session) bool {
+	switch scope {
+	case sessionScopeActive:
+		return sess.ArchivedAt == 0
+	case sessionScopeArchived:
+		return sess.ArchivedAt != 0
+	default:
+		return true
+	}
+}
+
+func (scope sessionScope) candidates(ctx context.Context, svc session.Service) ([]session.Session, error) {
+	var out []session.Session
+	if scope != sessionScopeArchived {
+		active, err := svc.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, active...)
+	}
+	if scope != sessionScopeActive {
+		archived, err := svc.ListArchived(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, archived...)
+	}
+	return out, nil
+}
+
+func (scope sessionScope) notFound(id string) error {
+	switch scope {
+	case sessionScopeActive:
+		return fmt.Errorf("active session not found: %s", id)
+	case sessionScopeArchived:
+		return fmt.Errorf("archived session not found: %s", id)
+	default:
+		return fmt.Errorf("session not found: %s", id)
+	}
+}
+
+// resolveSessionID resolves a session ID that can be a UUID, UUID prefix,
+// full hash, or hash prefix, searching both active and archived sessions.
 // Returns an error if the prefix is ambiguous (matches multiple sessions).
 func resolveSessionID(ctx context.Context, svc session.Service, id string) (session.Session, error) {
+	return resolveSessionIDIn(ctx, svc, id, sessionScopeAny)
+}
+
+// resolveSessionIDIn is [resolveSessionID] restricted to the sessions
+// selected by scope.
+func resolveSessionIDIn(ctx context.Context, svc session.Service, id string, scope sessionScope) (session.Session, error) {
 	// Try direct UUID lookup first
 	if s, err := svc.Get(ctx, id); err == nil {
+		if !scope.includes(s) {
+			return session.Session{}, scope.notFound(id)
+		}
 		return s, nil
 	}
 
-	// List all sessions and check for hash matches
-	sessions, err := svc.List(ctx)
+	// List candidate sessions and check for hash matches
+	sessions, err := scope.candidates(ctx, svc)
 	if err != nil {
 		return session.Session{}, err
 	}
 
 	var matches []session.Session
 	for _, s := range sessions {
-		hash := session.HashID(s.ID)
-		if hash == id || strings.HasPrefix(hash, id) {
+		if session.MatchesRef(s.ID, id) {
 			matches = append(matches, s)
 		}
 	}
 
 	if len(matches) == 0 {
-		return session.Session{}, fmt.Errorf("session not found: %s", id)
+		return session.Session{}, scope.notFound(id)
 	}
 
 	if len(matches) == 1 {
@@ -258,15 +492,11 @@ func resolveSessionID(ctx context.Context, svc session.Service, id string) (sess
 }
 
 func runSessionShow(cmd *cobra.Command, args []string) error {
-	event.SetNonInteractive(true)
-
 	ctx, svc, cleanup, err := sessionSetup(cmd)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	event.SessionShown(sessionShowJSON)
 
 	sess, err := resolveSessionID(ctx, svc.sessions, args[0])
 	if err != nil {
@@ -286,15 +516,11 @@ func runSessionShow(cmd *cobra.Command, args []string) error {
 }
 
 func runSessionDelete(cmd *cobra.Command, args []string) error {
-	event.SetNonInteractive(true)
-
 	ctx, svc, cleanup, err := sessionSetup(cmd)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	event.SessionDeletedCommand(sessionDeleteJSON)
 
 	sess, err := resolveSessionID(ctx, svc.sessions, args[0])
 	if err != nil {
@@ -322,15 +548,11 @@ func runSessionDelete(cmd *cobra.Command, args []string) error {
 }
 
 func runSessionRename(cmd *cobra.Command, args []string) error {
-	event.SetNonInteractive(true)
-
 	ctx, svc, cleanup, err := sessionSetup(cmd)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	event.SessionRenamed(sessionRenameJSON)
 
 	sess, err := resolveSessionID(ctx, svc.sessions, args[0])
 	if err != nil {
@@ -359,15 +581,11 @@ func runSessionRename(cmd *cobra.Command, args []string) error {
 }
 
 func runSessionLast(cmd *cobra.Command, _ []string) error {
-	event.SetNonInteractive(true)
-
 	ctx, svc, cleanup, err := sessionSetup(cmd)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	event.SessionLastShown(sessionLastJSON)
 
 	list, err := svc.sessions.List(ctx)
 	if err != nil {
@@ -444,7 +662,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.ConfigStore, sess sessi
 	if cfg != nil {
 		providerID = cfg.Config().Models[config.SelectedModelTypeLarge].Provider
 	}
-	styles := styles.ThemeForProvider(providerID)
+	styles := themes.ThemeForProvider(providerID)
 	toolResults := chat.BuildToolResultMap(msgs)
 
 	width := sessionOutputWidth
@@ -549,6 +767,7 @@ func sessionWriter(ctx context.Context, contentHeight int) (io.Writer, func(), b
 	cmd := exec.CommandContext(ctx, parts[0], parts[1:]...) //nolint:gosec
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	cmd.Env = shell.WithoutProgramResumeToken(os.Environ())
 
 	pipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -559,13 +778,15 @@ func sessionWriter(ctx context.Context, contentHeight int) (io.Writer, func(), b
 		return colorprofile.NewWriter(os.Stdout, os.Environ()), func() {}, false
 	}
 
-	return &colorprofile.Writer{
-			Forward: pipe,
-			Profile: profile,
-		}, func() {
-			pipe.Close()
-			_ = cmd.Wait()
-		}, true
+	writer := &colorprofile.Writer{
+		Forward: pipe,
+		Profile: profile,
+	}
+	cleanup := func() {
+		pipe.Close()
+		_ = cmd.Wait()
+	}
+	return writer, cleanup, true
 }
 
 type sessionShowMeta struct {
@@ -631,7 +852,7 @@ type sessionShowPart struct {
 
 func extractSkillsFromMessages(msgs []*message.Message) []sessionShowSkill {
 	var skills []sessionShowSkill
-	seen := make(map[string]bool)
+	seen := make(map[string]struct{})
 
 	for _, msg := range msgs {
 		for _, part := range msg.Parts {
@@ -639,8 +860,8 @@ func extractSkillsFromMessages(msgs []*message.Message) []sessionShowSkill {
 				var meta tools.ViewResponseMetadata
 				if err := json.Unmarshal([]byte(tr.Metadata), &meta); err == nil {
 					if meta.ResourceType == tools.ViewResourceSkill && meta.ResourceName != "" {
-						if !seen[meta.ResourceName] {
-							seen[meta.ResourceName] = true
+						if _, ok := seen[meta.ResourceName]; !ok {
+							seen[meta.ResourceName] = struct{}{}
 							skills = append(skills, sessionShowSkill{
 								Name:        meta.ResourceName,
 								Description: meta.ResourceDescription,
@@ -653,11 +874,11 @@ func extractSkillsFromMessages(msgs []*message.Message) []sessionShowSkill {
 		}
 	}
 
-	sort.Slice(skills, func(i, j int) bool {
-		if skills[i].LoadedAt == skills[j].LoadedAt {
-			return skills[i].Name < skills[j].Name
+	slices.SortFunc(skills, func(a, b sessionShowSkill) int {
+		if n := cmp.Compare(a.LoadedAt, b.LoadedAt); n != 0 {
+			return n
 		}
-		return skills[i].LoadedAt < skills[j].LoadedAt
+		return cmp.Compare(a.Name, b.Name)
 	})
 
 	return skills

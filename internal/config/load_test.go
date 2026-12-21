@@ -6,13 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/env"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/env"
 )
 
 func TestMain(m *testing.M) {
@@ -163,7 +164,7 @@ func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 
 // testStore wraps a Config in a minimal ConfigStore for testing.
 func testStore(cfg *Config) *ConfigStore {
-	return &ConfigStore{config: cfg}
+	return withConfig(&ConfigStore{}, cfg)
 }
 
 func TestConfig_setDefaults(t *testing.T) {
@@ -248,7 +249,8 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg := &Config{}
 		cfg.setDefaults(child, "")
 
-		require.Equal(t,
+		require.Equal(
+			t,
 			filepath.Clean(filepath.Join(child, defaultDataDirectory)),
 			filepath.Clean(cfg.Options.DataDirectory),
 		)
@@ -469,29 +471,6 @@ func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
 	require.Equal(t, cfg.Providers.Len(), 0)
 }
 
-func TestConfig_configureProvidersBedrockWithoutUnsupportedModel(t *testing.T) {
-	knownProviders := []catwalk.Provider{
-		{
-			ID:          catwalk.InferenceProviderBedrock,
-			APIKey:      "",
-			APIEndpoint: "",
-			Models: []catwalk.Model{{
-				ID: "some-random-model",
-			}},
-		},
-	}
-
-	cfg := &Config{}
-	cfg.setDefaults("/tmp", "")
-	env := env.NewFromMap(map[string]string{
-		"AWS_ACCESS_KEY_ID":     "test-key-id",
-		"AWS_SECRET_ACCESS_KEY": "test-secret-key",
-	})
-	resolver := NewShellVariableResolver(env)
-	err := cfg.configureProviders(testStore(cfg), env, resolver, knownProviders)
-	require.Error(t, err)
-}
-
 func TestConfig_configureProvidersVertexAIWithCredentials(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -710,7 +689,7 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"agentic_fetch", "glob", "grep", "ls", "multi_view", "sourcegraph", "context7", "search_history", "list_sessions", "view", "editor_context", "show_locations"}, taskAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
@@ -728,20 +707,25 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "fetch", "agentic_fetch", "glob", "ls", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "reload_config", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_definition", "lsp_document_symbols", "lsp_rename", "lsp_restart", "fetch", "agentic_fetch", "glob", "ls", "multi_view", "sourcegraph", "context7", "search_history", "list_sessions", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource", "editor_context", "show_locations", "review", "swarm", "workspace_lookup", "rename_session", "session", "loop", "cron", "cluster", "question"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"agentic_fetch", "glob", "ls", "multi_view", "sourcegraph", "context7", "search_history", "list_sessions", "view", "editor_context", "show_locations"}, taskAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg := &Config{
 		Options: &Options{
 			DisabledTools: []string{
+				"context7",
+				"editor_context",
 				"glob",
 				"grep",
 				"ls",
+				"multi_view",
+				"search_history",
+				"show_locations",
 				"sourcegraph",
 				"view",
 			},
@@ -751,11 +735,11 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "fetch", "agentic_fetch", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "reload_config", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_definition", "lsp_document_symbols", "lsp_rename", "lsp_restart", "fetch", "agentic_fetch", "list_sessions", "todos", "write", "list_mcp_resources", "read_mcp_resource", "review", "swarm", "workspace_lookup", "rename_session", "session", "loop", "cron", "cluster", "question"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Len(t, taskAgent.AllowedTools, 0)
+	assert.Equal(t, []string{"agentic_fetch", "list_sessions"}, taskAgent.AllowedTools)
 }
 
 func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
@@ -1170,7 +1154,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		_, _, err = cfg.defaultModelSelection(knownProviders)
 		require.Error(t, err)
 	})
-	t.Run("should error if model is missing", func(t *testing.T) {
+	t.Run("should not error if model is missing", func(t *testing.T) {
 		knownProviders := []catwalk.Provider{
 			{
 				ID:                  "openai",
@@ -1197,7 +1181,7 @@ func TestConfig_defaultModelSelection(t *testing.T) {
 		err := cfg.configureProviders(testStore(cfg), env, resolver, knownProviders)
 		require.NoError(t, err)
 		_, _, err = cfg.defaultModelSelection(knownProviders)
-		require.Error(t, err)
+		require.NoError(t, err)
 	})
 
 	t.Run("should configure the default models with a custom provider", func(t *testing.T) {
@@ -1572,7 +1556,7 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 			},
 		}
 		cfg.setDefaults(dir, "")
-		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
+		store := withConfig(&ConfigStore{globalDataPath: globalPath}, cfg)
 		env := env.NewFromMap(map[string]string{})
 		resolver := NewShellVariableResolver(env)
 		err := cfg.configureProviders(store, env, resolver, knownProviders)
@@ -1828,12 +1812,10 @@ func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) 
 	require.Equal(t, "env-api-key", pc.APIKey)
 }
 
-// TestConfig_configureProviders_ProviderHeaderResolveError pins
-// Phase 2 design decision #14: a failing $(cmd) in a provider header
-// must fail the provider load with a clear message that names the
-// offending header. The Phase 1 log-and-continue divergence at
-// load.go:225 is gone; provider headers now share the MCP error
-// contract.
+// TestConfig_configureProviders_ProviderHeaderResolveError verifies
+// that a failing $(cmd) in a provider header fails the provider load
+// with a clear message that names the offending header. Provider
+// headers share the MCP error contract.
 func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -1868,12 +1850,11 @@ func TestConfig_configureProviders_ProviderHeaderResolveError(t *testing.T) {
 	require.Contains(t, err.Error(), "X-Broken", "error must name the offending header")
 }
 
-// TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads pins
-// Phase 2 design decisions #11 and #18 from the provider angle: a
-// Catwalk-style default header like
-// "OpenAI-Organization": "$OPENAI_ORG_ID" must load cleanly under
-// lenient nounset (unset → "" → header dropped), not fail the load
-// and not leave the literal template on the wire.
+// TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads
+// verifies that a Catwalk-style default header like
+// "OpenAI-Organization": "$OPENAI_ORG_ID" loads cleanly under lenient
+// nounset (unset → "" → header dropped), and does not fail the load
+// or leave the literal template on the wire.
 func TestConfig_configureProviders_CatwalkDefaultWithUnsetVarLoads(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -1979,11 +1960,11 @@ func TestConfig_configureProviders_EchoEmptyHeaderDropped(t *testing.T) {
 	require.Equal(t, "present", pc.ExtraHeaders["X-Kept"])
 }
 
-// TestConfig_configureProviders_UnsetAPIKeySkipsProvider pins Phase 2
-// Step 12 / design decision #15: under the lenient-nounset shell
-// resolver, $UNSET_API_KEY expands to ("", nil) rather than ("", err),
-// and the existing `v == "" || err != nil` skip path at load.go:331
-// still drops the provider. The slog.Warn line is emitted on the same
+// TestConfig_configureProviders_UnsetAPIKeySkipsProvider verifies that
+// under the lenient-nounset shell resolver, $UNSET_API_KEY expands to
+// ("", nil) rather than ("", err), and the existing
+// `v == "" || err != nil` skip path at load.go:331 still drops the
+// provider. The slog.Warn line is emitted on the same
 // path but is not asserted here — internal/config/load_test.go's
 // TestMain replaces the default slog handler with an io.Discard
 // writer, so capturing that log line would require mid-test handler
@@ -2098,4 +2079,171 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 	require.Equal(t, 0, cfg.Providers.Len(), "azure provider with unset endpoint must be skipped")
 	_, exists := cfg.Providers.Get("azure")
 	require.False(t, exists)
+}
+
+// gitForWorktreeTest runs git in dir with a deterministic identity.
+func gitForWorktreeTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@test",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@test")
+	out, err := cmd.CombinedOutput()
+	require.NoErrorf(t, err, "git %v: %s", args, out)
+}
+
+func initRepoForWorktreeTest(t *testing.T, dir string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	gitForWorktreeTest(t, dir, "init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("hi\n"), 0o644))
+	gitForWorktreeTest(t, dir, "add", ".")
+	gitForWorktreeTest(t, dir, "commit", "-m", "init")
+}
+
+// TestProjectRoot_MainWorktree verifies the main repo resolves to its
+// own top-level (and a subdirectory walks up to it).
+func TestProjectRoot_MainWorktree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("git linked worktrees behave differently on windows test runners")
+	}
+	repo := t.TempDir()
+	initRepoForWorktreeTest(t, repo)
+	want, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+
+	require.Equal(t, want, ProjectRoot(repo))
+
+	sub := filepath.Join(repo, "src", "pkg")
+	require.NoError(t, os.MkdirAll(sub, 0o755))
+	require.Equal(t, want, ProjectRoot(sub),
+		"a subdirectory must resolve to the repo top-level")
+}
+
+// TestProjectRoot_UserWorktreeIsOwnProject verifies that a user-created
+// sibling worktree (e.g. ~/m2 linked to ~/m) collapses to the main repo
+// root, just like a Crush-managed worktree, so .crush/ is always shared
+// at the main repo. The effective working directory (for tools/shell) is
+// tracked separately in coordinator.effectiveWorkingDir.
+func TestProjectRoot_UserWorktreeIsOwnProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("git linked worktrees behave differently on windows test runners")
+	}
+	base := t.TempDir()
+	main := filepath.Join(base, "m")
+	sibling := filepath.Join(base, "m2")
+	initRepoForWorktreeTest(t, main)
+	gitForWorktreeTest(t, main, "worktree", "add", "-b", "feature", sibling, "HEAD")
+
+	wantMain, err := filepath.EvalSymlinks(main)
+	require.NoError(t, err)
+	_, err = filepath.EvalSymlinks(sibling)
+	require.NoError(t, err)
+
+	require.Equal(t, wantMain, ProjectRoot(main))
+	require.Equal(t, wantMain, ProjectRoot(sibling),
+		"a user sibling worktree must collapse to the main repo root for .crush/ sharing")
+}
+
+// TestProjectRoot_ManagedWorktreeCollapses verifies that a Crush-managed
+// worktree under <root>/.crush/worktrees/<name> collapses to <root> so
+// .crush/ stays co-located at the main project.
+func TestProjectRoot_ManagedWorktreeCollapses(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("git linked worktrees behave differently on windows test runners")
+	}
+	repo := t.TempDir()
+	initRepoForWorktreeTest(t, repo)
+	managed := filepath.Join(repo, ".crush", "worktrees", "feat-x")
+	require.NoError(t, os.MkdirAll(filepath.Dir(managed), 0o755))
+	gitForWorktreeTest(t, repo, "worktree", "add", "-b", "feat-x", managed, "HEAD")
+
+	want, err := filepath.EvalSymlinks(repo)
+	require.NoError(t, err)
+	require.Equal(t, want, ProjectRoot(managed),
+		"managed worktree must collapse to the main project root")
+}
+
+// TestProjectRoot_RepoLivingUnderManagedPathNotCollapsed is the
+// future-proofing case: a normal standalone repo that merely happens to
+// live at a path containing `.crush/worktrees` must NOT be collapsed,
+// because git reports it as its own main worktree. This is why the
+// managed-worktree check is anchored to git's reported main root rather
+// than a path-string scan.
+func TestProjectRoot_RepoLivingUnderManagedPathNotCollapsed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("git linked worktrees behave differently on windows test runners")
+	}
+	base := t.TempDir()
+	// An unrelated outer repo whose layout includes .crush/worktrees,
+	// with a wholly separate standalone repo checked out inside it.
+	outer := filepath.Join(base, "outer")
+	initRepoForWorktreeTest(t, outer)
+	inner := filepath.Join(outer, ".crush", "worktrees", "standalone")
+	initRepoForWorktreeTest(t, inner)
+
+	wantInner, err := filepath.EvalSymlinks(inner)
+	require.NoError(t, err)
+	require.Equal(t, wantInner, ProjectRoot(inner),
+		"a standalone repo under a .crush/worktrees path must remain its own project root")
+}
+
+// TestProjectRoot_NonGitDir falls back to the absolute resolved path.
+func TestProjectRoot_NonGitDir(t *testing.T) {
+	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	got := ProjectRoot(dir)
+	gotResolved, err := filepath.EvalSymlinks(got)
+	require.NoError(t, err)
+	require.Equal(t, want, gotResolved)
+}
+
+// TestLoadFromConfigPaths_SessionsSidebarWidth verifies the navigator width is
+// read from config (so it can be set as a default by hand) and that a
+// later-listed config file overrides an earlier one.
+func TestLoadFromConfigPaths_SessionsSidebarWidth(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reads the configured width", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		path := filepath.Join(tmpDir, "crush.json")
+		require.NoError(t, os.WriteFile(path,
+			[]byte(`{"options":{"tui":{"sessions_sidebar_width":44}}}`), 0o644))
+
+		cfg, _, err := loadFromConfigPaths([]string{path})
+		require.NoError(t, err)
+		require.Equal(t, 44, cfg.Options.TUI.SessionsSidebarWidth)
+	})
+
+	t.Run("unset leaves zero so the UI default applies", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		path := filepath.Join(tmpDir, "crush.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"options":{"tui":{}}}`), 0o644))
+
+		cfg, _, err := loadFromConfigPaths([]string{path})
+		require.NoError(t, err)
+		require.Zero(t, cfg.Options.TUI.SessionsSidebarWidth)
+	})
+
+	t.Run("later config outranks earlier", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		global := filepath.Join(tmpDir, "global.json")
+		project := filepath.Join(tmpDir, "project.json")
+		require.NoError(t, os.WriteFile(global,
+			[]byte(`{"options":{"tui":{"sessions_sidebar_width":30}}}`), 0o644))
+		require.NoError(t, os.WriteFile(project,
+			[]byte(`{"options":{"tui":{"sessions_sidebar_width":50}}}`), 0o644))
+
+		// lookupConfigs lists the global data config before project files,
+		// so the project value must win.
+		cfg, _, err := loadFromConfigPaths([]string{global, project})
+		require.NoError(t, err)
+		require.Equal(t, 50, cfg.Options.TUI.SessionsSidebarWidth,
+			"a project config should outrank the global one")
+	})
 }

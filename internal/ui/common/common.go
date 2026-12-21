@@ -4,21 +4,39 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/ui/styles"
+	"github.com/taigrr/crush/internal/ui/styles/themes"
+	"github.com/taigrr/crush/internal/ui/util"
+	"github.com/taigrr/crush/internal/workspace"
 )
 
 // MaxAttachmentSize defines the maximum allowed size for file attachments (5 MB).
 const MaxAttachmentSize = int64(5 * 1024 * 1024)
 
+// MaxImageAttachmentSize is the upper bound for image attachments before
+// downscaling. Images above MaxAttachmentSize are accepted and shrunk to fit
+// provider limits; this only guards against loading absurdly large files.
+const MaxImageAttachmentSize = int64(50 * 1024 * 1024)
+
 // AllowedImageTypes defines the permitted image file types.
 var AllowedImageTypes = []string{".jpg", ".jpeg", ".png"}
+
+// IsImagePath reports whether path has a supported image extension.
+// Used to decide which size ceiling to apply when attaching: images are
+// accepted up to MaxImageAttachmentSize and downscaled to fit provider
+// limits later, while non-image files use the stricter MaxAttachmentSize.
+func IsImagePath(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return slices.Contains(AllowedImageTypes, ext)
+}
 
 // Common defines common UI options and configurations.
 type Common struct {
@@ -31,11 +49,17 @@ func (c *Common) Config() *config.Config {
 	return c.Workspace.Config()
 }
 
-// DefaultCommon returns the default common UI configurations. When the
-// workspace has a large model selected, the theme is chosen based on its
-// provider; otherwise the default theme is used.
+// DefaultCommon returns the default common UI configurations. The theme is
+// resolved from options.tui.theme (builtin or a user Lua theme); when unset
+// or unresolved it falls back to the provider-derived default theme.
 func DefaultCommon(ws workspace.Workspace) *Common {
-	s := styles.ThemeForProvider(largeModelProviderID(ws))
+	var themeName string
+	if ws != nil {
+		if cfg := ws.Config(); cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil {
+			themeName = cfg.Options.TUI.Theme
+		}
+	}
+	s := themes.ResolveTheme(themeName, config.GlobalThemesDir(), largeModelProviderID(ws))
 	return &Common{
 		Workspace: ws,
 		Styles:    &s,

@@ -7,18 +7,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/fsext"
 	powernapconfig "github.com/charmbracelet/x/powernap/pkg/config"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/sourcegraph/jsonrpc2"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/fsext"
 )
 
 const unavailableRetryDelay = 30 * time.Second
@@ -161,7 +160,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
-		case StateReady, StateStarting, StateDisabled:
+		case StateReady, StateWarn, StateStarting, StateDisabled:
 			s.callback(name, client)
 			// already done, return
 			return
@@ -172,7 +171,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		if s.recentlyUnavailable(name) {
 			return
 		}
-		if _, err := exec.LookPath(server.Command); err != nil {
+		if !commandInstalled(server.Command) {
 			slog.Debug("LSP server not installed, skipping", "name", name, "command", server.Command)
 			s.markUnavailable(name)
 			return
@@ -193,14 +192,13 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	// Check again in case another goroutine started it in the meantime.
 	if client, ok := s.clients.Get(name); ok {
 		switch client.GetServerState() {
-		case StateReady, StateStarting, StateDisabled:
+		case StateReady, StateWarn, StateStarting, StateDisabled:
 			s.callback(name, client)
 			return
 		}
 	}
 
 	client, err := New(
-		ctx,
 		name,
 		cfg,
 		s.cfg.Resolver(),
@@ -215,7 +213,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	// prefer the already-stored client.
 	if existing, ok := s.clients.Get(name); ok {
 		switch existing.GetServerState() {
-		case StateReady, StateStarting, StateDisabled:
+		case StateReady, StateWarn, StateStarting, StateDisabled:
 			_ = client.Close(ctx)
 			s.callback(name, existing)
 			return
@@ -227,7 +225,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 	}()
 
 	switch client.GetServerState() {
-	case StateReady, StateStarting, StateDisabled:
+	case StateReady, StateWarn, StateStarting, StateDisabled:
 		// already done, return
 		return
 	}
@@ -248,7 +246,7 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
 		client.SetServerState(StateError)
 	} else {
-		client.SetServerState(StateReady)
+		client.SetServerState(readyState(client))
 	}
 
 	slog.Debug("LSP client started", "name", name)

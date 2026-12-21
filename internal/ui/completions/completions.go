@@ -10,11 +10,11 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/ui/list"
 )
 
 const (
@@ -53,6 +53,10 @@ type Completions struct {
 	// State
 	open  bool
 	query string
+	// navigated is set once the user moves the selection with the arrow
+	// keys while the popup is open, so callers can tell an explicit pick
+	// from an untouched suggestion list.
+	navigated bool
 
 	// Key bindings
 	keyMap KeyMap
@@ -184,6 +188,64 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 		items = append(items, item)
 	}
 
+	c.setItems(items)
+}
+
+// SetCommands sets the builtin slash commands and rebuilds the list. Unlike
+// SetItems, command items are in-memory so the popup opens synchronously.
+func (c *Completions) SetCommands(cmds []CommandCompletionValue) {
+	items := make([]list.FilterableItem, 0, len(cmds))
+	for _, cmd := range cmds {
+		// Filter/match against the leading-slash verb only; the display
+		// string extends it with the arg hint and description, so match
+		// highlighting (computed against the verb) stays aligned.
+		filter := "/" + cmd.Name
+		display := filter
+		if cmd.ArgHint != "" {
+			display += " " + cmd.ArgHint
+		}
+		if cmd.Description != "" {
+			display += "  " + cmd.Description
+		}
+		item := NewDisplayCompletionItem(
+			filter,
+			display,
+			cmd,
+			c.normalStyle,
+			c.focusedStyle,
+			c.matchStyle,
+		)
+		items = append(items, item)
+	}
+
+	c.setItems(items)
+}
+
+// SetArgs sets slash command argument completions and rebuilds the list.
+// Like SetCommands the items are in-memory so the popup opens synchronously.
+func (c *Completions) SetArgs(args []ArgCompletionValue) {
+	items := make([]list.FilterableItem, 0, len(args))
+	for _, arg := range args {
+		display := arg.Text
+		if arg.Description != "" {
+			display += "  " + arg.Description
+		}
+		items = append(items, NewDisplayCompletionItem(
+			arg.Text,
+			display,
+			arg,
+			c.normalStyle,
+			c.focusedStyle,
+			c.matchStyle,
+		))
+	}
+	c.setItems(items)
+}
+
+// setItems replaces the list contents and opens the popup, resetting the
+// query, selection, and size. It is shared by SetItems and SetCommands.
+func (c *Completions) setItems(items []list.FilterableItem) {
+	c.navigated = false
 	c.open = true
 	c.query = ""
 	c.allItems = items
@@ -208,6 +270,7 @@ func (c *Completions) Close() {
 
 // Filter filters the completions with the given query.
 func (c *Completions) Filter(query string) {
+	c.navigated = false
 	if !c.open {
 		return
 	}
@@ -290,6 +353,12 @@ func (c *Completions) updateSize() {
 	c.list.ScrollToSelected()
 }
 
+// Navigated reports whether the user has moved the selection with the
+// arrow keys since the popup opened or was last filtered.
+func (c *Completions) Navigated() bool {
+	return c.navigated
+}
+
 // HasItems returns whether there are visible items.
 func (c *Completions) HasItems() bool {
 	return len(c.filtered) > 0
@@ -304,10 +373,12 @@ func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
 	switch {
 	case key.Matches(msg, c.keyMap.Up):
 		c.selectPrev()
+		c.navigated = true
 		return nil, true
 
 	case key.Matches(msg, c.keyMap.Down):
 		c.selectNext()
+		c.navigated = true
 		return nil, true
 
 	case key.Matches(msg, c.keyMap.UpInsert):
@@ -382,6 +453,16 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 		}
 	case FileCompletionValue:
 		return SelectionMsg[FileCompletionValue]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
+	case CommandCompletionValue:
+		return SelectionMsg[CommandCompletionValue]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
+	case ArgCompletionValue:
+		return SelectionMsg[ArgCompletionValue]{
 			Value:    item,
 			KeepOpen: keepOpen,
 		}

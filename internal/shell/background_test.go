@@ -116,6 +116,30 @@ func TestBackgroundShellManager_KillNonExistent(t *testing.T) {
 	}
 }
 
+func TestBackgroundShellManager_Kill_Timeout(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	manager := newBackgroundShellManager()
+
+	// Start a shell that traps signals and ignores cancellation.
+	bgShell, err := manager.Start(t.Context(), workingDir, nil, "trap '' TERM INT; sleep 60", "")
+	require.NoError(t, err)
+
+	// Give the trap a moment to be set up.
+	time.Sleep(100 * time.Millisecond)
+
+	start := time.Now()
+	err = manager.Kill(bgShell.ID)
+	elapsed := time.Since(start)
+
+	// Must not return an error (abandonment is not an error).
+	require.NoError(t, err)
+
+	// Must return within a reasonable time after KillGracePeriod, not hang for 60 seconds.
+	require.Less(t, elapsed, KillGracePeriod+2*time.Second)
+}
+
 func TestBackgroundShell_IsDone(t *testing.T) {
 	t.Parallel()
 
@@ -128,12 +152,8 @@ func TestBackgroundShell_IsDone(t *testing.T) {
 		t.Fatalf("failed to start background shell: %v", err)
 	}
 
-	// Wait a bit for the command to complete
-	time.Sleep(100 * time.Millisecond)
-
-	if !bgShell.IsDone() {
-		t.Error("expected shell to be done")
-	}
+	// Wait for the command to complete (Windows is slower to spin up).
+	require.Eventually(t, bgShell.IsDone, 5*time.Second, 50*time.Millisecond, "expected shell to be done")
 
 	// Clean up
 	manager.Kill(bgShell.ID)
@@ -331,4 +351,29 @@ func TestBackgroundShell_WaitContext_Canceled(t *testing.T) {
 	cancel()
 
 	require.False(t, bgShell.WaitContext(ctx))
+}
+
+func TestBackgroundShell_Killed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("set when killed", func(t *testing.T) {
+		t.Parallel()
+		manager := newBackgroundShellManager()
+		bgShell, err := manager.Start(t.Context(), t.TempDir(), nil, "sleep 30", "")
+		require.NoError(t, err)
+		require.NoError(t, manager.Kill(bgShell.ID))
+		bgShell.Wait()
+		require.True(t, bgShell.Killed())
+	})
+
+	t.Run("unset on natural non-zero exit", func(t *testing.T) {
+		t.Parallel()
+		manager := newBackgroundShellManager()
+		bgShell, err := manager.Start(t.Context(), t.TempDir(), nil, "exit 3", "")
+		require.NoError(t, err)
+		bgShell.Wait()
+		_, _, _, execErr := bgShell.GetOutput()
+		require.Equal(t, 3, ExitCode(execErr))
+		require.False(t, bgShell.Killed())
+	})
 }

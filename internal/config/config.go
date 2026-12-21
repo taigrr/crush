@@ -12,11 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/oauth/copilot"
 	"github.com/invopop/jsonschema"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/home"
+	"github.com/taigrr/crush/internal/oauth"
+	"github.com/taigrr/crush/internal/oauth/copilot"
+	"github.com/taigrr/crush/internal/oauth/grok"
+	"github.com/taigrr/crush/internal/sound"
 )
 
 const (
@@ -54,11 +57,28 @@ func (s SelectedModelType) String() string {
 const (
 	SelectedModelTypeLarge SelectedModelType = "large"
 	SelectedModelTypeSmall SelectedModelType = "small"
+	// SelectedModelTypeWorker is an optional default for delegated work:
+	// when set, the agent and review tools run it unless the
+	// call names a model explicitly. It lets a strong large model (the one
+	// you talk to) hand mechanical sub-tasks to a cheaper one without any
+	// per-call ceremony. Unset means delegated work runs the large model.
+	SelectedModelTypeWorker SelectedModelType = "worker"
 )
 
+// IsBuiltinModelType reports whether t is one of the fixed model slots
+// (large, small, worker) as opposed to a user-defined role name.
+func IsBuiltinModelType(t SelectedModelType) bool {
+	switch t {
+	case SelectedModelTypeLarge, SelectedModelTypeSmall, SelectedModelTypeWorker:
+		return true
+	}
+	return false
+}
+
 const (
-	AgentCoder string = "coder"
-	AgentTask  string = "task"
+	AgentCoder    string = "coder"
+	AgentTask     string = "task"
+	AgentReviewer string = "reviewer"
 )
 
 type SelectedModel struct {
@@ -113,8 +133,7 @@ type ProviderConfig struct {
 	// $(cmd) work the same way they do in MCP headers. A header whose
 	// value resolves to the empty string (unset bare $VAR under
 	// lenient nounset, $(echo), or literal "") is omitted from the
-	// outgoing request rather than sent as "Header:". See PLAN.md
-	// Phase 2 design decision #18.
+	// outgoing request rather than sent as "Header:".
 	ExtraHeaders map[string]string `json:"extra_headers,omitempty" jsonschema:"description=Additional HTTP headers to send with requests"`
 	// ExtraBody is merged verbatim into OpenAI-compatible request
 	// bodies. String values are NOT shell-expanded: this is a plain
@@ -123,7 +142,7 @@ type ProviderConfig struct {
 	// recursive walker guessing at intent. If you need an env-var-
 	// driven value at request time, put it in extra_headers, or in
 	// the provider's top-level api_key / base_url, all of which do
-	// expand. See PLAN.md Phase 2 design decision #16.
+	// expand.
 	ExtraBody map[string]any `json:"extra_body,omitempty" jsonschema:"description=Additional fields to include in request bodies\\, only works with openai-compatible providers"`
 
 	ProviderOptions map[string]any `json:"provider_options,omitempty" jsonschema:"description=Additional provider-specific options for this provider"`
@@ -172,6 +191,13 @@ func (c *ProviderConfig) SetupGitHubCopilot() {
 	maps.Copy(c.ExtraHeaders, copilot.Headers())
 }
 
+func (c *ProviderConfig) SetupGrok() {
+	if c.ExtraHeaders == nil {
+		c.ExtraHeaders = make(map[string]string)
+	}
+	maps.Copy(c.ExtraHeaders, grok.Headers())
+}
+
 type MCPType string
 
 const (
@@ -196,8 +222,42 @@ type MCPConfig struct {
 	// work. A header whose value resolves to the empty string (unset
 	// bare $VAR under lenient nounset, $(echo), or literal "") is
 	// omitted from the outgoing request rather than sent as
-	// "Header:". See PLAN.md Phase 2 design decision #18.
+	// "Header:".
 	Headers map[string]string `json:"headers,omitempty" jsonschema:"description=HTTP headers for HTTP/SSE MCP servers"`
+
+	// OAuth enables the MCP OAuth 2.1 authorization flow for HTTP
+	// transport servers. When true, the client uses dynamic client
+	// registration and opens a browser for the user to authorize.
+	// Tokens are persisted automatically. Only supported for type=http.
+	OAuth bool `json:"oauth,omitempty" jsonschema:"description=Enable OAuth 2.1 authorization flow for this MCP server (HTTP transport only),default=false"`
+
+	// OAuthClientID is an optional pre-registered OAuth client ID. Set
+	// it for servers that do not support dynamic client registration
+	// (e.g. GitHub, Slack) and instead issue client credentials when you
+	// register an OAuth app. Values run through shell expansion, so
+	// $VAR and $(cmd) work.
+	OAuthClientID string `json:"oauth_client_id,omitempty" jsonschema:"description=Pre-registered OAuth client ID for servers without dynamic client registration"`
+
+	// OAuthClientSecret is the optional secret paired with
+	// OAuthClientID for confidential clients. Values run through shell
+	// expansion, so $VAR and $(cmd) work.
+	OAuthClientSecret string `json:"oauth_client_secret,omitempty" jsonschema:"description=Pre-registered OAuth client secret paired with oauth_client_id"`
+
+	// OAuthCallbackPort pins the localhost port used for the OAuth
+	// redirect listener. Set this when the OAuth provider requires an
+	// exact-match callback URL (e.g. GitHub OAuth Apps). When omitted,
+	// Crush picks the first free port from its default range.
+	OAuthCallbackPort int `json:"oauth_callback_port,omitempty" jsonschema:"description=Fixed localhost port for the OAuth callback, required by providers that enforce exact-match redirect URIs"`
+
+	// OAuthToken is the persisted OAuth token for this server. It is
+	// managed internally and stored in the global data config.
+	OAuthToken *oauth.Token `json:"oauth_token,omitempty" jsonschema:"-"`
+}
+
+// isOrphanedToken reports whether this entry is a leftover OAuth token
+// with no real server config.
+func (m MCPConfig) isOrphanedToken() bool {
+	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
 }
 
 type LSPConfig struct {
@@ -215,11 +275,27 @@ type LSPConfig struct {
 type TUIOptions struct {
 	CompactMode bool   `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	// Here we can add themes later or any TUI related options
-	//
-
+	// Theme selects the UI color theme by name. Builtin themes ("charmtone",
+	// "hypercrush") and user themes from $config/crush/themes/*.lua are
+	// supported. Local config overrides global, so a theme can be set
+	// per-workspace. Empty falls back to the provider-derived default.
+	Theme       string      `json:"theme,omitempty" jsonschema:"description=UI color theme name (builtin or from themes/*.lua)"`
 	Completions Completions `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool       `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
+	// LowBandwidth, when true, swaps the animated spinner for a simple
+	// "Generating .", "..", "..." cycle, halves the renderer FPS, and
+	// disables the session-title reveal animation. Useful over slow
+	// links or when the user wants reduced motion. Toggleable from the
+	// command palette and forced on by the CRUSH_LOW_BANDWIDTH env var.
+	LowBandwidth *bool `json:"low_bandwidth,omitempty" jsonschema:"description=Reduced-motion mode: simpler spinner and slower framerate,default=false"`
+	// SessionsSidebarWidth is the width in columns of the left session
+	// navigator, persisted so a resize survives restarts. Zero means use
+	// the built-in default.
+	SessionsSidebarWidth int `json:"sessions_sidebar_width,omitempty" jsonschema:"description=Width in columns of the left session navigator,default=30,minimum=20,maximum=80"`
+	// PersistSessionsSidebar keeps the left session navigator open after
+	// switching chats. Off by default, so selecting a session still
+	// closes it.
+	PersistSessionsSidebar bool `json:"persist_sessions_sidebar,omitempty" jsonschema:"description=Keep the left session navigator open when switching chats,default=false"`
 }
 
 // Completions defines options for the completions UI.
@@ -245,9 +321,8 @@ const (
 )
 
 type Attribution struct {
-	TrailerStyle  TrailerStyle `json:"trailer_style,omitempty" jsonschema:"description=Style of attribution trailer to add to commits,enum=none,enum=co-authored-by,enum=assisted-by,default=assisted-by"`
-	CoAuthoredBy  *bool        `json:"co_authored_by,omitempty" jsonschema:"description=Deprecated: use trailer_style instead"`
-	GeneratedWith bool         `json:"generated_with,omitempty" jsonschema:"description=Add Generated with Crush line to commit messages and issues and PRs,default=true"`
+	TrailerStyle TrailerStyle `json:"trailer_style,omitempty" jsonschema:"description=Style of attribution trailer to add to commits,enum=none,enum=co-authored-by,enum=assisted-by,default=assisted-by"`
+	CoAuthoredBy *bool        `json:"co_authored_by,omitempty" jsonschema:"description=Deprecated: use trailer_style instead"`
 }
 
 // JSONSchemaExtend marks the co_authored_by field as deprecated in the schema.
@@ -270,17 +345,105 @@ type Options struct {
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used
 	// verbatim. After defaulting the stored value is always absolute.
-	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
-	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
-	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
-	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
-	Attribution               *Attribution `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
-	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
-	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
-	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
-	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	DisableNotifications      bool         `json:"disable_notifications,omitempty" jsonschema:"description=Disable desktop notifications,default=false"`
-	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
+	DataDirectory             string        `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
+	DisabledTools             []string      `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	DisableProviderAutoUpdate bool          `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
+	DisableDefaultProviders   bool          `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
+	Attribution               *Attribution  `json:"attribution,omitempty" jsonschema:"description=Attribution settings for generated content"`
+	DisableMetrics            bool          `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
+	InitializeAs              string        `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
+	AutoLSP                   *bool         `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	Progress                  *bool         `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
+	DisableNotifications      bool          `json:"disable_notifications,omitempty" jsonschema:"description=Deprecated: Use notification_style instead. Disable desktop notifications,default=false"`
+	NotificationStyle         string        `json:"notification_style,omitempty" jsonschema:"description=Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	DisabledSkills            []string      `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
+	Sound                     *SoundOptions `json:"sound,omitempty" jsonschema:"description=Server-side notification sound settings"`
+	Voice                     *VoiceOptions `json:"voice,omitempty" jsonschema:"description=Realtime voice settings for paired mobile devices"`
+}
+
+// VoiceOptions configures the realtime voice credentials Crush mints for
+// paired devices (POST /v1/voice/client-secret).
+type VoiceOptions struct {
+	// APIKey is the xAI API key used to mint ephemeral voice secrets. It
+	// is shell-expanded at request time ($XAI_API_KEY, $(cmd)). When
+	// empty, XAI_API_KEY, then the Grok OAuth login, then the xai or
+	// grok provider api_key are used.
+	APIKey string `json:"api_key,omitempty" jsonschema:"description=xAI API key used to mint realtime voice secrets for paired devices (supports $VAR and $(cmd)),example=$XAI_API_KEY"`
+	// BaseURL overrides the xAI API base URL.
+	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Override the xAI API base URL used for realtime voice secrets,format=uri,example=https://api.x.ai/v1"`
+}
+
+// SoundOptions controls the server-side notification sounds. Sounds are
+// enabled by default; set Disabled to turn them all off. Each event can
+// be individually disabled or pointed at a custom WAV or MP3 file via its
+// SoundEvent block. When the user has configured a matching hook the
+// built-in sound defers to it and does not play.
+type SoundOptions struct {
+	Disabled  bool        `json:"disabled,omitempty" jsonschema:"description=Disable all notification sounds,default=false"`
+	EndOfTurn *SoundEvent `json:"end_of_turn,omitempty" jsonschema:"description=Sound played when an agent turn finishes successfully"`
+	Swarm     *SoundEvent `json:"swarm,omitempty" jsonschema:"description=Sound played when a swarm message is dispatched to another session"`
+	Blocked   *SoundEvent `json:"blocked,omitempty" jsonschema:"description=Sound played when a session becomes blocked awaiting the user (permission or question)"`
+	ToolError *SoundEvent `json:"tool_error,omitempty" jsonschema:"description=Sound played when a tool call fails"`
+	Queued    *SoundEvent `json:"queued,omitempty" jsonschema:"description=Sound played when a message is queued behind an active turn"`
+}
+
+// SoundEvent configures a single notification sound. Disabled silences
+// just this event; Path overrides the bundled default with a custom WAV
+// or MP3 file.
+type SoundEvent struct {
+	Disabled bool   `json:"disabled,omitempty" jsonschema:"description=Disable this notification sound,default=false"`
+	Path     string `json:"path,omitempty" jsonschema:"description=Path to a custom sound file (WAV or MP3). When empty a bundled sound is used.,example=~/.config/crush/done.wav"`
+}
+
+// event returns the per-event config for s, or nil when unset.
+func (o *SoundOptions) event(s sound.Sound) *SoundEvent {
+	if o == nil {
+		return nil
+	}
+	switch s {
+	case sound.EndOfTurn:
+		return o.EndOfTurn
+	case sound.Swarm:
+		return o.Swarm
+	case sound.Blocked:
+		return o.Blocked
+	case sound.ToolError:
+		return o.ToolError
+	case sound.Queued:
+		return o.Queued
+	default:
+		return nil
+	}
+}
+
+// SoundEnabled reports whether the given notification sound should play.
+// Sounds default to on: an event plays unless all sounds are disabled or
+// that specific event is disabled.
+func (o *Options) SoundEnabled(s sound.Sound) bool {
+	if o == nil || o.Sound == nil {
+		return true
+	}
+	if o.Sound.Disabled {
+		return false
+	}
+	if ev := o.Sound.event(s); ev != nil && ev.Disabled {
+		return false
+	}
+	return true
+}
+
+// SoundPath returns the configured custom file path for the given sound
+// with a leading ~ expanded to the user's home directory, or the empty
+// string when the bundled default should be used.
+func (o *Options) SoundPath(s sound.Sound) string {
+	if o == nil || o.Sound == nil {
+		return ""
+	}
+	ev := o.Sound.event(s)
+	if ev == nil || ev.Path == "" {
+		return ""
+	}
+	return home.Long(ev.Path)
 }
 
 type MCPs map[string]MCPConfig
@@ -398,8 +561,7 @@ func (m MCPConfig) ResolvedURL(r VariableResolver) (string, error) {
 // under lenient nounset, $(echo), or literal "") is omitted from the
 // returned map — sending "X-Auth:" with an empty value is rejected by
 // some providers and the user's intent in "optional, env-gated
-// header" is clearly "absent when the var isn't set." See PLAN.md
-// Phase 2 design decision #18.
+// header" is clearly "absent when the var isn't set."
 //
 // See ResolvedEnv for guidance on picking a resolver.
 func (m MCPConfig) ResolvedHeaders(r VariableResolver) (map[string]string, error) {
@@ -435,13 +597,11 @@ func (m MCPConfig) ResolvedHeaders(r VariableResolver) (map[string]string, error
 // errors.Is/As continues to work.
 //
 // Empty resolved values are kept (a deliberate "empty positional arg"
-// like --flag "" is sometimes valid), matching MCPConfig.ResolvedArgs;
-// see PLAN.md Phase 2 design decision #18.
+// like --flag "" is sometimes valid), matching MCPConfig.ResolvedArgs.
 //
 // The resolver choice matters: in server mode pass the shell resolver
 // so $VAR / $(cmd) expand; in client mode pass IdentityResolver so the
-// template is forwarded verbatim. See PLAN.md Phase 2 design decision
-// #13.
+// template is forwarded verbatim.
 func (l LSPConfig) ResolvedArgs(r VariableResolver) ([]string, error) {
 	if len(l.Args) == 0 {
 		return nil, nil
@@ -465,15 +625,13 @@ func (l LSPConfig) ResolvedArgs(r VariableResolver) ([]string, error) {
 // continues to work.
 //
 // Empty resolved values are kept ("FOO=" is a legitimate request;
-// opt out via ${VAR:+...}), matching MCPConfig.ResolvedEnv; see
-// PLAN.md Phase 2 design decision #18.
+// opt out via ${VAR:+...}), matching MCPConfig.ResolvedEnv.
 //
 // Shape note: this returns map[string]string rather than the []string
 // shape MCPConfig.ResolvedEnv uses because the consumer
 // (powernap.ClientConfig.Environment in internal/lsp/client.go) takes
 // a map directly — returning a []string here would only force a
-// round-trip back to a map at the call site. See PLAN.md Phase 2
-// design decision #13.
+// round-trip back to a map at the call site.
 //
 // See ResolvedArgs for guidance on picking a resolver.
 func (l LSPConfig) ResolvedEnv(r VariableResolver) (map[string]string, error) {
@@ -545,6 +703,49 @@ func (t ToolGrep) GetTimeout() time.Duration {
 	return ptrValOr(t.Timeout, 5*time.Second)
 }
 
+// SnapshotsConfig holds configuration for filesystem snapshots.
+type SnapshotsConfig struct {
+	// Enabled enables automatic snapshots on user messages.
+	Enabled *bool `json:"enabled,omitempty" jsonschema:"description=Enable automatic filesystem snapshots,default=true"`
+
+	// Exclude is a list of glob patterns to exclude from snapshots.
+	Exclude []string `json:"exclude,omitempty" jsonschema:"description=Glob patterns to exclude from snapshots (e.g. node_modules)"`
+}
+
+// IsEnabled returns whether snapshots are enabled (default true).
+func (s *SnapshotsConfig) IsEnabled() bool {
+	if s == nil || s.Enabled == nil {
+		return true
+	}
+	return *s.Enabled
+}
+
+// WorktreeConfig holds configuration for Crush-managed git worktrees.
+type WorktreeConfig struct {
+	// Enabled controls whether worktrees are used (default true).
+	Enabled *bool `json:"enabled,omitempty" jsonschema:"description=Enable Crush-managed git worktrees,default=true"`
+
+	// PostCreate defines commands to run after creating/restoring a worktree.
+	PostCreate []PostCreateHook `json:"post_create,omitempty" jsonschema:"description=Commands to run after creating a worktree"`
+}
+
+// IsEnabled returns whether worktrees are enabled (default true).
+func (w *WorktreeConfig) IsEnabled() bool {
+	if w == nil || w.Enabled == nil {
+		return true
+	}
+	return *w.Enabled
+}
+
+// PostCreateHook defines a command to run after worktree creation.
+type PostCreateHook struct {
+	// IfExists is a file to check for before running the command.
+	IfExists string `json:"if_exists" jsonschema:"required,description=File to check for (e.g. bun.lockb)"`
+
+	// Run is the command to execute.
+	Run string `json:"run" jsonschema:"required,description=Command to run (e.g. bun i)"`
+}
+
 // HookConfig defines a user-configured shell command that fires on a hook
 // event (e.g. PreToolUse). This is a pure-data struct: matcher compilation
 // is owned by hooks.Runner so a JSON round-trip, merge, or reload can't
@@ -571,8 +772,13 @@ func (h *HookConfig) TimeoutDuration() time.Duration {
 type Config struct {
 	Schema string `json:"$schema,omitempty"`
 
-	// We currently only support large/small as values here.
-	Models map[SelectedModelType]SelectedModel `json:"models,omitempty" jsonschema:"description=Model configurations for different model types,example={\"large\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
+	// Keys are "large", "small", the optional "worker", and any
+	// user-defined role names (see ModelRoles). Role names are the
+	// vocabulary the `model` parameter on the agent/review tools
+	// accepts, so an operator can map e.g. "scout" to a cheap model on
+	// one machine and a different one on another without prompts
+	// changing.
+	Models map[SelectedModelType]SelectedModel `json:"models,omitempty" jsonschema:"description=Model configurations by role. Built-in roles: large (the model you talk to)\\, small (titles/summaries)\\, worker (optional default for delegated work via the agent/review tools). Any other key defines a named role usable as the model parameter on those tools,example={\"large\":{\"model\":\"gpt-4o\",\"provider\":\"openai\"}}"`
 
 	// Recently used models stored in the data directory config.
 	RecentModels map[SelectedModelType][]SelectedModel `json:"recent_models,omitempty" jsonschema:"-"`
@@ -592,11 +798,50 @@ type Config struct {
 
 	Hooks map[string][]HookConfig `json:"hooks,omitempty" jsonschema:"description=User-defined shell commands that fire on hook events (e.g. PreToolUse)"`
 
+	Snapshots *SnapshotsConfig `json:"snapshots,omitempty" jsonschema:"description=Filesystem snapshot configuration"`
+
+	Worktree *WorktreeConfig `json:"worktree,omitempty" jsonschema:"description=Git worktree configuration"`
+
+	Embedding *EmbeddingConfig `json:"embedding,omitempty" jsonschema:"description=Global text-embedding model for vector/hybrid history search. Must be set globally (~/.config/crush); workspace overrides are ignored."`
+
+	Cluster *ClusterConfig `json:"cluster,omitempty" jsonschema:"description=Cluster behavior for this machine (see docs/cluster.md)"`
+
 	Agents map[string]Agent `json:"-"`
+}
+
+// ClusterConfig holds cluster scheduling options.
+type ClusterConfig struct {
+	// Autobalance moves each new `crush run` job to the least loaded
+	// online node before its first turn starts.
+	Autobalance bool `json:"autobalance,omitempty" jsonschema:"description=Start each new crush run job on the least loaded online cluster node (moving it there before the first turn),default=false"`
+	// AutobalanceMargin is how much better (on a 0-1 load score) another
+	// node must be before a job moves; nil uses the default.
+	AutobalanceMargin *float64 `json:"autobalance_margin,omitempty" jsonschema:"description=How much less loaded (0-1 score) another node must be before autobalance moves a job there,default=0.15,minimum=0,maximum=1"`
+	// DeviceMaxConns caps concurrent NATS connections per paired device on
+	// this node; a new connection over the cap closes the oldest. nil uses
+	// the default (2), 0 is unlimited.
+	DeviceMaxConns *int `json:"device_max_conns,omitempty" jsonschema:"description=Maximum concurrent NATS connections per paired device on this node; extra connections close the oldest (0 = unlimited),default=2,minimum=0"`
+}
+
+// JSONSchemaProperty overrides the schema for the concurrent-map Providers
+// field so it renders as a plain string-keyed object of ProviderConfig,
+// instead of exposing csync.Map's internals. Routing the alias through the
+// containing struct (which holds no lock) keeps the map type lock-free while
+// still letting invopop register ProviderConfig in $defs.
+func (Config) JSONSchemaProperty(prop string) any {
+	if prop == "providers" {
+		return map[string]ProviderConfig{}
+	}
+	return nil
 }
 
 func (c *Config) EnabledProviders() []ProviderConfig {
 	var enabled []ProviderConfig
+	if c == nil || c.Providers == nil {
+		// A Config decoded from JSON without a "providers" key has a
+		// nil map; treat it as having no providers.
+		return nil
+	}
 	for p := range c.Providers.Seq() {
 		if !p.Disable {
 			enabled = append(enabled, p)
@@ -621,6 +866,21 @@ func (c *Config) GetModel(provider, model string) *catwalk.Model {
 	return nil
 }
 
+// EnabledModel is GetModel restricted to providers that are not disabled.
+// Known (catalog) providers with `disable: true` stay in the providers
+// map, so GetModel alone would let a role select a model
+// the user has switched off. Role validation and the worker default
+// use this instead.
+func (c *Config) EnabledModel(provider, model string) *catwalk.Model {
+	if c.Providers == nil {
+		return nil
+	}
+	if providerConfig, ok := c.Providers.Get(provider); !ok || providerConfig.Disable {
+		return nil
+	}
+	return c.GetModel(provider, model)
+}
+
 func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfig {
 	model, ok := c.Models[modelType]
 	if !ok {
@@ -640,6 +900,37 @@ func (c *Config) GetModelByType(modelType SelectedModelType) *catwalk.Model {
 	return c.GetModel(model.Provider, model.Model)
 }
 
+// WorkerModel returns the configured worker selection when it is set and
+// resolvable against the current enabled providers. ok is false when no
+// worker is configured or its provider/model is unknown or disabled, in
+// which case delegated work simply runs "large".
+func (c *Config) WorkerModel() (SelectedModel, bool) {
+	sel, ok := c.Models[SelectedModelTypeWorker]
+	if !ok || sel.Model == "" || sel.Provider == "" {
+		return SelectedModel{}, false
+	}
+	if c.EnabledModel(sel.Provider, sel.Model) == nil {
+		return SelectedModel{}, false
+	}
+	return sel, true
+}
+
+// ModelRoles returns the user-defined role names configured under
+// "models", sorted, excluding the built-in large/small/worker
+// slots. These are the names the tools' `model` parameter accepts in
+// addition to provider/model references.
+func (c *Config) ModelRoles() []SelectedModelType {
+	var roles []SelectedModelType
+	for t := range c.Models {
+		if IsBuiltinModelType(t) {
+			continue
+		}
+		roles = append(roles, t)
+	}
+	slices.Sort(roles)
+	return roles
+}
+
 func (c *Config) LargeModel() *catwalk.Model {
 	model, ok := c.Models[SelectedModelTypeLarge]
 	if !ok {
@@ -656,6 +947,16 @@ func (c *Config) SmallModel() *catwalk.Model {
 	return c.GetModel(model.Provider, model.Model)
 }
 
+// LowBandwidthEnabled reports whether the user has opted into the
+// reduced-motion / low-bandwidth TUI mode. Safe to call on a nil
+// Config or with empty Options/TUI sub-structs.
+func (c *Config) LowBandwidthEnabled() bool {
+	if c == nil || c.Options == nil || c.Options.TUI == nil || c.Options.TUI.LowBandwidth == nil {
+		return false
+	}
+	return *c.Options.TUI.LowBandwidth
+}
+
 const maxRecentModelsPerType = 5
 
 func allToolNames() []string {
@@ -664,6 +965,7 @@ func allToolNames() []string {
 		"bash",
 		"crush_info",
 		"crush_logs",
+		"reload_config",
 		"job_output",
 		"job_kill",
 		"download",
@@ -671,18 +973,36 @@ func allToolNames() []string {
 		"multiedit",
 		"lsp_diagnostics",
 		"lsp_references",
+		"lsp_definition",
+		"lsp_document_symbols",
+		"lsp_rename",
 		"lsp_restart",
 		"fetch",
 		"agentic_fetch",
 		"glob",
 		"grep",
 		"ls",
+		"multi_view",
 		"sourcegraph",
+		"context7",
+		"search_history",
+		"list_sessions",
 		"todos",
 		"view",
 		"write",
 		"list_mcp_resources",
 		"read_mcp_resource",
+		"editor_context",
+		"show_locations",
+		"review",
+		"swarm",
+		"workspace_lookup",
+		"rename_session",
+		"session",
+		"loop",
+		"cron",
+		"cluster",
+		"question",
 	}
 }
 
@@ -695,9 +1015,35 @@ func resolveAllowedTools(allTools []string, disabledTools []string) []string {
 }
 
 func resolveReadOnlyTools(tools []string) []string {
-	readOnlyTools := []string{"glob", "grep", "ls", "sourcegraph", "view"}
+	readOnlyTools := []string{"agentic_fetch", "context7", "editor_context", "glob", "grep", "list_sessions", "ls", "multi_view", "search_history", "show_locations", "sourcegraph", "view"}
 	// filter to only include tools that are in allowedtools (include mode)
 	return filterSlice(tools, readOnlyTools, true)
+}
+
+// resolveReviewerTools returns the tools available to an adversarial
+// reviewer sub-agent: read-only inspection plus code intelligence and
+// research, but never mutation (no bash, edit, multiedit, write,
+// download, or rename).
+func resolveReviewerTools(tools []string) []string {
+	reviewerTools := []string{
+		"agentic_fetch",
+		"context7",
+		"editor_context",
+		"glob",
+		"grep",
+		"list_sessions",
+		"ls",
+		"lsp_definition",
+		"lsp_diagnostics",
+		"lsp_document_symbols",
+		"lsp_references",
+		"multi_view",
+		"search_history",
+		"show_locations",
+		"sourcegraph",
+		"view",
+	}
+	return filterSlice(tools, reviewerTools, true)
 }
 
 func filterSlice(data []string, mask []string, include bool) []string {
@@ -735,6 +1081,17 @@ func (c *Config) SetupAgents() {
 			// NO MCPs or LSPs by default
 			AllowedMCP: map[string][]string{},
 		},
+
+		AgentReviewer: {
+			ID:           AgentReviewer,
+			Name:         "Reviewer",
+			Description:  "An adversarial reviewer sub-agent that inspects a diff and reports bugs, regressions, and correctness issues. Read-only.",
+			Model:        SelectedModelTypeLarge,
+			ContextPaths: c.Options.ContextPaths,
+			AllowedTools: resolveReviewerTools(allowedTools),
+			// NO MCPs by default.
+			AllowedMCP: map[string][]string{},
+		},
 	}
 	c.Agents = agents
 }
@@ -750,6 +1107,13 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 	switch providerID {
 	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
+		return nil
+	case catwalk.InferenceProviderAlibabaSingapore:
+		// NOTE: Alibaba has no good endpoint we can use to validate the API key.
+		// Let's at least check the pattern.
+		if !strings.HasPrefix(apiKey, "sk-") {
+			return fmt.Errorf("invalid API key format for provider %s", c.ID)
+		}
 		return nil
 	}
 

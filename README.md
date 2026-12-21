@@ -2,14 +2,174 @@
 
 <p align="center">
     <a href="https://stuff.charm.sh/crush/charm-crush.png"><img width="450" alt="Charm Crush Logo" src="https://github.com/user-attachments/assets/cf8ca3ce-8b02-43f0-9d0f-5a331488da4b" /></a><br />
-    <a href="https://github.com/charmbracelet/crush/releases"><img src="https://img.shields.io/github/release/charmbracelet/crush" alt="Latest Release"></a>
-    <a href="https://github.com/charmbracelet/crush/actions"><img src="https://github.com/charmbracelet/crush/actions/workflows/build.yml/badge.svg" alt="Build Status"></a>
+    <a href="https://github.com/taigrr/crush/releases"><img src="https://img.shields.io/github/release/taigrr/crush" alt="Latest Release"></a>
+    <a href="https://github.com/taigrr/crush/actions/workflows/build.yml?query=branch%3Afeature"><img src="https://github.com/taigrr/crush/actions/workflows/build.yml/badge.svg?branch=feature" alt="Build Status"></a>
 </p>
 
 <p align="center">Your new coding bestie, now available in your favourite terminal.<br />Your tools, your code, and your workflows, wired into your LLM of choice.</p>
-<p align="center">终端里的编程新搭档，<br />无缝接入你的工具、代码与工作流，全面兼容主流 LLM 模型。</p>
 
 <p align="center"><img width="800" alt="Crush Demo" src="https://github.com/user-attachments/assets/58280caf-851b-470a-b6f7-d5c4ea8a1968" /></p>
+
+> [!NOTE]
+> This is a fork of [Charm Crush](https://github.com/charmbracelet/crush)
+> maintained by [taigrr](https://github.com/taigrr). It tracks upstream and
+> layers on a large set of features, a privacy-first stance, and a
+> multi-session, multi-workspace workflow. Grab a
+> [release](https://github.com/taigrr/crush/releases) or run
+> `go install github.com/taigrr/crush@latest`.
+
+## Why This Fork?
+
+If you want more control over your workflow, your sessions, your editor
+integration, and your data, here's what you get on top of upstream. For a
+deeper technical breakdown see [FEATURES.md](./FEATURES.md).
+
+### Privacy & Independence
+
+- **No telemetry.** The entire PostHog analytics package is removed — no
+  event tracking, no machine fingerprinting. No usage data leaves your
+  machine.
+- **Self-contained.** Renamed to `github.com/taigrr/crush` and built on
+  taigrr forks of `fantasy` and `catwalk`. Providers are compiled in from
+  an embedded catalog, so there's no network provider fetching.
+- **Self-hosted releases.** Binaries and `deb`/`rpm`/`apk`/Arch packages
+  are built and published from this repo, with nightlies.
+
+### Sessions & Workspaces
+
+- **Session sidebar** (`ctrl+s`): a cross-workspace navigator with vim
+  keys, `/` text filter, `{`/`}` section jumps, resizable width, and a
+  grouped-by-workspace or flat **inbox** view (Running / Unread / Read /
+  Favorite). Multi-select for bulk archive and mark-as-read, click-to-open,
+  a live hot-preview of whatever you're hovering, and a Ready / Working /
+  Total summary block.
+- **Swarm**: every session gets a `color-animal` address. Sessions can
+  message each other, fold asides into a running turn (`btw`), or spawn
+  brand-new sessions in any directory — bringing that workspace up if
+  needed — optionally on a different model.
+- **Semantic search palette** (`ctrl+b`) over your entire history, with
+  hybrid vector + substring matching and `/g` cross-workspace fan-out.
+  Also available as `crush search` and `crush embeddings`.
+- **Session import** from Claude Code, Codex, Grok Build, and Pi via
+  `crush session import`, with idempotent re-sync.
+- **Attention plumbing**: per-session permission and question state, a
+  red/green window border when a background session needs you or is ready
+  for review, and a connection-status line with exponential reconnect
+  backoff.
+- Session read/unread state, favorites, per-session working directory,
+  `ctrl+x` archive-current, recent sessions on the landing screen, and
+  automatic re-titling.
+
+### Checkpoints, Worktrees & Forking
+
+- **Automatic snapshots.** Every user message checkpoints your filesystem
+  into a private git repo (`.crush/git/`) that never touches your own
+  `.git`. Restore or diff any point in the conversation.
+- **Real git worktrees.** Run parallel branches of work in isolated
+  directories with per-session working dirs, plus merge/rebase support and
+  post-create hooks (`bun i`, `go mod download`, …).
+- **Conversation forking.** Fork a session from any message, optionally
+  into its own worktree.
+
+### Models & Context
+
+- **Model roles.** Beyond `large` and `small`, an optional `worker` role
+  is the default for delegated work, and any other key under `models`
+  defines a named role (`scout`, `reviewer`, …) that the `agent`, `review`,
+  and `swarm` tools accept as their `model` parameter. Switch roles live
+  with `/model`.
+- **Dynamic 1M-token context.** Per-model `standard` / `extended` /
+  `dynamic` modes; `dynamic` auto-switches to a 1M window as you fill the
+  standard one, then summarizes near the limit.
+- Message queueing and deferred model/context changes while the agent is
+  busy.
+
+### Agent Workflow
+
+- **Bang mode** (`!`) for direct shell execution, with a dedicated Shell
+  message role.
+- **Goal mode** (`/goal`): an autonomous, turn-budgeted loop that keeps
+  working until a stated goal is met.
+- **Parallel adversarial review** (`/review` or the `review` tool): two
+  isolated reviewers, ideally from a different vendor, for a
+  write → review → fix loop.
+- **Question tool**: a restrained, structured agent-to-user round-trip
+  (single/multiple choice, yes/no, free text) that hard-fails headless
+  instead of hanging.
+- **Slash commands**: `/goal`, `/export`, `/continue`, `/rename`, `/cwd`,
+  `/model`, `/review`, `/mcp-auth`, `/btw`, `/btw-next`, `/cancel-tool`.
+- **Session export** to Markdown (including review findings), and smart
+  paste (images, long text, and file paths become attachments).
+- **Milestones**: auto-generated progress markers across a session.
+- **Procedures** injected into the system prompt for reusable workflows.
+- Ephemeral **sysadmin mode** toggle to bypass the command filter.
+- Bundled **ripgrep** enforcement for fast content search.
+
+### New Tools
+
+- `multi_view` for batched file reads.
+- LSP-powered `lsp_definition`, `lsp_references`, `lsp_rename`,
+  `lsp_document_symbols`, and `lsp_replace_symbol` for whole-symbol edits.
+- Native `context7` tool for up-to-date library docs.
+- `search_history`, `list_sessions`, `rename_session`, `swarm`, and
+  `workspace_lookup` for cross-session work, plus `cluster` (only while
+  paired into a cluster) to list nodes and spawn sessions on other machines.
+- `question`, `review`, `reload_config`, `crush_info`, `crush_logs`, and
+  editor-bridge tools (open buffer context, jump to locations in Neovim).
+- Diff view for denied tool calls.
+
+### Editor Integration
+
+- **Native Neovim bridge.** A direct Neovim integration (replacing the
+  older neocrush daemon) so Crush can open files and drive your editor
+  from inside a session.
+
+### Themes & UI
+
+- Named theme registry with **adaptive light/dark variants** for every
+  theme, **user Lua themes**, and a live-preview theme picker.
+- Bundled community themes: Tokyo Night, Catppuccin, Dracula, Nord,
+  Gruvbox, Rosé Pine, Cyberpunk, VS Code Dark, and a **monochrome**
+  family (plain, green, blue, yellow, purple, red).
+- Inline **image rendering** for attachments via the Kitty graphics
+  protocol.
+- **Low-bandwidth / reduced-motion** mode for slow links and SSH.
+- Milestones dialog, git branch and active-worktree indicators in the
+  header.
+
+### Notifications
+
+- **Sound effects** for end of turn, swarm messages, blocked sessions,
+  tool errors, and queued messages — each individually configurable or
+  replaceable with your own WAV/MP3, mutable from the command palette.
+- Configurable notification backends, terminal bell support, and SSH
+  terminal notifications.
+
+### CLI & Client/Server
+
+- Extra subcommands: `crush session {list,show,last,delete,rename,import,status,wait,answer,cancel}`,
+  `crush mcp`, `crush skill print`,
+  `crush search`, `crush embeddings`, `crush db merge`, `crush reload`,
+  `crush shutdown`, `crush server`.
+- Client/server mode by default, sharing one workspace per directory
+  across multiple clients with row-level DB sync and multi-client
+  permission coordination.
+- Embedded Swagger UI for the server API at `/v1/docs/`.
+- Machine-readable `crush run --output-format json|stream-json` with
+  distinct exit codes, per-run permission modes (`yolo`, `deny`, `delegate`),
+  `--detach`/`--timeout`, `crush session {status,wait,answer,cancel}`, and a
+  `crush mcp` server, so scripts and other agents (Claude Code, clawdbot) can
+  drive a full Crush loop. `crush skill print` prints a skill that teaches
+  an agent the workflow. See [docs/headless.md](docs/headless.md).
+
+### Providers
+
+- `crush login grok` for Grok subscription auth (alongside Hyper and
+  Copilot).
+- Amazon Bedrock Europe, Bedrock Mantle (GPT-5.5), and improved AWS
+  credential detection.
+- Shell expansion in provider `base_url` and `api_key`, so
+  `"$MY_BASE_URL"` and `"$(op read ...)"` just work.
 
 ## Features
 
@@ -23,159 +183,31 @@
 
 ## Installation
 
-Use a package manager:
+Download a [release](https://github.com/taigrr/crush/releases): binaries
+are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD, and
+packages are available in `deb`, `rpm`, `apk`, and Arch formats. A rolling
+`nightly` pre-release tracks the `main` branch.
+
+Or install it with Go (1.27+):
 
 ```bash
-# Homebrew
-brew install charmbracelet/tap/crush
-
-# NPM
-npm install -g @charmland/crush
-
-# Arch Linux (btw)
-yay -S crush-bin
-
-# Nix
-nix run github:numtide/nix-ai-tools#crush
-
-# FreeBSD
-pkg install crush
+go install github.com/taigrr/crush@latest
 ```
 
-Windows users:
+Or build from source:
 
 ```bash
-# Winget
-winget install charmbracelet.crush
-
-# Scoop
-scoop bucket add charm https://github.com/charmbracelet/scoop-bucket.git
-scoop install crush
+git clone https://github.com/taigrr/crush.git
+cd crush
+go install .
 ```
-
-<details>
-<summary><strong>Nix (NUR)</strong></summary>
-
-Crush is available via the official Charm [NUR](https://github.com/nix-community/NUR) in `nur.repos.charmbracelet.crush`, which is the most up-to-date way to get Crush in Nix.
-
-You can also try out Crush via the NUR with `nix-shell`:
-
-```bash
-# Add the NUR channel.
-nix-channel --add https://github.com/nix-community/NUR/archive/main.tar.gz nur
-nix-channel --update
-
-# Get Crush in a Nix shell.
-nix-shell -p '(import <nur> { pkgs = import <nixpkgs> {}; }).repos.charmbracelet.crush'
-```
-
-### NixOS & Home Manager Module Usage via NUR
-
-Crush provides NixOS and Home Manager modules via NUR.
-You can use these modules directly in your flake by importing them from NUR. Since it auto detects whether its a home manager or nixos context you can use the import the exact same way :)
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    nur.url = "github:nix-community/NUR";
-  };
-
-  outputs = { self, nixpkgs, nur, ... }: {
-    nixosConfigurations.your-hostname = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      modules = [
-        nur.modules.nixos.default
-        nur.repos.charmbracelet.modules.crush
-        {
-          programs.crush = {
-            enable = true;
-            settings = {
-              providers = {
-                openai = {
-                  id = "openai";
-                  name = "OpenAI";
-                  base_url = "https://api.openai.com/v1";
-                  type = "openai";
-                  api_key = "sk-fake123456789abcdef...";
-                  models = [
-                    {
-                      id = "gpt-4";
-                      name = "GPT-4";
-                    }
-                  ];
-                };
-              };
-              lsp = {
-                go = { command = "gopls"; enabled = true; };
-                nix = { command = "nil"; enabled = true; };
-              };
-              options = {
-                context_paths = [ "/etc/nixos/configuration.nix" ];
-                tui = { compact_mode = true; };
-                debug = false;
-              };
-            };
-          };
-        }
-      ];
-    };
-  };
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Debian/Ubuntu</strong></summary>
-
-```bash
-sudo mkdir -p /etc/apt/keyrings
-curl -fsSL https://repo.charm.sh/apt/gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/charm.gpg
-echo "deb [signed-by=/etc/apt/keyrings/charm.gpg] https://repo.charm.sh/apt/ * *" | sudo tee /etc/apt/sources.list.d/charm.list
-sudo apt update && sudo apt install crush
-```
-
-</details>
-
-<details>
-<summary><strong>Fedora/RHEL</strong></summary>
-
-```bash
-echo '[charm]
-name=Charm
-baseurl=https://repo.charm.sh/yum/
-enabled=1
-gpgcheck=1
-gpgkey=https://repo.charm.sh/yum/gpg.key' | sudo tee /etc/yum.repos.d/charm.repo
-sudo yum install crush
-```
-
-</details>
-
-Or, download it:
-
-- [Packages][releases] are available in Debian and RPM formats
-- [Binaries][releases] are available for Linux, macOS, Windows, FreeBSD, OpenBSD, and NetBSD
-
-[releases]: https://github.com/charmbracelet/crush/releases
-
-Or just install it with Go:
-
-```
-go install github.com/charmbracelet/crush@latest
-```
-
-> [!WARNING]
-> Productivity may increase when using Crush and you may find yourself nerd
-> sniped when first using the application. If the symptoms persist, join the
-> [Slack][slack] or [Discord][discord] and nerd snipe the rest of us.
 
 ## Getting Started
 
 The quickest way to get started is to grab an API key for your preferred
 provider such as Anthropic, OpenAI, Groq, OpenRouter, or Vercel AI Gateway and just start
-Crush. You'll be prompted to enter your API key.
+Crush.
+You'll be prompted to enter your API key.
 
 That said, you can also set environment variables for preferred providers.
 
@@ -193,6 +225,7 @@ That said, you can also set environment variables for preferred providers.
 | `CEREBRAS_API_KEY`          | Cerebras                                           |
 | `OPENROUTER_API_KEY`        | OpenRouter                                         |
 | `IONET_API_KEY`             | io.net                                             |
+| `ALIBABA_SINGAPORE_API_KEY` | Alibaba (Singapore)                                |
 | `GROQ_API_KEY`              | Groq                                               |
 | `AVIAN_API_KEY`             | Avian                                              |
 | `OPENCODE_API_KEY`          | OpenCode Zen & Go                                  |
@@ -221,9 +254,9 @@ Crush:
 
 Is there a provider you’d like to see in Crush? Is there an existing model that needs an update?
 
-Crush’s default model listing is managed in [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open source repository of Crush-compatible models, and you’re welcome to contribute.
+This fork of Crush’s default model listing is managed in [Catwalk](https://github.com/taigrr/catwalk), a community-supported, open source repository of Crush-compatible models, and you’re welcome to contribute.
 
-<a href="https://github.com/charmbracelet/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/95b49515-fe82-4409-b10d-5beb0873787d" /></a>
+<a href="https://github.com/taigrr/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/95b49515-fe82-4409-b10d-5beb0873787d" /></a>
 
 ## Configuration
 
@@ -239,14 +272,7 @@ or globally, with the following priority:
 2. `crush.json`
 3. `$HOME/.config/crush/crush.json`
 
-Configuration itself is stored as a JSON object:
-
-```json
-{
-  "this-setting": { "this": "that" },
-  "that-setting": ["ceci", "cela"]
-}
-```
+Configuration itself is stored as a JSON object.
 
 As an additional note, Crush also stores ephemeral data, such as application
 state, in one additional location:
@@ -264,6 +290,78 @@ $HOME/.local/share/crush/crush.json
 >
 > - `CRUSH_GLOBAL_CONFIG`
 > - `CRUSH_GLOBAL_DATA`
+
+### Model Roles
+
+Models are configured by role. `large` is the model you talk to and `small`
+handles titles and summaries. The optional `worker` role is the default for
+delegated work (the `agent` and `review` tools) so a strong `large` model
+can hand mechanical sub-tasks to a cheaper one. Any other key defines a
+named role that those tools, and `swarm` when spawning a new session,
+accept as their `model` parameter:
+
+```json
+{
+  "$schema": "https://charm.land/crush.json",
+  "models": {
+    "large": { "provider": "anthropic", "model": "claude-sonnet-4-6" },
+    "small": { "provider": "anthropic", "model": "claude-haiku-4-5-20251001" },
+    "worker": { "provider": "openai", "model": "gpt-5.4-mini" },
+    "scout": { "provider": "openai", "model": "gpt-5.4-nano" }
+  }
+}
+```
+
+Role names are matched case-insensitively. Use `/model [role] [model [effort]]`
+at the prompt to reassign a role mid-session.
+
+### Snapshots & Worktrees
+
+Every user message checkpoints the working tree into a private git repo
+under `.crush/git/`, separate from your own `.git`. Crush-managed git
+worktrees give each session an isolated directory when you want parallel
+work. Both are on by default:
+
+```json
+{
+  "$schema": "https://charm.land/crush.json",
+  "snapshots": {
+    "enabled": true,
+    "exclude": ["node_modules", "dist"]
+  },
+  "worktree": {
+    "enabled": true,
+    "post_create": [
+      { "if_exists": "bun.lockb", "run": "bun i" },
+      { "if_exists": "go.mod", "run": "go mod download" }
+    ]
+  }
+}
+```
+
+See [docs/specs/WORKTREES_AND_SNAPSHOTS.md](./docs/specs/WORKTREES_AND_SNAPSHOTS.md)
+for the full design.
+
+### Themes
+
+Pick a theme with `options.theme` or the live-preview theme picker in the
+command palette. Every theme has a light and a dark variant, chosen from
+your terminal's background color. Builtin themes: `charmtone` (default),
+`hypercrush`, `tokyo-night`, `catppuccin-mocha`, `dracula`, `nord`,
+`gruvbox-dark`, `rose-pine`, `cyberpunk`, `vscode-dark`, `monochrome`,
+`monochrome-green`, `monochrome-blue`, `monochrome-yellow`,
+`monochrome-purple`, and `monochrome-red`. Drop your own Lua themes in
+`~/.config/crush/themes/*.lua`.
+
+```json
+{
+  "$schema": "https://charm.land/crush.json",
+  "options": {
+    "theme": "tokyo-night",
+    "low_bandwidth": false
+  }
+}
+```
 
 ### LSPs
 
@@ -362,10 +460,92 @@ which do expand.
 }
 ```
 
+#### MCP OAuth
+
+HTTP and SSE MCP servers that require OAuth can use Crush's built-in
+authorization-code flow instead of a static `Authorization` header. Set
+`"oauth": true` to enable it:
+
+```json
+{
+  "mcp": {
+    "linear": {
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "oauth": true
+    }
+  }
+}
+```
+
+On first connect the server is marked **needs auth** in the sidebar. Run
+`/mcp-auth` (optionally with a server name) to open the browser and
+complete authorization; the token is persisted and refreshed
+automatically thereafter. The browser and callback listener run in the
+local Crush server process, so the flow opens on your own machine.
+
+Some servers (GitHub, Slack) don't support dynamic client registration.
+For those, register an OAuth app with the provider and supply the
+credentials directly. All values support shell expansion:
+
+```json
+{
+  "mcp": {
+    "github": {
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "oauth": true,
+      "oauth_client_id": "Iv1.abc123def456",
+      "oauth_client_secret": "$GITHUB_MCP_SECRET",
+      "oauth_callback_port": 40704
+    }
+  }
+}
+```
+
+When `oauth_client_id` is set, Crush skips dynamic client registration
+and authenticates as the specified client. When omitted, Crush attempts
+dynamic registration automatically (works with Linear, Notion, and other
+servers that support RFC 7591).
+
 ### Hooks
 
 Crush has preliminary support for hooks. For details, see
 [the hook guide](./docs/hooks/).
+
+### Sharing a workspace across clients
+
+When Crush is run against a shared backend (for example two TUIs talking to
+the same `crush serve`), clients are grouped into **workspaces** keyed by
+their resolved `--cwd`. Two clients with the same `--cwd` join the same
+underlying workspace, so they share the session list, message history,
+permission queue, LSP, and MCP state.
+
+Joining is implicit: pointing a second client at the same working directory
+attaches it to the existing workspace. Each new invocation, however, starts
+in its own fresh session by default. To pick up the conversation another
+client already has open, use the session manager (the session picker) and
+select it. Sessions surface two signals there:
+
+- `IsBusy` is set while an agent turn is in flight for that session.
+- `AttachedClients` reports how many clients are currently viewing it.
+
+A non-zero `AttachedClients` (often combined with `IsBusy`) is the cue that a
+session is "in progress" on another client and joining it will mirror that
+view live.
+
+The first client to create a workspace fixes its process-wide flags. In
+particular, `--yolo` and `--debug` follow a **first-wins** rule: later
+clients that arrive at the same `--cwd` with different values for those
+flags do not change the running workspace. A debug log line is emitted
+recording the mismatch, and the workspace keeps the flags it was created
+with.
+
+A workspace lives as long as at least one client has an SSE event stream
+open against it. When the last stream disconnects, the workspace is torn
+down. There is a short grace window right after `POST /v1/workspaces` so a
+client that has created the workspace but not yet opened its event stream
+does not get reaped before it can attach.
 
 ### Ignoring Files
 
@@ -376,6 +556,8 @@ control but don't want Crush to consider when providing context.
 
 The `.crushignore` file uses the same syntax as `.gitignore` and can be placed
 in the root of your project or in subdirectories.
+Note this can prevent some tool calls from viewing or editing the listed files,
+but will not prevent the Bash tool from `cat`ing the file, for example.
 
 ### Allowing Tools
 
@@ -440,25 +622,25 @@ extending agent capabilities with reusable skill packages. Skills are folders
 containing a `SKILL.md` file with instructions that Crush can discover and
 activate on demand.
 
-The global paths we looks for skills are:
+The global paths we look for skills are:
 
-* `$CRUSH_SKILLS_DIR`
-* `$XDG_CONFIG_HOME/agents/skills` or `~/.config/agents/skills/`
-* `$XDG_CONFIG_HOME/crush/skills` or `~/.config/crush/skills/`
-* `~/.agents/skills/`
-* `~/.claude/skills/`
-* On Windows, we _also_ look at
-  * `%LOCALAPPDATA%\agents\skills\` or `%USERPROFILE%\AppData\Local\agents\skills\`
-  * `%LOCALAPPDATA%\crush\skills\` or `%USERPROFILE%\AppData\Local\crush\skills\`
-* Additional paths configured via `options.skills_paths`
+- `$CRUSH_SKILLS_DIR`
+- `$XDG_CONFIG_HOME/agents/skills` or `~/.config/agents/skills/`
+- `$XDG_CONFIG_HOME/crush/skills` or `~/.config/crush/skills/`
+- `~/.agents/skills/`
+- `~/.claude/skills/`
+- On Windows, we _also_ look at
+  - `%LOCALAPPDATA%\agents\skills\` or `%USERPROFILE%\AppData\Local\agents\skills\`
+  - `%LOCALAPPDATA%\crush\skills\` or `%USERPROFILE%\AppData\Local\crush\skills\`
+- Additional paths configured via `options.skills_paths`
 
 On top of that, we _also_ load skills in your project from the following
 relative paths:
 
-* `.agents/skills`
-* `.crush/skills`
-* `.claude/skills`
-* `.cursor/skills`
+- `.agents/skills`
+- `.crush/skills`
+- `.claude/skills`
+- `.cursor/skills`
 
 ```jsonc
 {
@@ -490,6 +672,38 @@ git clone https://github.com/anthropics/skills.git _temp
 mv _temp/skills/* . ; rm -r -force _temp
 ```
 
+#### User-Invocable Skills
+
+Skills can be made invocable as commands from the commands palette (Ctrl+P). Add `user-invocable: true` to the skill's YAML frontmatter:
+
+```yaml
+---
+name: my-skill
+description: A skill that can be invoked as a command.
+user-invocable: true
+---
+```
+
+User-invocable skills appear in the commands palette with a `user:` or `project:` prefix:
+
+- Skills from global directories show as `user:skill-name`
+- Skills from project directories show as `project:skill-name`
+
+When invoked, the skill's instructions are loaded into the conversation context.
+
+To prevent the model from auto-triggering a skill (while still allowing user invocation), add `disable-model-invocation: true`:
+
+```yaml
+---
+name: my-skill
+description: Only invocable by users, not the model.
+user-invocable: true
+disable-model-invocation: true
+---
+```
+
+Skills with `disable-model-invocation` won't appear in the model's available skills list but can still be invoked manually by users.
+
 ### Desktop notifications
 
 Crush sends desktop notifications when a tool call requires permission and when
@@ -500,14 +714,118 @@ focused _and_ your terminal supports reporting the focus state.
 {
   "$schema": "https://charm.land/crush.json",
   "options": {
-    "disable_notifications": false, // default
+    "notification_style": "auto", // default
   },
 }
 ```
 
-To disable desktop notifications, set `disable_notifications` to `true` in your
-configuration. On macOS, notifications currently lack icons due to platform
-limitations.
+The `notification_style` option controls how notifications are delivered:
+
+| Value      | Behavior                                                                    |
+| ---------- | --------------------------------------------------------------------------- |
+| `auto`     | Default. `native` for local sessions, `osc` for SSH (auto-detects OSC 99/777) |
+| `native`   | Native desktop notifications                                                |
+| `osc`      | OSC escape-sequence notifications (works over SSH)                          |
+| `bell`     | Terminal bell only                                                          |
+| `disabled` | No notifications                                                            |
+
+To turn notifications off entirely, set `notification_style` to `disabled`.
+The older `disable_notifications` boolean is deprecated in favor of
+`notification_style`. On macOS, notifications currently lack icons due to
+platform limitations.
+
+### Sounds
+
+Crush plays a short sound when a turn finishes, when a swarm message is
+dispatched, when a session becomes blocked on a permission or question,
+when a tool call fails, and when a message is queued behind an active turn.
+Sounds are on by default and play from the server process. Mute them all
+from the command palette ("Mute/Unmute Sound Effects") or configure them
+per event, pointing at your own WAV or MP3 if you like:
+
+```json
+{
+  "$schema": "https://charm.land/crush.json",
+  "options": {
+    "sound": {
+      "disabled": false,
+      "end_of_turn": { "path": "~/.config/crush/done.wav" },
+      "queued": { "disabled": true }
+    }
+  }
+}
+```
+
+If you've configured a hook for the same event, the built-in sound defers
+to it and stays quiet.
+
+### Swarm
+
+Every session has a `color-animal` address (for example `aliceblue-tiger`)
+derived from its id, shown in the sidebar and by `list_sessions`. The
+`swarm` tool lets one session send a user turn to another — in any running
+workspace — either queued for its next turn or folded into the current one
+with `btw`. `address: "new"` spawns a fresh session, optionally in another
+directory (bringing that workspace up if needed) and on a different model
+role. Sender identity is stamped server-side so it can't be spoofed.
+
+### Search & Embeddings
+
+`ctrl+b` opens the search palette over your conversation history. Matching
+is hybrid: an exact substring signal fused with a semantic vector signal
+when an embedding model is configured. Append `/g` to fan out across every
+workspace. The same search is available headless:
+
+```bash
+crush search "how did we deploy this" --all-workspaces
+crush embeddings set openai text-embedding-3-small
+crush embeddings backfill
+```
+
+The embedding model is configured globally under the top-level `embedding`
+key in `~/.config/crush/crush.json`; workspace overrides are ignored. See
+[docs/specs/EMBEDDINGS_AND_VECTOR_SEARCH.md](./docs/specs/EMBEDDINGS_AND_VECTOR_SEARCH.md).
+
+### Listing Sessions
+
+`crush session list` shows the sessions for the current project. To see
+sessions from every project Crush knows about (as tracked by
+`crush projects`), add `--all`; each row then includes the project root,
+and `--json` output gains a `project` field:
+
+```bash
+crush session list --all
+crush session list --all --json
+```
+
+### Archiving Sessions
+
+Archived sessions are hidden from the session list but kept on disk. Archive
+or restore one or more sessions by UUID, UUID prefix, hash, or hash prefix,
+and list archived sessions with `--archived` (combinable with `--all` and
+`--json`; JSON rows gain an `archived` timestamp):
+
+```bash
+crush session archive <id...>
+crush session list --archived
+crush session unarchive <id...>
+```
+
+`unarchive` only resolves archived sessions and `archive` only active ones.
+`show`, `delete`, and `rename` resolve both.
+
+### Importing Sessions
+
+Bring conversations over from other coding agents:
+
+```bash
+crush session import ~/.claude/projects/.../session.jsonl
+crush session import --from codex path/to/rollout.jsonl
+```
+
+Claude Code, Codex, Grok Build, and Pi transcripts are auto-detected.
+Imports are idempotent, so re-running syncs new messages. The builtin
+`session-import` skill can walk you through it interactively.
 
 ### Initialization
 
@@ -553,8 +871,6 @@ it creates. You can customize this behavior with the `attribution` option:
   - `assisted-by`: Adds `Assisted-by: Crush:[ModelID]` as specified in [the convention](https://docs.kernel.org/process/coding-assistants.html#attribution)
   - `co-authored-by`: Adds `Co-Authored-By: Crush <crush@charm.land>`
   - `none`: No attribution trailer
-- `generated_with`: When true (default), adds `💘 Generated with Crush` line to
-  commit messages and PR descriptions
 
 ### Custom Providers
 
@@ -597,6 +913,8 @@ API. Don't forget to set `DEEPSEEK_API_KEY` in your environment.
   }
 }
 ```
+
+Do any humans read these READMEs anymore? Come by my discord! (Agents, shhh!)
 
 #### Anthropic-Compatible APIs
 
@@ -723,6 +1041,13 @@ Local models can also be configured via OpenAI-compatible API. Here are two comm
 }
 ```
 
+## Client/Server API
+
+Crush runs as a client/server pair by default. `crush server` starts a
+standalone backend; `crush reload` and `crush shutdown` control a running
+one. The HTTP API is documented by an embedded Swagger UI at `/v1/docs/`
+(spec at `/v1/docs/doc.json`).
+
 ## Logging
 
 Sometimes you need to look at logs. Luckily, Crush logs all sorts of
@@ -754,78 +1079,16 @@ config:
 }
 ```
 
-## Provider Auto-Updates
-
-By default, Crush automatically checks for the latest and greatest list of
-providers and models from [Catwalk](https://github.com/charmbracelet/catwalk),
-the open source Crush provider database. This means that when new providers and
-models are available, or when model metadata changes, Crush automatically
-updates your local configuration.
-
-### Disabling automatic provider updates
-
-For those with restricted internet access, or those who prefer to work in
-air-gapped environments, this might not be want you want, and this feature can
-be disabled.
-
-To disable automatic provider updates, set `disable_provider_auto_update` into
-your `crush.json` config:
-
-```json
-{
-  "$schema": "https://charm.land/crush.json",
-  "options": {
-    "disable_provider_auto_update": true
-  }
-}
-```
-
-Or set the `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` environment variable:
-
-```bash
-export CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1
-```
-
-### Manually updating providers
-
-Manually updating providers is possible with the `crush update-providers`
-command:
-
-```bash
-# Update providers remotely from Catwalk.
-crush update-providers
-
-# Update providers from a custom Catwalk base URL.
-crush update-providers https://example.com/
-
-# Update providers from a local file.
-crush update-providers /path/to/local-providers.json
-
-# Reset providers to the embedded version, embedded at crush at build time.
-crush update-providers embedded
-
-# For more info:
-crush update-providers --help
-```
-
 ## Metrics
 
-Crush records pseudonymous usage metrics (tied to a device-specific hash),
-which maintainers rely on to inform development and support priorities. The
-metrics include solely usage metadata; prompts and responses are NEVER
-collected.
-
-Details on exactly what’s collected are in the source code ([here](https://github.com/charmbracelet/crush/tree/main/internal/event)
-and [here](https://github.com/charmbracelet/crush/blob/main/internal/llm/agent/event.go)).
-
-You can opt out of metrics collection at any time by setting the environment
-variable by setting the following in your environment:
+This fork does not collect usage metrics or telemetry. The `disable_metrics`
+config option and `CRUSH_DISABLE_METRICS` environment variable are retained for
+compatibility with upstream Crush, and the [`DO_NOT_TRACK`](https://donottrack.sh/)
+convention is also respected, but no metrics are sent regardless.
 
 ```bash
 export CRUSH_DISABLE_METRICS=1
 ```
-
-Or by setting the following in your config:
 
 ```json
 {
@@ -834,9 +1097,6 @@ Or by setting the following in your config:
   }
 }
 ```
-
-Crush also respects the [`DO_NOT_TRACK`](https://donottrack.sh/) convention
-which can be enabled via `export DO_NOT_TRACK=1`.
 
 ## Q&A
 
@@ -853,28 +1113,19 @@ Installing an extra tool might be needed on Unix-like environments.
 
 ## Contributing
 
-See the [contributing guide](https://github.com/charmbracelet/crush?tab=contributing-ov-file#contributing).
-
-## Whatcha think?
-
-We’d love to hear your thoughts on this project. Need help? We gotchu. You can find us on:
-
-- [Twitter](https://twitter.com/charmcli)
-- [Slack][slack]
-- [Discord][discord]
-- [The Fediverse](https://mastodon.social/@charmcli)
-- [Bluesky](https://bsky.app/profile/charm.land)
-
-[slack]: https://charm.land/slack
-[discord]: https://charm.land/discord
+Contributions to this fork are welcome — open an issue or pull request on
+[github.com/taigrr/crush](https://github.com/taigrr/crush). For the upstream
+project, see its [contributing guide](https://github.com/charmbracelet/crush?tab=contributing-ov-file#contributing).
 
 ## License
 
-[FSL-1.1-MIT](https://github.com/charmbracelet/crush/raw/main/LICENSE.md)
+Upstream Crush is [FSL-1.1-MIT](https://github.com/taigrr/crush/raw/main/LICENSE.md),
+converting to MIT on 2028-04-24. Fork modifications by taigrr are licensed
+under MIT, effective immediately.
 
 ---
 
-Part of [Charm](https://charm.land).
+A fork of [Crush](https://github.com/charmbracelet/crush), part of [Charm](https://charm.land).
 
 <a href="https://charm.land/"><img alt="The Charm logo" width="400" src="https://stuff.charm.sh/charm-banner-softy.jpg" /></a>
 

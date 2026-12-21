@@ -5,10 +5,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/pubsub"
+	mcptools "github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/app"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/crush/internal/skills"
 )
 
 // SubscribeEvents returns a per-caller event channel for a workspace.
@@ -24,12 +25,12 @@ func (b *Backend) SubscribeEvents(ctx context.Context, workspaceID string) (<-ch
 
 // GetLSPStates returns the state of all LSP clients.
 func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo, error) {
-	_, err := b.GetWorkspace(workspaceID)
+	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return app.GetLSPStates(), nil
+	return ws.GetLSPStates(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in
@@ -57,18 +58,6 @@ func (b *Backend) GetWorkspaceConfig(workspaceID string) (*config.Config, error)
 	}
 
 	return ws.Cfg.Config(), nil
-}
-
-// GetWorkspaceProviders returns the configured providers for a
-// workspace.
-func (b *Backend) GetWorkspaceProviders(workspaceID string) (any, error) {
-	ws, err := b.GetWorkspace(workspaceID)
-	if err != nil {
-		return nil, err
-	}
-
-	providers, _ := config.Providers(ws.Cfg.Config())
-	return providers, nil
 }
 
 // LSPStart starts an LSP server for the given path.
@@ -106,4 +95,13 @@ func (b *Backend) MCPRefreshPrompts(ctx context.Context, _ string, name string) 
 // MCPRefreshResources refreshes resources for a named MCP client.
 func (b *Backend) MCPRefreshResources(ctx context.Context, _ string, name string) {
 	mcptools.RefreshResources(ctx, name)
+}
+
+// SkillsGetStates returns the current state of all discovered skills.
+func (b *Backend) SkillsGetStates(workspaceID string) []*skills.SkillState {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil || ws.Skills == nil {
+		return nil
+	}
+	return ws.Skills.States()
 }

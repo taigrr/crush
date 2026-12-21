@@ -12,11 +12,13 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/home"
-	"github.com/charmbracelet/crush/internal/shell"
-	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/filepathext"
+	"github.com/taigrr/crush/internal/home"
+	"github.com/taigrr/crush/internal/procedures"
+	"github.com/taigrr/crush/internal/shell"
+	"github.com/taigrr/crush/internal/skills"
+	"github.com/taigrr/crush/internal/startuptrace"
 )
 
 // Prompt represents a template-based prompt generator.
@@ -39,6 +41,7 @@ type PromptDat struct {
 	GitStatus     string
 	ContextFiles  []ContextFile
 	AvailSkillXML string
+	Procedures    []string // Names of available procedures.
 }
 
 type ContextFile struct {
@@ -79,6 +82,7 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 }
 
 func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore) (string, error) {
+	defer startuptrace.Span("srv.prompt.build")()
 	t, err := template.New(p.name).Parse(p.template)
 	if err != nil {
 		return "", fmt.Errorf("parsing template: %w", err)
@@ -154,6 +158,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	files := map[string][]ContextFile{}
 
 	cfg := store.Config()
+	endContext := startuptrace.Span("srv.prompt.context_files")
 	for _, pth := range cfg.Options.ContextPaths {
 		expanded := expandPath(pth, store)
 		pathKey := strings.ToLower(expanded)
@@ -163,15 +168,18 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		content := processContextPath(expanded, store)
 		files[pathKey] = content
 	}
+	endContext()
+	startuptrace.Count("srv.prompt.context_paths_checked", len(cfg.Options.ContextPaths))
 
 	// Discover and load skills metadata.
 	var availSkillXML string
 
 	// Start with builtin skills.
+	endSkills := startuptrace.Span("srv.prompt.skills_discover")
 	allSkills := skills.DiscoverBuiltin()
-	builtinNames := make(map[string]bool, len(allSkills))
+	builtinNames := make(map[string]struct{}, len(allSkills))
 	for _, s := range allSkills {
-		builtinNames[s.Name] = true
+		builtinNames[s.Name] = struct{}{}
 	}
 
 	// Discover user skills from configured paths.
@@ -180,8 +188,8 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		for _, pth := range cfg.Options.SkillsPaths {
 			expandedPaths = append(expandedPaths, expandPath(pth, store))
 		}
-		for _, userSkill := range skills.Discover(expandedPaths) {
-			if builtinNames[userSkill.Name] {
+		for _, userSkill := range cachedDiscoverSkills(expandedPaths) {
+			if _, ok := builtinNames[userSkill.Name]; ok {
 				slog.Warn("User skill overrides builtin skill", "name", userSkill.Name)
 			}
 			allSkills = append(allSkills, userSkill)
@@ -190,6 +198,7 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 
 	// Deduplicate: user skills override builtins with the same name.
 	allSkills = skills.Deduplicate(allSkills)
+	endSkills()
 
 	// Filter out disabled skills.
 	allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
@@ -210,16 +219,22 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		AvailSkillXML: availSkillXML,
 	}
 	if isGit {
-		var err error
-		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
-		if err != nil {
-			return PromptDat{}, err
-		}
+		endGit := startuptrace.Span("srv.prompt.git_status")
+		data.GitStatus = cachedGitStatus(ctx, store.WorkingDir())
+		endGit()
 	}
 
 	for _, contextFiles := range files {
 		data.ContextFiles = append(data.ContextFiles, contextFiles...)
 	}
+
+	// Discover available procedures.
+	if procs, err := procedures.List(); err == nil && len(procs) > 0 {
+		for _, proc := range procs {
+			data.Procedures = append(data.Procedures, proc.Name)
+		}
+	}
+
 	return data, nil
 }
 
@@ -228,58 +243,45 @@ func isGitRepo(dir string) bool {
 	return err == nil
 }
 
-func getGitStatus(ctx context.Context, dir string) (string, error) {
+// getGitStatus returns a best-effort human-readable git summary for dir.
+// Gathering never fails: individual git commands that error simply
+// contribute an empty section.
+func getGitStatus(ctx context.Context, dir string) string {
 	sh := shell.NewShell(&shell.Options{
 		WorkingDir: dir,
 	})
-	branch, err := getGitBranch(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	status, err := getGitStatusSummary(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	commits, err := getGitRecentCommits(ctx, sh)
-	if err != nil {
-		return "", err
-	}
-	return branch + status + commits, nil
+	return getGitBranch(ctx, sh) + getGitStatusSummary(ctx, sh) + getGitRecentCommits(ctx, sh)
 }
 
-func getGitBranch(ctx context.Context, sh *shell.Shell) (string, error) {
+func getGitBranch(ctx context.Context, sh *shell.Shell) string {
 	out, _, err := sh.Exec(ctx, "git branch --show-current 2>/dev/null")
 	if err != nil {
-		return "", nil
+		return ""
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
-		return "", nil
+		return ""
 	}
-	return fmt.Sprintf("Current branch: %s\n", out), nil
+	return fmt.Sprintf("Current branch: %s\n", out)
 }
 
-func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
+func getGitStatusSummary(ctx context.Context, sh *shell.Shell) string {
 	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
 	if err != nil {
-		return "", nil
+		return ""
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
-		return "Status: clean\n", nil
+		return "Status: clean\n"
 	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
+	return fmt.Sprintf("Status:\n%s\n", out)
 }
 
-func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {
+func getGitRecentCommits(ctx context.Context, sh *shell.Shell) string {
 	out, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null")
 	if err != nil || out == "" {
-		return "", nil
+		return ""
 	}
 	out = strings.TrimSpace(out)
-	return fmt.Sprintf("Recent commits:\n%s\n", out), nil
-}
-
-func (p *Prompt) Name() string {
-	return p.name
+	return fmt.Sprintf("Recent commits:\n%s\n", out)
 }

@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/diff"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/history"
+	"github.com/taigrr/crush/internal/diff"
+	"github.com/taigrr/crush/internal/filepathext"
+	"github.com/taigrr/crush/internal/filetracker"
+	"github.com/taigrr/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/history"
+	"github.com/taigrr/fantasy"
 
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/crush/internal/permission"
 )
 
 //go:embed write.md
@@ -27,6 +27,7 @@ var writeDescription string
 type WriteParams struct {
 	FilePath string `json:"file_path" description:"The path to the file to write"`
 	Content  string `json:"content" description:"The content to write to the file"`
+	Verify   string `json:"verify,omitempty" description:"Optional shell command to run after a successful write (e.g. 'go vet ./...' or 'tsc --noEmit'); its output is appended to the result. Same permission rules as the bash tool."`
 }
 
 type WritePermissionsParams struct {
@@ -48,7 +49,7 @@ func NewWriteTool(
 	permissions permission.Service,
 	files history.Service,
 	filetracker filetracker.Service,
-	workingDir string,
+	workingDir WorkingDirFunc,
 ) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		WriteToolName,
@@ -60,10 +61,11 @@ func NewWriteTool(
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session_id is required")
+				return fantasy.NewTextErrorResponse("session_id is required"), nil
 			}
 
-			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
+			wd := workingDir(ctx)
+			filePath := filepathext.SmartJoin(wd, params.FilePath)
 
 			fileInfo, err := os.Stat(filePath)
 			if err == nil {
@@ -83,12 +85,12 @@ func NewWriteTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
 				}
 			} else if !os.IsNotExist(err) {
-				return fantasy.ToolResponse{}, fmt.Errorf("error checking file: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error checking file: %s", err)), nil
 			}
 
 			dir := filepath.Dir(filePath)
 			if err = os.MkdirAll(dir, 0o755); err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error creating directory: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error creating directory: %s", err)), nil
 			}
 
 			oldContent := ""
@@ -102,13 +104,14 @@ func NewWriteTool(
 			diff, additions, removals := diff.GenerateDiff(
 				oldContent,
 				params.Content,
-				strings.TrimPrefix(filePath, workingDir),
+				strings.TrimPrefix(filePath, wd),
 			)
 
-			p, err := permissions.Request(ctx,
+			p, err := permissions.Request(
+				ctx,
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
-					Path:        fsext.PathOrPrefix(filePath, workingDir),
+					Path:        fsext.PathOrPrefix(filePath, wd),
 					ToolCallID:  call.ID,
 					ToolName:    WriteToolName,
 					Action:      "write",
@@ -124,12 +127,18 @@ func NewWriteTool(
 				return fantasy.ToolResponse{}, err
 			}
 			if !p {
-				return NewPermissionDeniedResponse(), nil
+				resp := NewPermissionDeniedResponse()
+				resp = fantasy.WithResponseMetadata(resp, WriteResponseMetadata{
+					Diff:      diff,
+					Additions: additions,
+					Removals:  removals,
+				})
+				return resp, nil
 			}
 
 			err = os.WriteFile(filePath, []byte(params.Content), 0o644)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error writing file: %w", err)
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("error writing file: %s", err)), nil
 			}
 
 			// Check if file exists in history
@@ -138,7 +147,7 @@ func NewWriteTool(
 				_, err = files.Create(ctx, sessionID, filePath, oldContent)
 				if err != nil {
 					// Log error but don't fail the operation
-					return fantasy.ToolResponse{}, fmt.Errorf("error creating file history: %w", err)
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("file was written but recording its history failed: %s", err)), nil
 				}
 			}
 			if file.Content != oldContent {
@@ -157,16 +166,20 @@ func NewWriteTool(
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
 			notifyLSPs(ctx, lspManager, params.FilePath)
+			notifyEditor(ctx, filePath, oldContent, params.Content)
 
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
 			result += getDiagnostics(filePath, lspManager)
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(result),
+			result += runVerify(ctx, permissions, wd, params.Verify, call.ID)
+			return fantasy.WithResponseMetadata(
+				fantasy.NewTextResponse(result),
 				WriteResponseMetadata{
 					Diff:      diff,
 					Additions: additions,
 					Removals:  removals,
 				},
 			), nil
-		})
+		},
+	)
 }

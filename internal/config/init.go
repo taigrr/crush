@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/fsext"
 )
 
 const (
@@ -113,15 +113,4 @@ func MarkProjectInitialized(store *ConfigStore) error {
 	defer file.Close()
 
 	return nil
-}
-
-func HasInitialDataConfig(store *ConfigStore) bool {
-	if store == nil {
-		return false
-	}
-	cfgPath := GlobalConfigData()
-	if _, err := os.Stat(cfgPath); err != nil {
-		return false
-	}
-	return store.Config().IsConfigured()
 }

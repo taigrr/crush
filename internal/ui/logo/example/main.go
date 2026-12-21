@@ -7,9 +7,9 @@ import (
 	"os"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/logo"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/term"
+	"github.com/taigrr/crush/internal/ui/logo"
+	"github.com/taigrr/crush/internal/ui/styles/themes"
 )
 
 func main() {
@@ -18,13 +18,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Could not get terminal size: %s", err)
 	}
 
-	s := styles.CharmtonePantera()
+	s := themes.CharmtonePantera()
 	opts := logo.Opts{
 		FieldColor:   s.Logo.FieldColor,
 		TitleColorA:  s.Logo.TitleColorA,
 		TitleColorB:  s.Logo.TitleColorB,
 		CharmColor:   s.Logo.CharmColor,
 		VersionColor: s.Logo.VersionColor,
+		Edition:      "taigrr edition",
 		Width:        w,
 		Unstable:     true,
 	}

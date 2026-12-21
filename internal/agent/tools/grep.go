@@ -15,14 +15,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/fsext"
+	"github.com/taigrr/fantasy"
 )
 
 // regexCache provides thread-safe caching of compiled regex patterns
@@ -120,7 +120,7 @@ func escapeRegexPattern(pattern string) string {
 	return escaped
 }
 
-func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
+func NewGrepTool(workingDir WorkingDirFunc, config config.ToolGrep) fantasy.AgentTool {
 	return fantasy.NewAgentTool(
 		GrepToolName,
 		grepDescription(),
@@ -134,7 +134,7 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 				searchPattern = escapeRegexPattern(params.Pattern)
 			}
 
-			searchPath := cmp.Or(params.Path, workingDir)
+			searchPath := cmp.Or(params.Path, workingDir(ctx))
 
 			searchCtx, cancel := context.WithTimeout(ctx, config.GetTimeout())
 			defer cancel()
@@ -186,7 +186,8 @@ func NewGrepTool(workingDir string, config config.ToolGrep) fantasy.AgentTool {
 					Truncated:       truncated,
 				},
 			), nil
-		})
+		},
+	)
 }
 
 func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
@@ -198,8 +199,11 @@ func searchFiles(ctx context.Context, pattern, rootPath, include string, limit i
 		}
 	}
 
-	sort.Slice(matches, func(i, j int) bool {
-		return matches[i].modTime.After(matches[j].modTime)
+	// Use a stable sort so that the multiple matches a single file can
+	// contribute (all sharing the same modTime) keep their original line
+	// order and stay grouped together in the rendered output.
+	slices.SortStableFunc(matches, func(a, b grepMatch) int {
+		return b.modTime.Compare(a.modTime)
 	})
 
 	truncated := len(matches) > limit
@@ -300,12 +304,12 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 	// Create walker with gitignore and crushignore support
 	walker := fsext.NewFastGlobWalker(rootPath)
 
-	err = filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+	err = filepath.WalkDir(rootPath, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // Skip errors
 		}
 
-		if info.IsDir() {
+		if d.IsDir() {
 			// Check if directory should be skipped
 			if walker.ShouldSkip(path) {
 				return filepath.SkipDir
@@ -328,20 +332,29 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 			return nil
 		}
 
-		match, lineNum, charNum, lineText, err := fileContainsPattern(path, regex)
+		lineMatches, err := fileMatches(path, regex)
 		if err != nil {
 			return nil // Skip files we can't read
 		}
+		if len(lineMatches) == 0 {
+			return nil
+		}
 
-		if match {
+		// Stat lazily: only matching files need mod time, so WalkDir
+		// avoids a stat syscall for every skipped or non-matching file.
+		info, err := d.Info()
+		if err != nil {
+			return nil // File vanished between walk and stat; skip it.
+		}
+
+		for _, lm := range lineMatches {
 			matches = append(matches, grepMatch{
 				path:     path,
 				modTime:  info.ModTime(),
-				lineNum:  lineNum,
-				charNum:  charNum,
-				lineText: lineText,
+				lineNum:  lm.lineNum,
+				charNum:  lm.charNum,
+				lineText: lm.lineText,
 			})
-
 			if len(matches) >= 200 {
 				return filepath.SkipAll
 			}
@@ -356,21 +369,35 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 	return matches, nil
 }
 
-func fileContainsPattern(filePath string, pattern *regexp.Regexp) (bool, int, int, string, error) {
+// lineMatch is a single matching line within a file: its 1-based line
+// number, the 1-based column of the first match on that line, and the
+// line text (with the trailing newline stripped).
+type lineMatch struct {
+	lineNum  int
+	charNum  int
+	lineText string
+}
+
+// fileMatches returns every line in filePath that matches pattern. Like
+// ripgrep, it reports one entry per matching line (using the first match
+// on the line for the column) instead of stopping at the first match in
+// the file.
+func fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	if pattern == nil {
-		return false, 0, 0, "", nil
+		return nil, nil
 	}
 	// Only search text files.
 	if !isTextFile(filePath) {
-		return false, 0, 0, "", nil
+		return nil, nil
 	}
 
 	file, err := os.Open(filePath)
 	if err != nil {
-		return false, 0, 0, "", err
+		return nil, err
 	}
 	defer file.Close()
 
+	var matches []lineMatch
 	reader := bufio.NewReader(file)
 	lineNum := 0
 	for {
@@ -379,18 +406,21 @@ func fileContainsPattern(filePath string, pattern *regexp.Regexp) (bool, int, in
 		line = strings.TrimSuffix(line, "\n")
 		line = strings.TrimSuffix(line, "\r")
 		if loc := pattern.FindStringIndex(line); loc != nil {
-			charNum := loc[0] + 1
-			return true, lineNum, charNum, line, nil
+			matches = append(matches, lineMatch{
+				lineNum:  lineNum,
+				charNum:  loc[0] + 1,
+				lineText: line,
+			})
 		}
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return false, 0, 0, "", err
+			return nil, err
 		}
 	}
 
-	return false, 0, 0, "", nil
+	return matches, nil
 }
 
 // isTextFile checks if a file is a text file by examining its MIME type.

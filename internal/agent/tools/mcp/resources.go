@@ -6,10 +6,10 @@ import (
 	"iter"
 	"log/slog"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
 )
 
 type Resource = mcp.Resource
@@ -95,8 +95,8 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 
 // isMethodNotFoundError checks if the error is a JSON-RPC "Method not found" error.
 func isMethodNotFoundError(err error) bool {
-	var rpcErr *jsonrpc.Error
-	return errors.As(err, &rpcErr) && rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound
+	rpcErr, ok := errors.AsType[*jsonrpc.Error](err)
+	return ok && rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound
 }
 
 func updateResources(name string, resources []*Resource) int {

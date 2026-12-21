@@ -24,46 +24,83 @@ type KeyMap struct {
 	}
 
 	Chat struct {
-		NewSession     key.Binding
-		AddAttachment  key.Binding
-		Cancel         key.Binding
-		Tab            key.Binding
-		Details        key.Binding
-		TogglePills    key.Binding
-		PillLeft       key.Binding
-		PillRight      key.Binding
-		Down           key.Binding
-		Up             key.Binding
-		UpDown         key.Binding
-		DownOneItem    key.Binding
-		UpOneItem      key.Binding
-		UpDownOneItem  key.Binding
-		PageDown       key.Binding
-		PageUp         key.Binding
-		HalfPageDown   key.Binding
-		HalfPageUp     key.Binding
-		Home           key.Binding
-		End            key.Binding
-		Copy           key.Binding
-		ClearHighlight key.Binding
-		Expand         key.Binding
+		NewSession          key.Binding
+		AddAttachment       key.Binding
+		Cancel              key.Binding
+		Tab                 key.Binding
+		Details             key.Binding
+		TogglePills         key.Binding
+		PillLeft            key.Binding
+		PillRight           key.Binding
+		Down                key.Binding
+		Up                  key.Binding
+		UpDown              key.Binding
+		DownOneItem         key.Binding
+		UpOneItem           key.Binding
+		UpDownOneItem       key.Binding
+		PrevUserMessage     key.Binding
+		NextUserMessage     key.Binding
+		PrevNextUserMessage key.Binding
+		PageDown            key.Binding
+		PageUp              key.Binding
+		HalfPageDown        key.Binding
+		HalfPageUp          key.Binding
+		Home                key.Binding
+		End                 key.Binding
+		Copy                key.Binding
+		ClearHighlight      key.Binding
+		Expand              key.Binding
+		FocusRightSidebar   key.Binding
+		FocusChat           key.Binding
 	}
 
-	Initialize struct {
-		Yes,
-		No,
-		Enter,
-		Switch key.Binding
+	// Sidebar holds the navigation keys active while the left session
+	// navigator has focus.
+	Sidebar struct {
+		UpDown key.Binding
+		Open   key.Binding
+		Close  key.Binding
+		Resize key.Binding
+	}
+
+	// SessionSidebar key maps drive the left session navigator's
+	// vim-style multi-select and bulk actions.
+	SessionSidebar struct {
+		VisualSelect  key.Binding
+		ToggleSelect  key.Binding
+		ArchiveSelect key.Binding
+		MarkRead      key.Binding
+		Favorite      key.Binding
+		Inbox         key.Binding
+		Search        key.Binding
+		PrevSection   key.Binding
+		NextSection   key.Binding
+		NodeFilter    key.Binding
+		Move          key.Binding
 	}
 
 	// Global key maps
-	Quit     key.Binding
-	Help     key.Binding
-	Commands key.Binding
-	Models   key.Binding
-	Suspend  key.Binding
-	Sessions key.Binding
-	Tab      key.Binding
+	Quit       key.Binding
+	Help       key.Binding
+	Commands   key.Binding
+	Models     key.Binding
+	Suspend    key.Binding
+	Sessions   key.Binding
+	Search     key.Binding
+	Milestones key.Binding
+	Tab        key.Binding
+	ToggleYolo key.Binding
+	Fullscreen key.Binding
+	// ArchiveSession opens the confirmation modal to archive the current
+	// (active) session from the main window.
+	ArchiveSession key.Binding
+	// PromoteQueued folds the next queued message into the active turn as
+	// a /btw aside (same as /btw-next). Active only while a turn runs.
+	PromoteQueued key.Binding
+	// CancelTool cancels the running tool call(s) without ending the turn
+	// or clearing the queue (same as /cancel-tool). Active only while a
+	// turn runs.
+	CancelTool key.Binding
 }
 
 func DefaultKeyMap() KeyMap {
@@ -82,7 +119,7 @@ func DefaultKeyMap() KeyMap {
 		),
 		Models: key.NewBinding(
 			key.WithKeys("ctrl+m", "ctrl+l"),
-			key.WithHelp("ctrl+l", "models"),
+			key.WithHelp("ctrl+m", "models"),
 		),
 		Suspend: key.NewBinding(
 			key.WithKeys("ctrl+z"),
@@ -92,9 +129,42 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("ctrl+s"),
 			key.WithHelp("ctrl+s", "sessions"),
 		),
+		Search: key.NewBinding(
+			key.WithKeys("ctrl+b"),
+			key.WithHelp("ctrl+b", "search"),
+		),
+		Milestones: key.NewBinding(
+			key.WithKeys("ctrl+q"),
+			key.WithHelp("ctrl+q", "milestones"),
+		),
+		ToggleYolo: key.NewBinding(
+			key.WithKeys("ctrl+y"),
+			key.WithHelp("ctrl+y", "toggle yolo"),
+		),
+		Fullscreen: key.NewBinding(
+			key.WithKeys("ctrl+f"),
+			key.WithHelp("ctrl+f", "fullscreen"),
+		),
 		Tab: key.NewBinding(
 			key.WithKeys("tab"),
 			key.WithHelp("tab", "change focus"),
+		),
+		ArchiveSession: key.NewBinding(
+			key.WithKeys("ctrl+x"),
+			key.WithHelp("ctrl+x", "archive session"),
+		),
+		// ctrl+shift needs a terminal that disambiguates keys (kitty
+		// keyboard protocol); elsewhere it arrives as plain ctrl+p/ctrl+c.
+		// Many such terminals also claim ctrl+shift+c (copy) and
+		// ctrl+shift+p for themselves, so help advertises alt, which
+		// reaches the app almost everywhere.
+		PromoteQueued: key.NewBinding(
+			key.WithKeys("ctrl+shift+p", "alt+p"),
+			key.WithHelp("alt+p", "send next queued now"),
+		),
+		CancelTool: key.NewBinding(
+			key.WithKeys("ctrl+shift+c", "alt+c"),
+			key.WithHelp("alt+c", "cancel tool call"),
 		),
 	}
 
@@ -118,8 +188,8 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("ctrl+j", "newline"),
 	)
 	km.Editor.AddImage = key.NewBinding(
-		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "add image"),
+		key.WithKeys("ctrl+i"),
+		key.WithHelp("ctrl+i", "add image"),
 	)
 	km.Editor.PasteImage = key.NewBinding(
 		key.WithKeys("ctrl+v"),
@@ -157,8 +227,8 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("ctrl+n", "new session"),
 	)
 	km.Chat.AddAttachment = key.NewBinding(
-		key.WithKeys("ctrl+f"),
-		key.WithHelp("ctrl+f", "add attachment"),
+		key.WithKeys("ctrl+i"),
+		key.WithHelp("ctrl+i", "add attachment"),
 	)
 	km.Chat.Cancel = key.NewBinding(
 		key.WithKeys("esc", "alt+esc"),
@@ -193,6 +263,14 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("up", "ctrl+k", "k"),
 		key.WithHelp("↑", "up"),
 	)
+	km.Chat.FocusRightSidebar = key.NewBinding(
+		key.WithKeys("l"),
+		key.WithHelp("l", "focus sidebar"),
+	)
+	km.Chat.FocusChat = key.NewBinding(
+		key.WithKeys("h"),
+		key.WithHelp("h", "focus chat"),
+	)
 	km.Chat.UpDown = key.NewBinding(
 		key.WithKeys("up", "down"),
 		key.WithHelp("↑↓", "scroll"),
@@ -208,6 +286,18 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.UpDownOneItem = key.NewBinding(
 		key.WithKeys("shift+up", "shift+down"),
 		key.WithHelp("shift+↑↓", "scroll one item"),
+	)
+	km.Chat.PrevUserMessage = key.NewBinding(
+		key.WithKeys("H"),
+		key.WithHelp("H", "prev user message"),
+	)
+	km.Chat.NextUserMessage = key.NewBinding(
+		key.WithKeys("L"),
+		key.WithHelp("L", "next user message"),
+	)
+	km.Chat.PrevNextUserMessage = key.NewBinding(
+		key.WithKeys("H", "L"),
+		key.WithHelp("H/L", "prev/next user message"),
 	)
 	km.Chat.HalfPageDown = key.NewBinding(
 		key.WithKeys("d"),
@@ -245,21 +335,86 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("space"),
 		key.WithHelp("space", "expand/collapse"),
 	)
-	km.Initialize.Yes = key.NewBinding(
-		key.WithKeys("y", "Y"),
-		key.WithHelp("y", "yes"),
+
+	km.Sidebar.UpDown = key.NewBinding(
+		key.WithKeys("up", "down", "k", "j"),
+		key.WithHelp("↑↓", "navigate"),
 	)
-	km.Initialize.No = key.NewBinding(
-		key.WithKeys("n", "N", "esc", "alt+esc"),
-		key.WithHelp("n", "no"),
+	km.Sidebar.Open = key.NewBinding(
+		key.WithKeys("enter", "l"),
+		key.WithHelp("enter", "open"),
 	)
-	km.Initialize.Switch = key.NewBinding(
-		key.WithKeys("left", "right", "tab"),
-		key.WithHelp("tab", "switch"),
+	km.Sidebar.Close = key.NewBinding(
+		key.WithKeys("esc", "h"),
+		key.WithHelp("esc", "close"),
 	)
-	km.Initialize.Enter = key.NewBinding(
-		key.WithKeys("enter"),
-		key.WithHelp("enter", "select"),
+	km.Sidebar.Resize = key.NewBinding(
+		key.WithKeys("[", "]", "-", "+", "=", "shift+left", "shift+right"),
+		key.WithHelp("[/]", "resize"),
+	)
+
+	km.SessionSidebar.VisualSelect = key.NewBinding(
+		key.WithKeys("v"),
+		key.WithHelp("v", "visual select"),
+	)
+	km.SessionSidebar.ToggleSelect = key.NewBinding(
+		key.WithKeys("space", " "),
+		key.WithHelp("space", "toggle select"),
+	)
+	km.SessionSidebar.ArchiveSelect = key.NewBinding(
+		key.WithKeys("a"),
+		key.WithHelp("a", "archive selected"),
+	)
+	// Mark selected sessions read. Like the other single-letter sidebar
+	// bindings it is only handled while the sidebar is focused
+	// (handleLeftSidebarKey), so it never collides with editor keys. "r"
+	// is mnemonic for read.
+	km.SessionSidebar.MarkRead = key.NewBinding(
+		key.WithKeys("r"),
+		key.WithHelp("r", "mark read"),
+	)
+	// Toggle favorite on the session under the cursor. Favorites are
+	// stickied to the top of the inbox view (just below sessions blocked
+	// on a permission prompt). Only handled while the sidebar is focused,
+	// so it never collides with editor keys. "f" is mnemonic for favorite.
+	km.SessionSidebar.Favorite = key.NewBinding(
+		key.WithKeys("f"),
+		key.WithHelp("f", "favorite"),
+	)
+	// Inbox toggle: ctrl+i is byte 0x09 == Tab in terminals without the
+	// Kitty keyboard protocol (which Crush does not enable), and Tab is
+	// already bound to change-focus — so ctrl+i would be an ambiguous
+	// alias. Use a plain "i" instead; it is only handled while the sidebar
+	// is focused (handleLeftSidebarKey), where single letters like v/a are
+	// already owned, and is mnemonic for Inbox.
+	km.SessionSidebar.Inbox = key.NewBinding(
+		key.WithKeys("i"),
+		key.WithHelp("i", "inbox/sessions"),
+	)
+	// Text filter in the focused sidebar. Like the other single-letter
+	// sidebar bindings it is only handled while the sidebar is focused, so
+	// it never collides with the editor's "/" add-file binding.
+	km.SessionSidebar.Search = key.NewBinding(
+		key.WithKeys("/"),
+		key.WithHelp("/", "filter"),
+	)
+	// Jump between sections (workspaces in grouped mode, status sections in
+	// inbox mode). Mirrors vim's paragraph motions.
+	km.SessionSidebar.PrevSection = key.NewBinding(
+		key.WithKeys("{"),
+		key.WithHelp("{", "prev section"),
+	)
+	km.SessionSidebar.NextSection = key.NewBinding(
+		key.WithKeys("}"),
+		key.WithHelp("}", "next section"),
+	)
+	km.SessionSidebar.NodeFilter = key.NewBinding(
+		key.WithKeys("n"),
+		key.WithHelp("n", "filter by machine"),
+	)
+	km.SessionSidebar.Move = key.NewBinding(
+		key.WithKeys("m"),
+		key.WithHelp("m", "move to machine"),
 	)
 
 	return km

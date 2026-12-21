@@ -77,6 +77,13 @@ func (m *Map[K, V]) Len() int {
 
 // GetOrSet gets and returns the key if it exists, otherwise, it executes the
 // given function, set its return value for the given key, and returns it.
+//
+// Note: this is NOT atomic — fn runs without the map lock held, so two
+// concurrent GetOrSet calls for the same absent key can both run fn and the
+// second Set wins. Callers that require exactly-once creation (e.g. a mutex
+// registry) must serialize creation themselves. fn is intentionally run
+// outside the lock so callers may do expensive work (I/O, parsing) without
+// blocking unrelated keys.
 func (m *Map[K, V]) GetOrSet(key K, fn func() V) V {
 	got, ok := m.Get(key)
 	if ok {
@@ -94,6 +101,24 @@ func (m *Map[K, V]) Take(key K) (V, bool) {
 	v, ok := m.inner[key]
 	delete(m.inner, key)
 	return v, ok
+}
+
+// Update atomically applies fn to the current value for key. fn receives the
+// current value (zero-valued if absent) and a bool indicating whether the key
+// was present. If fn returns keep=true, the returned value is stored at key.
+// If fn returns keep=false, the key is deleted (no-op if absent). The whole
+// read-modify-write happens under a single lock, so concurrent Updates on the
+// same key are serialized and never lose writes.
+func (m *Map[K, V]) Update(key K, fn func(current V, present bool) (next V, keep bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.inner[key]
+	next, keep := fn(cur, ok)
+	if keep {
+		m.inner[key] = next
+	} else {
+		delete(m.inner, key)
+	}
 }
 
 // Copy returns a copy of the inner map.
@@ -130,14 +155,6 @@ var (
 	_ json.Unmarshaler = &Map[string, any]{}
 	_ json.Marshaler   = &Map[string, any]{}
 )
-
-// JSONSchemaAlias returns the underlying map type for JSON schema generation.
-// Value receiver is required because github.com/invopop/jsonschema checks
-// interface satisfaction on the non-pointer type after stripping pointers.
-func (Map[K, V]) JSONSchemaAlias() any { //nolint
-	m := map[K]V{}
-	return m
-}
 
 // UnmarshalJSON implements json.Unmarshaler.
 func (m *Map[K, V]) UnmarshalJSON(data []byte) error {

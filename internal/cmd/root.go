@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,26 +22,29 @@ import (
 	fang "charm.land/fang/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/crush/internal/app"
-	"github.com/charmbracelet/crush/internal/client"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/db"
-	"github.com/charmbracelet/crush/internal/event"
-	crushlog "github.com/charmbracelet/crush/internal/log"
-	"github.com/charmbracelet/crush/internal/projects"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/server"
-	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	ui "github.com/charmbracelet/crush/internal/ui/model"
-	"github.com/charmbracelet/crush/internal/version"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/charmtone"
 	xstrings "github.com/charmbracelet/x/exp/strings"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
+	"github.com/taigrr/crush/internal/client"
+	"github.com/taigrr/crush/internal/cluster"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/headless"
+	"github.com/taigrr/crush/internal/lock"
+	crushlog "github.com/taigrr/crush/internal/log"
+	"github.com/taigrr/crush/internal/proto"
+	"github.com/taigrr/crush/internal/server"
+	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/shell"
+	"github.com/taigrr/crush/internal/startuptrace"
+	"github.com/taigrr/crush/internal/ui/anim"
+	"github.com/taigrr/crush/internal/ui/common"
+	ui "github.com/taigrr/crush/internal/ui/model"
+	"github.com/taigrr/crush/internal/version"
+	"github.com/taigrr/crush/internal/workspace"
+	"golang.org/x/mod/semver"
 )
 
 var clientHost string
@@ -55,7 +56,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", server.DefaultHost(), "Connect to a specific crush server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	rootCmd.Flags().BoolP("yolo", "y", false, "Automatically accept all permissions (dangerous mode)")
-	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
+	rootCmd.Flags().StringP("session", "s", "", "Open a previous session by ID or unambiguous prefix, in its own project directory")
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
 
@@ -96,15 +97,31 @@ crush --yolo
 # Run with custom data directory
 crush --data-dir /path/to/custom/.crush
 
-# Continue a previous session
+# Continue a previous session (full ID or unambiguous prefix); the
+# project directory is taken from the session unless --cwd is set
 crush --session {session-id}
 
 # Continue the most recent session
 crush --continue
+
+# Driving Crush from another agent? Print a skill that explains how
+crush skill print
   `,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		sessionID, _ := cmd.Flags().GetString("session")
 		continueLast, _ := cmd.Flags().GetBool("continue")
+
+		if sessionID != "" && !cmd.Flags().Changed("cwd") {
+			dir, err := locateSessionProject(cmd.Context(), sessionID)
+			if err != nil {
+				return err
+			}
+			if dir != "" {
+				if err := cmd.Flags().Set("cwd", dir); err != nil {
+					return err
+				}
+			}
+		}
 
 		ws, cleanup, err := setupWorkspaceWithProgressBar(cmd)
 		if err != nil {
@@ -120,24 +137,32 @@ crush --continue
 			sessionID = sess.ID
 		}
 
-		event.AppInitialized()
-
 		com := common.DefaultCommon(ws)
-		model := ui.New(com, sessionID, continueLast)
+		// Propagate the persisted low-bandwidth flag to the spinner
+		// package before any model is built; per-message anims pick it
+		// up via Settings inheritance.
+		anim.SetDefaultLowBandwidth(com.Config().LowBandwidthEnabled())
+		model := ui.New(com, sessionID, continueLast, resumeCommand(cmd))
 
-		var env uv.Environ = os.Environ()
-		program := tea.NewProgram(
-			model,
+		var env uv.Environ = tuiEnviron()
+		opts := []tea.ProgramOption{
 			tea.WithEnvironment(env),
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(ui.MouseEventFilter),
-		)
+		}
+		// In low-bandwidth mode halve the renderer FPS (default 60 -> 30)
+		// to cut wire traffic over slow links. The spinner clock follows
+		// the flag live; this renderer cap is fixed at startup.
+		if com.Config().LowBandwidthEnabled() {
+			opts = append(opts, tea.WithFPS(30))
+		}
+		program := tea.NewProgram(model, opts...)
 		go ws.Subscribe(program)
+		startuptrace.Mark("program_start")
 
 		if _, err := program.Run(); err != nil {
-			event.Error(err)
 			slog.Error("TUI run error", "error", err)
-			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
+			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/taigrr/crush/issues/new?template=bug.yml")
 		}
 		return nil
 	},
@@ -162,6 +187,9 @@ const defaultVersionTemplate = `{{with .DisplayName}}{{printf "%s " .}}{{end}}{{
 `
 
 func Execute() {
+	// Take the OSC 7577 token before anything can spawn a child.
+	takeProgramResumeToken()
+
 	// FIXME: config.Load uses slog internally during provider resolution,
 	// but the file-based logger isn't set up until after config is loaded
 	// (because the log path depends on the data directory from config).
@@ -190,9 +218,19 @@ func Execute() {
 		rootCmd,
 		fang.WithVersion(version.Version),
 		fang.WithNotifySignal(os.Interrupt),
+		fang.WithErrorHandler(errorHandler),
 	); err != nil {
-		os.Exit(1)
+		os.Exit(headless.ExitCode(err))
 	}
+}
+
+// errorHandler prints command errors, except those a headless command
+// has already reported in its structured output format.
+func errorHandler(w io.Writer, styles fang.Styles, err error) {
+	if headless.IsSilent(err) {
+		return
+	}
+	fang.DefaultErrorHandler(w, styles, err)
 }
 
 // supportsProgressBar tries to determine whether the current terminal supports
@@ -205,13 +243,6 @@ func supportsProgressBar() bool {
 	_, isWindowsTerminal := os.LookupEnv("WT_SESSION")
 
 	return isWindowsTerminal || xstrings.ContainsAnyOf(strings.ToLower(termProg), "ghostty", "iterm2", "rio")
-}
-
-// useClientServer returns true when the client/server architecture is
-// enabled via the CRUSH_CLIENT_SERVER environment variable.
-func useClientServer() bool {
-	v, _ := strconv.ParseBool(os.Getenv("CRUSH_CLIENT_SERVER"))
-	return v
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional
@@ -231,75 +262,10 @@ func setupWorkspaceWithProgressBar(cmd *cobra.Command) (workspace.Workspace, fun
 	return ws, cleanup, err
 }
 
-// setupWorkspace returns a Workspace and cleanup function. When
-// CRUSH_CLIENT_SERVER=1, it connects to a server process and returns a
-// ClientWorkspace. Otherwise it creates an in-process app.App and
-// returns an AppWorkspace.
+// setupWorkspace returns a Workspace and cleanup function. It connects
+// to a server process and returns a ClientWorkspace.
 func setupWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
-	if useClientServer() {
-		return setupClientServerWorkspace(cmd)
-	}
-	return setupLocalWorkspace(cmd)
-}
-
-// setupLocalWorkspace creates an in-process app.App and wraps it in an
-// AppWorkspace.
-func setupLocalWorkspace(cmd *cobra.Command) (workspace.Workspace, func(), error) {
-	debug, _ := cmd.Flags().GetBool("debug")
-	yolo, _ := cmd.Flags().GetBool("yolo")
-	dataDir, _ := cmd.Flags().GetString("data-dir")
-	ctx := cmd.Context()
-
-	cwd, err := ResolveCwd(cmd)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	store, err := config.Init(cwd, dataDir, debug)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	cfg := store.Config()
-	store.Overrides().SkipPermissionRequests = yolo
-
-	if err := os.MkdirAll(cfg.Options.DataDirectory, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("failed to create data directory: %q %w", cfg.Options.DataDirectory, err)
-	}
-
-	gitIgnorePath := filepath.Join(cfg.Options.DataDirectory, ".gitignore")
-	if _, err := os.Stat(gitIgnorePath); os.IsNotExist(err) {
-		if err := os.WriteFile(gitIgnorePath, []byte("*\n"), 0o644); err != nil {
-			return nil, nil, fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
-		}
-	}
-
-	if err := projects.Register(cwd, cfg.Options.DataDirectory); err != nil {
-		slog.Warn("Failed to register project", "error", err)
-	}
-
-	conn, err := db.Connect(ctx, cfg.Options.DataDirectory)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	logFile := filepath.Join(cfg.Options.DataDirectory, "logs", "crush.log")
-	crushlog.Setup(logFile, debug)
-
-	appInstance, err := app.New(ctx, conn, store)
-	if err != nil {
-		_ = conn.Close()
-		slog.Error("Failed to create app instance", "error", err)
-		return nil, nil, err
-	}
-
-	if shouldEnableMetrics(cfg) {
-		event.Init()
-	}
-
-	ws := workspace.NewAppWorkspace(appInstance, store)
-	cleanup := func() { appInstance.Shutdown() }
-	return ws, cleanup, nil
+	return setupClientServerWorkspace(cmd)
 }
 
 // setupClientServerWorkspace connects to a server process and wraps the
@@ -313,35 +279,49 @@ func setupClientServerWorkspace(cmd *cobra.Command) (workspace.Workspace, func()
 	clientWs := workspace.NewClientWorkspace(c, *protoWs)
 
 	if protoWs.Config.IsConfigured() {
+		endInit := startuptrace.Span("cli.init_agent_rpc")
 		if err := clientWs.InitCoderAgent(cmd.Context()); err != nil {
 			slog.Error("Failed to initialize coder agent", "error", err)
 		}
+		endInit()
 	}
 
+	startuptrace.Mark("agent_init")
 	return clientWs, cleanupServer, nil
 }
 
 // connectToServer ensures the server is running, creates a client and
 // workspace, and returns a cleanup function that deletes the workspace.
-func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func(), error) {
+func connectToServer(cmd *cobra.Command, opts ...func(*proto.Workspace)) (*client.Client, *proto.Workspace, func(), error) {
+	endCwd := startuptrace.Span("cli.resolve_cwd")
+	cwd, err := ResolveCwd(cmd)
+	endCwd()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return connectToServerAt(cmd, cwd, opts...)
+}
+
+// connectToServerAt is [connectToServer] for an explicit directory
+// instead of the --cwd flag.
+func connectToServerAt(cmd *cobra.Command, cwd string, opts ...func(*proto.Workspace)) (*client.Client, *proto.Workspace, func(), error) {
 	hostURL, err := server.ParseHostURL(clientHost)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("invalid host URL: %v", err)
 	}
 
-	if err := ensureServer(cmd, hostURL); err != nil {
+	endEnsure := startuptrace.Span("cli.ensure_server")
+	err = ensureServer(cmd, hostURL)
+	endEnsure()
+	if err != nil {
 		return nil, nil, nil, err
 	}
+	startuptrace.Mark("server_ready")
 
 	debug, _ := cmd.Flags().GetBool("debug")
 	yolo, _ := cmd.Flags().GetBool("yolo")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	ctx := cmd.Context()
-
-	cwd, err := ResolveCwd(cmd)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 
 	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
 	if err != nil {
@@ -354,16 +334,20 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		Debug:   debug,
 		YOLO:    yolo,
 		Version: version.Version,
-		Env:     os.Environ(),
+		Env:     shell.WithoutProgramResumeToken(os.Environ()),
+	}
+	for _, opt := range opts {
+		opt(&wsReq)
 	}
 
+	stopNotice := noticeWhileWaiting(ctx, "the crush server to open the workspace at "+cwd)
+	endCreate := startuptrace.Span("cli.create_workspace_rpc")
 	ws, err := c.CreateWorkspace(ctx, wsReq)
+	endCreate()
+	stopNotice()
+	startuptrace.Mark("workspace_created")
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to create workspace: %v", err)
-	}
-
-	if shouldEnableMetrics(ws.Config) {
-		event.Init()
 	}
 
 	if ws.Config != nil {
@@ -386,7 +370,12 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 		_, statErr := os.Stat(hostURL.Host)
 		switch {
 		case statErr == nil:
+			stopCheck := noticeWhileWaiting(cmd.Context(), "the running crush server to answer a version check")
 			restarted, err := restartIfStale(cmd, hostURL)
+			stopCheck()
+			if dv := (*errDaemonVersion)(nil); errors.As(err, &dv) {
+				return dv
+			}
 			if err != nil {
 				slog.Warn("Failed to check server version", "error", err)
 			}
@@ -403,12 +392,26 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 		}
 
 		if needsStart {
+			if clientHost == server.DefaultHost() && cluster.ServiceInstalled() {
+				// The service manager owns the server; spawning our own would
+				// race it for the socket. Nudge it and wait instead.
+				return waitForService(cmd, hostURL)
+			}
+			// Serialize spawn across concurrent clients: spawnAndWaitReady
+			// holds an exclusive lock for the spawn+readiness window and
+			// re-probes inside it, so a client that lost the race skips
+			// its own spawn and uses the now-running server. Stale-socket
+			// removal happens inside the lock too.
+			stop := noticeWhileWaiting(cmd.Context(), "the crush server to start")
+			defer stop()
 			if err := spawnAndWaitReady(cmd, hostURL); err != nil {
 				return fmt.Errorf("failed to initialize crush server: %v", err)
 			}
 			return nil
 		}
 
+		stop := noticeWhileWaiting(cmd.Context(), "the crush server to respond")
+		defer stop()
 		if err := waitForServerReady(cmd.Context(), hostURL); err != nil {
 			return fmt.Errorf("failed to initialize crush server: %v", err)
 		}
@@ -431,12 +434,13 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 	if err != nil {
 		return err
 	}
-	release, err := acquireSpawnLock(filepath.Join(chDir, "start.lock"))
+	release, err := lock.File(cmd.Context(), filepath.Join(chDir, "start.lock"))
 	if err != nil {
 		// If the lock itself is unavailable, fall back to the
 		// unsynchronized path rather than blocking the user.
 		slog.Warn("Failed to acquire spawn lock, proceeding without single-flight", "error", err)
-		if err := startDetachedServer(cmd, hostURL); err != nil {
+		removeStaleSocket(hostURL)
+		if err := startDetachedServer(hostURL); err != nil {
 			return err
 		}
 		return waitForServerReady(cmd.Context(), hostURL)
@@ -453,10 +457,24 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 		return nil
 	}
 
-	if err := startDetachedServer(cmd, hostURL); err != nil {
+	// No responsive server and we hold the lock: any socket on disk is
+	// stale (e.g. left by a crashed server). Remove it before binding.
+	removeStaleSocket(hostURL)
+	if err := startDetachedServer(hostURL); err != nil {
 		return err
 	}
 	return waitForServerReady(cmd.Context(), hostURL)
+}
+
+// removeStaleSocket best-effort removes a unix-socket file so a fresh
+// server can bind. No-op for non-socket schemes and missing files.
+func removeStaleSocket(hostURL *url.URL) {
+	if hostURL.Scheme != "unix" {
+		return
+	}
+	if err := os.Remove(hostURL.Host); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		slog.Warn("Failed to remove stale server socket", "path", hostURL.Host, "error", err)
+	}
 }
 
 // quickHealthProbe issues a single readiness request with the caller's
@@ -486,13 +504,14 @@ func perHostServerDir(hostURL *url.URL) (string, error) {
 // the --host flag so client and server compute the same key.
 func safeHostName(hostURL *url.URL) string {
 	return safeNameRegexp.ReplaceAllString(
-		hostURL.Scheme+"://"+hostURL.Host+hostURL.Path, "_")
+		hostURL.Scheme+"://"+hostURL.Host+hostURL.Path, "_",
+	)
 }
 
 // serverReadyTimeout returns the total budget for the readiness probe.
 // Overridable via CRUSH_SERVER_READY_TIMEOUT (parsed as a Go duration).
 func serverReadyTimeout() time.Duration {
-	const def = 10 * time.Second
+	const def = defaultServerReadyTimeout
 	v := os.Getenv("CRUSH_SERVER_READY_TIMEOUT")
 	if v == "" {
 		return def
@@ -504,9 +523,9 @@ func serverReadyTimeout() time.Duration {
 	return d
 }
 
-// waitForServerReady polls GET /v1/health until the server responds with
-// any 2xx status or the total timeout elapses. Each attempt uses a short
-// per-attempt timeout so a hung listener doesn't burn the whole budget.
+// waitForServerReady polls GET /v1/health with backoff until the server
+// responds with any 2xx status or [serverReadyTimeout] elapses. Dial
+// errors (missing socket, refused connection) count as "not up yet".
 //
 // The HTTP transport is built to mirror how *client.Client dials so the
 // same unix socket / npipe / tcp setups all work uniformly here.
@@ -515,36 +534,21 @@ func waitForServerReady(ctx context.Context, hostURL *url.URL) error {
 	if err != nil {
 		return err
 	}
+	return newReadyPoller(serverReadyTimeout()).poll(ctx, func(ctx context.Context) error {
+		return probeHealth(ctx, httpClient, reqURL, hostURL)
+	})
+}
 
-	const perAttempt = 100 * time.Millisecond
-	deadline := time.Now().Add(serverReadyTimeout())
-
-	var lastErr error
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if time.Now().After(deadline) {
-			if lastErr != nil {
-				return lastErr
-			}
-			return fmt.Errorf("timed out waiting for server readiness")
-		}
-
-		attemptCtx, cancel := context.WithTimeout(ctx, perAttempt)
-		err := probeHealth(attemptCtx, httpClient, reqURL, hostURL)
-		cancel()
-		if err == nil {
-			return nil
-		}
-		lastErr = err
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(perAttempt):
-		}
+// waitForServiceReady waits for the background service on hostURL to
+// answer health checks after a (re)start, pointing at the service logs
+// on failure.
+func waitForServiceReady(ctx context.Context, hostURL *url.URL) error {
+	stop := noticeWhileWaiting(ctx, "the background crush service to start")
+	defer stop()
+	if err := waitForServerReady(ctx, hostURL); err != nil {
+		return fmt.Errorf("the background service did not come up (see %s): %w", serviceLogDir(), err)
 	}
+	return nil
 }
 
 // readinessHTTPClient builds an *http.Client whose transport dials the
@@ -560,7 +564,7 @@ func readinessHTTPClient(hostURL *url.URL) (*http.Client, string, error) {
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return c.Dial(ctx, network, addr)
 	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
+	if isLocalSocket(hostURL) {
 		tr.DisableCompression = true
 	}
 
@@ -569,7 +573,7 @@ func readinessHTTPClient(hostURL *url.URL) (*http.Client, string, error) {
 	// For unix sockets / named pipes we still need a syntactically valid
 	// HTTP URL; the actual address is resolved by the dialer.
 	host := hostURL.Host
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
+	if isLocalSocket(hostURL) {
 		host = client.DummyHost
 	}
 	reqURL := (&url.URL{Scheme: "http", Host: host, Path: "/v1/health"}).String()
@@ -583,7 +587,7 @@ func probeHealth(ctx context.Context, h *http.Client, reqURL string, hostURL *ur
 	if err != nil {
 		return err
 	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
+	if isLocalSocket(hostURL) {
 		req.Host = client.DummyHost
 	}
 	rsp, err := h.Do(req)
@@ -617,6 +621,19 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	if vi.Version == version.Version && vi.BuildID == version.BuildID {
 		return false, nil
 	}
+	if !clientIsNewer(version.Version, vi.Version) {
+		// The server is a newer release than this client, typically
+		// because this very process just installed it (`crush cluster
+		// upgrade` polls the server after upgrading). Restarting would
+		// bring back the same newer binary, so every call would bounce a
+		// healthy server; talk to it as is.
+		slog.Warn("Server is newer than this client; not restarting it",
+			"server_version", vi.Version, "client_version", version.Version)
+		return false, nil
+	}
+	if vi.Persistent && cluster.ServiceInstalled() {
+		return false, restartPersistentDaemon(cmd, c, vi)
+	}
 	slog.Info(
 		"Server version mismatch, restarting",
 		"server_version", vi.Version,
@@ -641,9 +658,108 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	return true, nil
 }
 
+// clientIsNewer reports whether restarting a server running version
+// server for a client built as client could pick up the client's build.
+// Different builds of one version (local development) and unparsable
+// versions count as newer; a release client never replaces a server
+// running a newer release.
+func clientIsNewer(client, server string) bool {
+	cv, sv := canonicalSemver(client), canonicalSemver(server)
+	if cv == "" || sv == "" {
+		return true
+	}
+	return semver.Compare(cv, sv) >= 0
+}
+
+func canonicalSemver(v string) string {
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	if !semver.IsValid(v) {
+		return ""
+	}
+	return v
+}
+
+// errDaemonVersion is returned when a persistent daemon managed by
+// launchd/systemd keeps running a different build than this client.
+type errDaemonVersion struct{ server string }
+
+func (e *errDaemonVersion) Error() string {
+	return fmt.Sprintf("the crush daemon runs version %s but this client is %s; run `crush upgrade` (or `crush cluster uninstall-service`)", e.server, version.Version)
+}
+
+// restartPersistentDaemon restarts a daemon that is supervised by a
+// service manager. Spawning our own server would fight the supervisor
+// for the socket, so instead we stop it and wait for the supervisor to
+// bring it back on the (now upgraded) binary.
+func restartPersistentDaemon(cmd *cobra.Command, c *client.Client, vi *proto.VersionInfo) error {
+	slog.Info("Daemon version mismatch, restarting via service manager",
+		"server_version", vi.Version, "client_version", version.Version)
+	if _, err := cluster.RestartService(cmd.Context()); err != nil {
+		_ = c.ShutdownServer(cmd.Context())
+	}
+	err := newReadyPoller(serverReadyTimeout()).poll(cmd.Context(), func(ctx context.Context) error {
+		nvi, err := c.VersionInfo(ctx)
+		if err != nil {
+			return err
+		}
+		if nvi.Version == version.Version && nvi.BuildID == version.BuildID {
+			return nil
+		}
+		if nvi.BuildID != vi.BuildID {
+			// The supervisor restarted it, but on a different build.
+			return stopPolling(&errDaemonVersion{server: nvi.Version})
+		}
+		return &errDaemonVersion{server: vi.Version}
+	})
+	if err == nil || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if dv, ok := errors.AsType[*errDaemonVersion](err); ok {
+		return dv
+	}
+	return &errDaemonVersion{server: vi.Version}
+}
+
 var safeNameRegexp = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
 
-func startDetachedServer(cmd *cobra.Command, hostURL *url.URL) error {
+// resumeCommand is how a terminal restarts this crush, without the session.
+func resumeCommand(cmd *cobra.Command) ui.ResumeCommand {
+	exe, err := os.Executable()
+	if err != nil {
+		return ui.ResumeCommand{}
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	dir, err := os.Getwd()
+	if err != nil || !filepath.IsAbs(dir) {
+		return ui.ResumeCommand{}
+	}
+
+	args := []string{exe}
+	if cmd.Flags().Changed("debug") {
+		args = append(args, "--debug")
+	}
+	if cmd.Flags().Changed("yolo") {
+		args = append(args, "--yolo")
+	}
+	if cmd.Flags().Changed("data-dir") {
+		dataDir, _ := cmd.Flags().GetString("data-dir")
+		abs, err := filepath.Abs(dataDir)
+		if err != nil {
+			return ui.ResumeCommand{}
+		}
+		args = append(args, "--data-dir", abs)
+	}
+	if cmd.Flags().Changed("host") {
+		args = append(args, "--host", clientHost)
+	}
+	return ui.ResumeCommand{Args: args, Dir: dir}
+}
+
+func startDetachedServer(hostURL *url.URL) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("failed to get executable path: %v", err)
@@ -664,18 +780,19 @@ func startDetachedServer(cmd *cobra.Command, hostURL *url.URL) error {
 	// DETACHED_PROCESS on windows) is what truly detaches the child from
 	// this process's lifetime.
 	c := exec.CommandContext(context.Background(), exe, cmdArgs...)
+	c.Env = append(shell.WithoutProgramResumeToken(os.Environ()), "CRUSH_PROFILE_PORT=6061")
 	stdoutPath := filepath.Join(chDir, "stdout.log")
 	stderrPath := filepath.Join(chDir, "stderr.log")
 	detachProcess(c)
 
-	stdout, err := os.Create(stdoutPath)
+	stdout, err := os.OpenFile(stdoutPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to create stdout log file: %v", err)
 	}
 	defer stdout.Close()
 	c.Stdout = stdout
 
-	stderr, err := os.Create(stderrPath)
+	stderr, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("failed to create stderr log file: %v", err)
 	}
@@ -691,19 +808,6 @@ func startDetachedServer(cmd *cobra.Command, hostURL *url.URL) error {
 	}
 
 	return nil
-}
-
-func shouldEnableMetrics(cfg *config.Config) bool {
-	if v, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_METRICS")); v {
-		return false
-	}
-	if v, _ := strconv.ParseBool(os.Getenv("DO_NOT_TRACK")); v {
-		return false
-	}
-	if cfg.Options.DisableMetrics {
-		return false
-	}
-	return true
 }
 
 func MaybePrependStdin(prompt string) (string, error) {
@@ -741,8 +845,7 @@ func resolveWorkspaceSessionID(ctx context.Context, ws workspace.Workspace, id s
 
 	var matches []session.Session
 	for _, s := range sessions {
-		hash := session.HashID(s.ID)
-		if hash == id || strings.HasPrefix(hash, id) {
+		if sessionIDMatches(s.ID, id) {
 			matches = append(matches, s)
 		}
 	}
@@ -773,26 +876,20 @@ func ResolveCwd(cmd *cobra.Command) (string, error) {
 	return cwd, nil
 }
 
-func createDotCrushDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("failed to create data directory: %q %w", dir, err)
-	}
-
-	gitIgnorePath := filepath.Join(dir, ".gitignore")
-	content, err := os.ReadFile(gitIgnorePath)
-
-	// create or update if old version
-	if os.IsNotExist(err) || string(content) == oldGitIgnore {
-		if err := os.WriteFile(gitIgnorePath, []byte(defaultGitIgnore), 0o644); err != nil {
-			return fmt.Errorf("failed to create .gitignore file: %q %w", gitIgnorePath, err)
-		}
-	}
-
-	return nil
+// isLocalSocket reports whether u addresses a Unix socket or Windows named
+// pipe rather than a TCP host.
+func isLocalSocket(u *url.URL) bool {
+	return u.Scheme == "unix" || u.Scheme == "npipe"
 }
 
-//go:embed gitignore/old
-var oldGitIgnore string
-
-//go:embed gitignore/default
-var defaultGitIgnore string
+// waitForService (re)starts the installed background service and waits
+// for it to answer on hostURL.
+func waitForService(cmd *cobra.Command, hostURL *url.URL) error {
+	if quickHealthProbe(cmd.Context(), hostURL) == nil {
+		return nil
+	}
+	if _, err := cluster.RestartService(cmd.Context()); err != nil {
+		slog.Warn("Failed to start background service", "error", err)
+	}
+	return waitForServiceReady(cmd.Context(), hostURL)
+}

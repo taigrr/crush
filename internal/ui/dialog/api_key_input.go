@@ -10,13 +10,12 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
-	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/exp/charmtone"
+	"github.com/taigrr/catwalk/pkg/catwalk"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/styles"
+	"github.com/taigrr/crush/internal/ui/util"
 )
 
 type APIKeyInputState int
@@ -64,13 +63,14 @@ func NewAPIKeyInput(
 ) (*APIKeyInput, tea.Cmd) {
 	t := com.Styles
 
-	m := APIKeyInput{}
-	m.com = com
-	m.isOnboarding = isOnboarding
-	m.provider = provider
-	m.model = model
-	m.modelType = modelType
-	m.width = 60
+	m := APIKeyInput{
+		com:          com,
+		isOnboarding: isOnboarding,
+		provider:     provider,
+		model:        model,
+		modelType:    modelType,
+		width:        60,
+	}
 
 	innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize() - 2
 
@@ -249,7 +249,7 @@ func (m *APIKeyInput) inputView() string {
 		m.input.Blur()
 	case APIKeyInputStateError:
 		ts := t.TextInput
-		ts.Focused.Prompt = ts.Focused.Prompt.Foreground(charmtone.Cherry)
+		ts.Focused.Prompt = ts.Focused.Prompt.Foreground(t.LSP.ErrorDiagnostic.GetForeground())
 
 		m.input.Prompt = styles.LSPErrorIcon + " "
 		m.input.SetStyles(ts)

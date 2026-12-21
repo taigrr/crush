@@ -8,17 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/fsext"
-	"github.com/charmbracelet/crush/internal/home"
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/charmbracelet/x/powernap/pkg/transport"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/csync"
+	"github.com/taigrr/crush/internal/fsext"
+	"github.com/taigrr/crush/internal/home"
 )
 
 // DiagnosticCounts holds the count of diagnostics by severity.
@@ -43,8 +44,8 @@ type Client struct {
 	// Configuration for this LSP client
 	config config.LSPConfig
 
-	// Original context and resolver for recreating the client
-	ctx      context.Context
+	// resolver expands variables in the configured command/args/env
+	// when (re)creating the underlying server process.
 	resolver config.VariableResolver
 
 	// Diagnostic change callback
@@ -67,7 +68,6 @@ type Client struct {
 
 // New creates a new LSP client using the powernap implementation.
 func New(
-	ctx context.Context,
 	name string,
 	cfg config.LSPConfig,
 	resolver config.VariableResolver,
@@ -80,7 +80,6 @@ func New(
 		diagnostics: csync.NewVersionedMap[protocol.DocumentURI, []protocol.Diagnostic](),
 		openFiles:   csync.NewMap[string, *OpenFileInfo](),
 		config:      cfg,
-		ctx:         ctx,
 		debug:       debug,
 		resolver:    resolver,
 		cwd:         cwd,
@@ -224,7 +223,14 @@ func (c *Client) Restart() error {
 		openFiles = append(openFiles, string(uri))
 	}
 
-	closeCtx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	// Restart is an independent lifecycle operation, so derive its
+	// timeouts from a fresh background context rather than c.ctx. The
+	// stored c.ctx is whatever request/tool context first triggered this
+	// client's creation (e.g. a view or diagnostics tool call) and is
+	// almost always already cancelled by the time a restart is
+	// requested; inheriting it would make these timeouts born cancelled
+	// and cause Initialize to fail immediately with "context canceled".
+	closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if err := c.Close(closeCtx); err != nil {
@@ -240,7 +246,7 @@ func (c *Client) Restart() error {
 		return err
 	}
 
-	initCtx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
+	initCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	c.SetServerState(StateStarting)
@@ -257,6 +263,7 @@ func (c *Client) Restart() error {
 		c.SetServerState(StateError)
 		return err
 	}
+	c.SetServerState(readyState(c))
 
 	for _, uri := range openFiles {
 		if err := c.OpenFile(initCtx, uri); err != nil {
@@ -276,6 +283,10 @@ const (
 	StateError
 	StateStopped
 	StateDisabled
+	// StateWarn means the server is running but none of its configured
+	// root markers exist at the workspace root, so project-wide results
+	// (rename, references) may be incomplete.
+	StateWarn
 )
 
 // GetServerState returns the current state of the LSP server
@@ -523,6 +534,30 @@ func (c *Client) RegisterServerRequestHandler(method string, handler transport.H
 	c.client.RegisterHandler(method, handler)
 }
 
+// readyState is StateWarn when the client is running without any of its
+// root markers at the workspace root, otherwise StateReady.
+func readyState(c *Client) ServerState {
+	if c.RootWarning() != "" {
+		return StateWarn
+	}
+	return StateReady
+}
+
+// RootWarning returns a human-readable warning when none of the configured
+// root markers exist at the workspace root, or "" when the root looks fine
+// (or no markers are configured).
+func (c *Client) RootWarning() string {
+	if c == nil || len(c.config.RootMarkers) == 0 {
+		return ""
+	}
+	for _, file := range c.config.RootMarkers {
+		if _, err := os.Stat(filepath.Join(c.cwd, file)); err == nil {
+			return ""
+		}
+	}
+	return fmt.Sprintf("no %s at workspace root; cross-file results may be incomplete", strings.Join(c.config.RootMarkers, "/"))
+}
+
 // openKeyConfigFiles opens important configuration files that help initialize the server.
 func (c *Client) openKeyConfigFiles(ctx context.Context) {
 	// Try to open each file, ignoring errors if they don't exist
@@ -668,4 +703,56 @@ func (c *Client) FindReferences(ctx context.Context, filepath string, line, char
 	// NOTE: line and character should be 0-based.
 	// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#position
 	return c.client.FindReferences(ctx, filepath, line-1, character-1, includeDeclaration)
+}
+
+// FindDefinition resolves the definition of the symbol at the given
+// position. Inputs are 1-based to match grep output; powernap converts
+// to LSP's 0-based internally.
+func (c *Client) FindDefinition(ctx context.Context, filepath string, line, character int) ([]protocol.Location, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	return c.client.RequestDefinition(ctx, filepath, line-1, character-1)
+}
+
+// DocumentSymbols returns the outline of a file: top-level declarations
+// and their nested children when the server emits hierarchical results.
+// Inputs and ranges are LSP-native (0-based) here; the consumer renders
+// them.
+func (c *Client) DocumentSymbols(ctx context.Context, filepath string) ([]protocol.DocumentSymbolResult, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	return c.client.RequestDocumentSymbols(ctx, filepath)
+}
+
+// Rename returns the WorkspaceEdit the LSP server proposes for renaming
+// the symbol at (line, character) to newName. Inputs are 1-based.
+//
+// The caller is responsible for applying the edit on disk (typically via
+// internal/lsp/util.ApplyWorkspaceEdit) and gating it behind a permission
+// prompt — Rename can touch arbitrary files in the workspace.
+func (c *Client) Rename(ctx context.Context, filepath string, line, character int, newName string) (*protocol.WorkspaceEdit, error) {
+	if err := c.OpenFileOnDemand(ctx, filepath); err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	return c.client.RequestRename(ctx, filepath, line-1, character-1, newName)
+}
+
+// OffsetEncoding exposes the negotiated UTF-16/UTF-8/UTF-32 encoding so
+// callers (e.g. the rename tool) can hand it to lsp/util.ApplyWorkspaceEdit.
+func (c *Client) OffsetEncoding() powernap.OffsetEncoding {
+	return c.client.GetOffsetEncoding()
 }

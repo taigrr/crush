@@ -6,18 +6,37 @@ import (
 	"slices"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/app"
-	"github.com/charmbracelet/crush/internal/lsp"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/styles"
+	"github.com/taigrr/crush/internal/workspace"
 )
 
 // LSPInfo wraps LSP client information with diagnostic counts by severity.
 type LSPInfo struct {
-	app.LSPClientInfo
+	workspace.LSPClientInfo
 	Diagnostics map[protocol.DiagnosticSeverity]int
+}
+
+// applyLSPEvent folds an LSP event into the cached client states. Diagnostic
+// updates (the frequent case) carry everything needed and are applied in
+// place; a state change, or diagnostics for a client not seen yet, refreshes
+// the full state set since it may add or drop clients.
+func (m *UI) applyLSPEvent(ev workspace.LSPEvent) tea.Cmd {
+	if ev.Type == workspace.LSPEventDiagnosticsChanged {
+		if info, ok := m.lspStates[ev.Name]; ok {
+			info.DiagnosticCount = ev.DiagnosticCount
+			info.Diagnostics = ev.Diagnostics
+			m.lspStates[ev.Name] = info
+			return nil
+		}
+	}
+	// Refetch off the Update goroutine; the result arrives as an
+	// lspStateChangedMsg.
+	return m.loadInitialLSPStates()
 }
 
 // lspInfo renders the LSP status section showing active LSP clients and their
@@ -25,14 +44,14 @@ type LSPInfo struct {
 func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 	t := m.com.Styles
 
-	states := slices.SortedFunc(maps.Values(m.lspStates), func(a, b app.LSPClientInfo) int {
+	states := slices.SortedFunc(maps.Values(m.lspStates), func(a, b workspace.LSPClientInfo) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 
 	var lsps []LSPInfo
 	for _, state := range states {
 		lspErrs := map[protocol.DiagnosticSeverity]int{}
-		counts := m.com.Workspace.LSPGetDiagnosticCounts(state.Name)
+		counts := state.Diagnostics
 		lspErrs[protocol.SeverityError] = counts.Error
 		lspErrs[protocol.SeverityWarning] = counts.Warning
 		lspErrs[protocol.SeverityHint] = counts.Hint
@@ -95,6 +114,13 @@ func lspList(t *styles.Styles, lsps []LSPInfo, width, maxItems int) string {
 			description = t.Resource.StatusText.Render("starting...")
 		case lsp.StateReady:
 			icon = t.Resource.OnlineIcon.String()
+			diagnostics = lspDiagnostics(t, l.Diagnostics)
+		case lsp.StateWarn:
+			icon = t.Resource.WarningIcon.String()
+			description = t.Resource.StatusText.Render("no root marker")
+			if l.Error != nil {
+				description = t.Resource.StatusText.Render(l.Error.Error())
+			}
 			diagnostics = lspDiagnostics(t, l.Diagnostics)
 		case lsp.StateError:
 			icon = t.Resource.ErrorIcon.String()

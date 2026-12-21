@@ -2,51 +2,44 @@ package model
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"image"
+	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/ui/common"
-	"github.com/charmbracelet/crush/internal/ui/logo"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/ultraviolet/layout"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/taigrr/crush/internal/swarm"
+	"github.com/taigrr/crush/internal/ui/common"
+	"github.com/taigrr/crush/internal/ui/logo"
+	"github.com/taigrr/crush/internal/ui/styles"
+	"github.com/taigrr/crush/internal/workspace"
+	"github.com/taigrr/crush/internal/worktree"
 )
 
 // modelInfo renders the current model information including reasoning
 // settings and context usage/cost for the sidebar.
 func (m *UI) modelInfo(width int) string {
-	model := m.selectedLargeModel()
-	reasoningInfo := ""
+	model := m.effectiveModel()
 	providerName := ""
+	reasoningInfo := ""
 
 	if model != nil {
-		// Get provider name first
-		providerConfig, ok := m.com.Config().Providers.Get(model.ModelCfg.Provider)
-		if ok {
+		if providerConfig, ok := m.com.Config().Providers.Get(model.ModelCfg.Provider); ok {
 			providerName = providerConfig.Name
-
-			// Only check reasoning if model can reason
-			if model.CatwalkCfg.CanReason {
-				if len(model.CatwalkCfg.ReasoningLevels) == 0 {
-					if model.ModelCfg.Think {
-						reasoningInfo = "Thinking On"
-					} else {
-						reasoningInfo = "Thinking Off"
-					}
-				} else {
-					reasoningEffort := cmp.Or(model.ModelCfg.ReasoningEffort, model.CatwalkCfg.DefaultReasoningEffort)
-					reasoningInfo = fmt.Sprintf("Reasoning %s", common.FormatReasoningEffort(reasoningEffort))
-				}
-			}
+			reasoningInfo = reasoningInfoFor(model)
 		}
 	}
 
 	var modelContext *common.ModelContextInfo
-	if model != nil && m.session != nil {
+	if model != nil && m.sidebarSession() != nil {
+		sess := m.sidebarSession()
 		modelContext = &common.ModelContextInfo{
-			ContextUsed:  m.session.CompletionTokens + m.session.PromptTokens,
-			Cost:         m.session.Cost,
-			ModelContext: model.CatwalkCfg.ContextWindow,
+			ContextUsed:  sess.CompletionTokens + sess.PromptTokens,
+			Cost:         sess.Cost,
+			ModelContext: int64(model.CatwalkCfg.ContextWindow),
 		}
 	}
 	var modelName string
@@ -54,6 +47,22 @@ func (m *UI) modelInfo(width int) string {
 		modelName = model.CatwalkCfg.Name
 	}
 	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits)
+}
+
+// reasoningInfoFor builds the sidebar's reasoning label for a model: the
+// thinking/reasoning state. Returns "" when the model cannot reason.
+func reasoningInfoFor(model *workspace.AgentModel) string {
+	if !model.CatwalkCfg.CanReason {
+		return ""
+	}
+	if len(model.CatwalkCfg.ReasoningLevels) == 0 {
+		if model.ModelCfg.Think {
+			return "Thinking On"
+		}
+		return "Thinking Off"
+	}
+	effort := cmp.Or(model.ModelCfg.ReasoningEffort, model.CatwalkCfg.DefaultReasoningEffort)
+	return fmt.Sprintf("Reasoning %s", common.FormatReasoningEffort(effort))
 }
 
 // getDynamicHeightLimits will give us the num of items to show in each section based on the height
@@ -125,9 +134,30 @@ func getDynamicHeightLimits(availableHeight, fileCount, lspCount, mcpCount, skil
 	return maxFiles, maxLSPs, maxMCPs, maxSkills
 }
 
+// swarmAddressCopiedMessage is the footer alert shown after a click on the
+// sidebar's swarm address copies it to the clipboard.
+const swarmAddressCopiedMessage = "Swarm address copied to clipboard"
+
+// handleSwarmAddressClick copies the session's swarm address when the click
+// lands on the sidebar row that renders it. It reports whether the click
+// was consumed. Row/address are recorded by drawSidebar each frame, so a
+// click is only honored against the last drawn layout.
+func (m *UI) handleSwarmAddressClick(msg tea.MouseClickMsg) (tea.Cmd, bool) {
+	if m.swarmAddrRow < 0 || m.swarmAddr == "" {
+		return nil, false
+	}
+	pt := image.Pt(msg.X, msg.Y)
+	if !pt.In(m.layout.sidebar) || msg.Y != m.swarmAddrRow {
+		return nil, false
+	}
+	return common.CopyToClipboard(m.swarmAddr, swarmAddressCopiedMessage), true
+}
+
 // sidebar renders the chat sidebar containing session title, working
 // directory, model info, file list, LSP status, and MCP status.
 func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
+	m.swarmAddrRow = -1
+	m.swarmAddr = ""
 	if m.session == nil {
 		return
 	}
@@ -138,22 +168,114 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 	width := area.Dx()
 	height := area.Dy()
 
-	title := t.Sidebar.SessionTitle.Width(width).MaxHeight(2).Render(m.session.Title)
-	cwd := common.PrettyPath(t, m.com.Workspace.WorkingDir(), width)
+	// sess is the session whose stats this sidebar renders: the previewed
+	// session while a live preview is shown, otherwise the committed one
+	// (see sidebarSession). Everything session-specific below reads from
+	// sess so the sidebar tracks the chat's live preview.
+	sess := m.sidebarSession()
+
+	title := m.renderSessionTitle(t.Sidebar.SessionTitle, width)
+
+	// Swarm identity line: "<colorblock> <color-animal>" shown above
+	// the session title so the session's addressable name is visible
+	// alongside its summary. Empty when the session has no assigned
+	// identity yet.
+	var swarmLine string
+	if sess != nil && sess.Color != "" && sess.Animal != "" {
+		square := common.SwarmSquare(sess.Color)
+		addr := swarm.FormatAddress(
+			swarm.Identity{Color: sess.Color, Animal: sess.Animal},
+			sess.ID,
+		)
+		m.swarmAddr = addr
+		label := t.Sidebar.WorkingDir.Render(addr)
+		if square != "" {
+			swarmLine = square + " " + label
+		} else {
+			swarmLine = label
+		}
+		swarmLine = ansi.Truncate(swarmLine, width, "…")
+	}
+
+	// Config root (always the .crush/ project root) with wrench icon.
+	cfgRootPath := m.com.Workspace.BaseDir()
+	cfgRoot := common.PrettyPath(t, styles.WrenchIcon+" "+cfgRootPath, width)
+
+	// Effective working dir for this session. Prefer the session's own
+	// recorded working dir so attaching to a session that was started in
+	// a different worktree shows that worktree, not this client's launch
+	// cwd. Falls back to the client's launch cwd when unrecorded.
+	// Only shown when different from the config root (e.g. linked worktrees).
+	effectivePath := m.com.Workspace.EffectiveWorkingDir()
+	if sess != nil && sess.WorkingDir != "" {
+		effectivePath = sess.WorkingDir
+	}
+	var cwdLine string
+	if effectivePath != cfgRootPath {
+		cwdLine = common.PrettyPath(t, styles.FolderIcon+" "+effectivePath, width)
+	}
+
+	if m.sidebarLogoWidth > 0 && m.versionLabel() != m.sidebarLogoLabel {
+		m.cacheSidebarLogo(m.sidebarLogoWidth)
+	}
 	sidebarLogo := m.sidebarLogo
 	if height < logoHeightBreakpoint {
 		sidebarLogo = logo.SmallRender(m.com.Styles, width, logo.Opts{
 			Hyper: m.com.IsHyper(),
 		})
 	}
+
+	// Build git/worktree info line with git symbol prefix.
+	var gitInfo string
+	var activeWorktree *worktree.Worktree
+	if sess != nil && m.com.Workspace.WorktreesEnabled() {
+		activeWorktree, _ = m.com.Workspace.GetActiveWorktree(context.Background(), sess.ID)
+	}
+	if activeWorktree != nil {
+		gitInfo = t.Sidebar.WorkingDir.Render("⑂ " + activeWorktree.Name)
+	} else if branch := m.com.Workspace.GitBranchForDir(effectivePath); branch != "" {
+		gitInfo = t.Sidebar.WorkingDir.Render(styles.GitBranchIcon + " " + branch)
+	}
+
 	blocks := []string{
 		sidebarLogo,
+	}
+	if swarmLine != "" {
+		blocks = append(blocks, swarmLine)
+	}
+	// Connection status, shown just above the session title (between
+	// the identity block and the title) only while something needs
+	// attention (starting up or reconnecting), so it is noticed
+	// without adding clutter once healthy. Read live from the
+	// workspace so the sidebar and header share one source of truth.
+	if connLine := connectionStatusLine(t, m.com.Workspace.ConnectionState(), width); connLine != "" {
+		blocks = append(blocks, connLine)
+	}
+	blocks = append(
+		blocks,
 		title,
 		"",
-		cwd,
+		cfgRoot,
+	)
+	if cwdLine != "" {
+		blocks = append(blocks, cwdLine)
+	}
+	if gitInfo != "" {
+		blocks = append(blocks, gitInfo)
+	}
+	blocks = append(
+		blocks,
 		"",
 		m.modelInfo(width),
 		"",
+	)
+	// Embedding backfill progress, shown under the model and above
+	// modified files, only while a backfill is running.
+	if embProgress := m.embeddingProgress(width); embProgress != "" {
+		blocks = append(blocks, embProgress, "")
+	}
+	if tp := m.transferProgress(width); tp != "" {
+		blocks = append(blocks, tp, "")
 	}
 
 	sidebarHeader := lipgloss.JoinVertical(
@@ -161,14 +283,13 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 		blocks...,
 	)
 
-	var remainingHeightArea image.Rectangle
-	layout.Vertical(
-		layout.Len(lipgloss.Height(sidebarHeader)),
-		layout.Fill(1),
-	).Split(m.layout.sidebar).Assign(new(image.Rectangle), &remainingHeightArea)
-	remainingHeight := remainingHeightArea.Dy() - 6
+	// Render all sections at their full size, then virtual-scroll the
+	// joined content. Give a very large available height so nothing is
+	// truncated by the per-section limits.
+	const maxAvailableHeight = 100000
+	sidebarFiles := m.sidebarFiles()
 	filesCount := 0
-	for _, f := range m.sessionFiles {
+	for _, f := range sidebarFiles {
 		if f.Additions == 0 && f.Deletions == 0 {
 			continue
 		}
@@ -186,29 +307,73 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	skillsCount := len(m.skillStatusItems())
 
-	maxFiles, maxLSPs, maxMCPs, maxSkills := getDynamicHeightLimits(remainingHeight, filesCount, lspsCount, mcpsCount, skillsCount)
+	maxFiles, maxLSPs, maxMCPs, maxSkills := getDynamicHeightLimits(maxAvailableHeight, filesCount, lspsCount, mcpsCount, skillsCount)
 
 	lspSection := m.lspInfo(width, maxLSPs, true)
 	mcpSection := m.mcpInfo(width, maxMCPs, true)
 	skillsSection := m.skillsInfo(width, maxSkills, true)
-	filesSection := m.filesInfo(m.com.Workspace.WorkingDir(), width, maxFiles, true)
+	filesSection := m.filesInfo(sidebarFiles, m.com.Workspace.WorkingDir(), width, maxFiles, true)
+
+	// Build the full sidebar content.
+	fullContent := lipgloss.JoinVertical(
+		lipgloss.Left,
+		sidebarHeader,
+		filesSection,
+		"",
+		lspSection,
+		"",
+		mcpSection,
+		"",
+		skillsSection,
+	)
+
+	// Split into lines for virtual scrolling and update scroll bookkeeping.
+	lines := strings.Split(fullContent, "\n")
+	totalLines := len(lines)
+	m.rightSidebarScrollable = totalLines > height
+	m.rightSidebarMaxOffsetVal = max(0, totalLines-height)
+
+	// Clamp the offset in case content shrank since the last frame.
+	if m.rightSidebarOffset > m.rightSidebarMaxOffsetVal {
+		m.rightSidebarOffset = m.rightSidebarMaxOffsetVal
+	}
+
+	// The swarm line is the first block after the logo, so its index in
+	// lines is the logo's height. Translate through the scroll offset to
+	// an absolute screen row; -1 when scrolled out of view.
+	if swarmLine != "" {
+		swarmRow := lipgloss.Height(sidebarLogo) - m.rightSidebarOffset
+		if swarmRow >= 0 && swarmRow < height {
+			m.swarmAddrRow = area.Min.Y + swarmRow
+		}
+	}
+
+	end := min(m.rightSidebarOffset+height, totalLines)
+	visibleStr := strings.Join(lines[m.rightSidebarOffset:end], "\n")
+
+	// Show the scrollbar only while the sidebar is focused and scrollable.
+	scrollbarVisible := m.rightSidebarScrollable && m.focus == uiFocusRightSidebar
+
+	contentWidth := width
+	if scrollbarVisible {
+		contentWidth = width - 1
+	}
 
 	uv.NewStyledString(
 		lipgloss.NewStyle().
-			MaxWidth(width).
+			MaxWidth(contentWidth).
 			MaxHeight(height).
-			Render(
-				lipgloss.JoinVertical(
-					lipgloss.Left,
-					sidebarHeader,
-					filesSection,
-					"",
-					lspSection,
-					"",
-					mcpSection,
-					"",
-					skillsSection,
-				),
-			),
+			Render(visibleStr),
 	).Draw(scr, area)
+
+	if scrollbarVisible {
+		scrollbar := common.Scrollbar(m.com.Styles, height, totalLines, height, m.rightSidebarOffset)
+		if scrollbar != "" {
+			scrollbarArea := image.Rectangle{
+				Min: image.Point{X: area.Max.X - 1, Y: area.Min.Y},
+				Max: area.Max,
+			}
+			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+		}
+	}
 }

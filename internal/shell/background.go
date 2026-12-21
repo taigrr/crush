@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/taigrr/crush/internal/csync"
 )
 
 const (
@@ -17,6 +18,10 @@ const (
 	MaxBackgroundJobs = 50
 	// CompletedJobRetentionMinutes is how long to keep completed jobs before auto-cleanup (8 hours)
 	CompletedJobRetentionMinutes = 8 * 60
+	// KillGracePeriod is how long to wait for a graceful shutdown before abandoning.
+	// We cannot forcefully kill processes spawned by mvdan.cc/sh since we don't have
+	// direct access to their PIDs, but we avoid blocking the caller forever.
+	KillGracePeriod = 5 * time.Second
 )
 
 // syncBuffer is a thread-safe wrapper around bytes.Buffer.
@@ -57,6 +62,7 @@ type BackgroundShell struct {
 	done        chan struct{}
 	exitErr     error
 	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
+	killed      atomic.Bool
 }
 
 // BackgroundShellManager manages background shell instances.
@@ -64,11 +70,7 @@ type BackgroundShellManager struct {
 	shells *csync.Map[string, *BackgroundShell]
 }
 
-var (
-	backgroundManager     *BackgroundShellManager
-	backgroundManagerOnce sync.Once
-	idCounter             atomic.Uint64
-)
+var idCounter atomic.Uint64
 
 // newBackgroundShellManager creates a new BackgroundShellManager instance.
 func newBackgroundShellManager() *BackgroundShellManager {
@@ -78,12 +80,7 @@ func newBackgroundShellManager() *BackgroundShellManager {
 }
 
 // GetBackgroundShellManager returns the singleton background shell manager.
-func GetBackgroundShellManager() *BackgroundShellManager {
-	backgroundManagerOnce.Do(func() {
-		backgroundManager = newBackgroundShellManager()
-	})
-	return backgroundManager
-}
+var GetBackgroundShellManager = sync.OnceValue(newBackgroundShellManager)
 
 // Start creates and starts a new background shell with the given command.
 func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, blockFuncs []BlockFunc, command string, description string) (*BackgroundShell, error) {
@@ -122,6 +119,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
 
 		bgShell.exitErr = err
+		bgShell.killed.Store(err != nil && shellCtx.Err() != nil)
 		bgShell.completedAt.Store(time.Now().Unix())
 	}()
 
@@ -143,16 +141,34 @@ func (m *BackgroundShellManager) Remove(id string) error {
 	return nil
 }
 
-// Kill terminates a background shell by ID.
+// Kill terminates a background shell by ID. It first requests graceful
+// shutdown via context cancellation, then waits up to KillGracePeriod for
+// the shell to exit. If the shell doesn't exit within the grace period,
+// the goroutine is abandoned (we can't forcefully kill processes spawned
+// by mvdan.cc/sh since we don't have direct PID access).
 func (m *BackgroundShellManager) Kill(id string) error {
 	shell, ok := m.shells.Take(id)
 	if !ok {
 		return fmt.Errorf("background shell not found: %s", id)
 	}
 
+	// Request graceful shutdown.
 	shell.cancel()
-	<-shell.done
-	return nil
+
+	// Wait with timeout.
+	select {
+	case <-shell.done:
+		// Clean exit.
+		return nil
+	case <-time.After(KillGracePeriod):
+		slog.Warn(
+			"Background shell did not exit within grace period; abandoning",
+			"id", id,
+			"command", shell.Command,
+			"grace_period", KillGracePeriod,
+		)
+		return nil
+	}
 }
 
 // BackgroundShellInfo contains information about a background shell.
@@ -228,6 +244,15 @@ func (bs *BackgroundShell) IsDone() bool {
 	default:
 		return false
 	}
+}
+
+// Killed reports whether the shell exited with an error after its context was
+// cancelled (via Kill or KillAll; callers start jobs with a background
+// context). Unlike checking the exit error, this is reliable on Windows, where
+// a killed process reports a plain non-zero exit status rather than a context
+// cancellation.
+func (bs *BackgroundShell) Killed() bool {
+	return bs.killed.Load()
 }
 
 // Wait blocks until the background shell completes.

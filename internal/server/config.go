@@ -1,10 +1,9 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 
-	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/taigrr/crush/internal/proto"
 )
 
 // handlePostWorkspaceConfigSet sets a configuration field.
@@ -18,14 +17,13 @@ import (
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/set [post]
 func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigSetRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigSetRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -47,14 +45,13 @@ func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *ht
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/remove [post]
 func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigRemoveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigRemoveRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -76,14 +73,13 @@ func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r 
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"config:model"
 //	@Router			/workspaces/{id}/config/model [post]
 func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigModelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigModelRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -105,14 +101,13 @@ func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/compact [post]
 func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigCompactRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigCompactRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -134,18 +129,24 @@ func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/provider-key [post]
 func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigProviderKeyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigProviderKeyRequest](c, w, r)
+	if !ok {
 		return
 	}
 
-	if err := c.backend.SetProviderAPIKey(id, req.Scope, req.ProviderID, req.APIKey); err != nil {
+	apiKey, err := req.DecodeAPIKey()
+	if err != nil {
+		c.server.logError(r, "Failed to decode api key", "error", err, "kind", req.Kind)
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	if err := c.backend.SetProviderAPIKey(id, req.Scope, req.ProviderID, apiKey); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -161,6 +162,7 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 //	@Success		200	{object}	proto.ImportCopilotResponse
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/import-copilot [post]
 func (c *controllerV1) handlePostWorkspaceConfigImportCopilot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -183,18 +185,36 @@ func (c *controllerV1) handlePostWorkspaceConfigImportCopilot(w http.ResponseWri
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/config/refresh-oauth [post]
 func (c *controllerV1) handlePostWorkspaceConfigRefreshOAuth(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigRefreshOAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigRefreshOAuthRequest](c, w, r)
+	if !ok {
 		return
 	}
 
 	if err := c.backend.RefreshOAuthToken(r.Context(), id, req.Scope, req.ProviderID); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceConfigReload reloads the workspace config from disk.
+//
+//	@Summary		Reload config from disk
+//	@Tags			config
+//	@Param			id	path	string	true	"Workspace ID"
+//	@Success		200
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/config/reload [post]
+func (c *controllerV1) handlePostWorkspaceConfigReload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := c.backend.ReloadConfig(id); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -210,6 +230,7 @@ func (c *controllerV1) handlePostWorkspaceConfigRefreshOAuth(w http.ResponseWrit
 //	@Success		200	{object}	proto.ProjectNeedsInitResponse
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/project/needs-init [get]
 func (c *controllerV1) handleGetWorkspaceProjectNeedsInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -229,6 +250,7 @@ func (c *controllerV1) handleGetWorkspaceProjectNeedsInit(w http.ResponseWriter,
 //	@Success		200
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/project/init [post]
 func (c *controllerV1) handlePostWorkspaceProjectInit(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -248,6 +270,7 @@ func (c *controllerV1) handlePostWorkspaceProjectInit(w http.ResponseWriter, r *
 //	@Success		200	{object}	proto.ProjectInitPromptResponse
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/project/init-prompt [get]
 func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -259,6 +282,53 @@ func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter
 	jsonEncode(w, proto.ProjectInitPromptResponse{Prompt: prompt})
 }
 
+// handleGetWorkspaceSkills returns the effective visible skills for a workspace.
+//
+//	@Summary		List visible skills
+//	@Tags			skills
+//	@Produce		json
+//	@Param			id	path		string				true	"Workspace ID"
+//	@Success		200	{array}		proto.SkillInfo
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/skills [get]
+func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	skills, err := c.backend.ListSkills(id)
+	c.respond(w, r, skills, err)
+}
+
+// handlePostWorkspaceSkillRead reads a skill's content by ID.
+//
+//	@Summary		Read skill content
+//	@Tags			skills
+//	@Accept			json
+//	@Produce		json
+//	@Param			id		path		string						true	"Workspace ID"
+//	@Param			request	body		proto.ReadSkillRequest		true	"Read skill request"
+//	@Success		200		{object}	proto.ReadSkillResponse
+//	@Failure		400		{object}	proto.Error
+//	@Failure		404		{object}	proto.Error
+//	@Failure		500		{object}	proto.Error
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/skills/read [post]
+func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.ReadSkillRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	content, result, err := c.backend.ReadSkill(r.Context(), id, req.SkillID)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.ReadSkillResponse{Content: content, Result: result})
+}
+
 // handlePostWorkspaceMCPEnableDocker enables the Docker MCP server.
 //
 //	@Summary		Enable Docker MCP
@@ -267,6 +337,7 @@ func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter
 //	@Success		200
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/docker/enable [post]
 func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -285,6 +356,7 @@ func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter,
 //	@Success		200
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/docker/disable [post]
 func (c *controllerV1) handlePostWorkspaceMCPDisableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -306,14 +378,13 @@ func (c *controllerV1) handlePostWorkspaceMCPDisableDocker(w http.ResponseWriter
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/refresh-tools [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -322,6 +393,59 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter,
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceMCPAuthenticate initiates the OAuth flow for an MCP server.
+//
+//	@Summary		Start MCP OAuth authentication
+//	@Tags			mcp
+//	@Produce		json
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/mcp/authenticate [post]
+func (c *controllerV1) handlePostWorkspaceMCPAuthenticate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.MCPAuthenticate(r.Context(), id, req.Name); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleGetWorkspaceMCPPendingAuth lists MCP servers awaiting OAuth.
+//
+//	@Summary		List MCP servers awaiting OAuth
+//	@Tags			mcp
+//	@Produce		json
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/mcp/pending-auth [get]
+func (c *controllerV1) handleGetWorkspaceMCPPendingAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	pending := c.backend.MCPPendingAuth(id)
+	result := make([]proto.PendingAuthServer, 0, len(pending))
+	for _, p := range pending {
+		result = append(result, proto.PendingAuthServer{Name: p.Name, URL: p.URL})
+	}
+	jsonEncode(w, result)
+}
+
+// handleGetWorkspaceMCPAuthURL returns the current OAuth authorization URL.
+//
+//	@Summary		Get an MCP OAuth URL
+//	@Tags			mcp
+//	@Produce		json
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/mcp/auth-url [get]
+func (c *controllerV1) handleGetWorkspaceMCPAuthURL(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	name := r.URL.Query().Get("name")
+	url := c.backend.MCPAuthURL(id, name)
+	jsonEncode(w, map[string]string{"url": url})
 }
 
 // handlePostWorkspaceMCPReadResource reads a resource from an MCP server.
@@ -336,23 +460,18 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter,
 //	@Failure		400		{object}	proto.Error
 //	@Failure		404		{object}	proto.Error
 //	@Failure		500		{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/read-resource [post]
 func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPReadResourceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPReadResourceRequest](c, w, r)
+	if !ok {
 		return
 	}
 
 	contents, err := c.backend.ReadMCPResource(r.Context(), id, req.Name, req.URI)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	jsonEncode(w, contents)
+	c.respond(w, r, contents, err)
 }
 
 // handlePostWorkspaceMCPGetPrompt retrieves a prompt from an MCP server.
@@ -367,14 +486,13 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 //	@Failure		400		{object}	proto.Error
 //	@Failure		404		{object}	proto.Error
 //	@Failure		500		{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/get-prompt [post]
 func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPGetPromptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPGetPromptRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -395,6 +513,7 @@ func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r 
 //	@Success		200	{object}	map[string]proto.MCPClientInfo
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"sessions:read"
 //	@Router			/workspaces/{id}/mcp/states [get]
 func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -425,14 +544,13 @@ func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *htt
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/refresh-prompts [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -451,17 +569,42 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWrite
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
 //	@Router			/workspaces/{id}/mcp/refresh-resources [post]
 func (c *controllerV1) handlePostWorkspaceMCPRefreshResources(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
 	c.backend.MCPRefreshResources(r.Context(), id, req.Name)
 	w.WriteHeader(http.StatusOK)
+}
+
+// handleGetWorkspaceSkillsStates retrieves the skill discovery states.
+//
+//	@Summary		Get skill discovery states
+//	@Tags			skills
+//	@Produce		json
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Success		200	{array}		proto.SkillState
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@x-crush-scope	"never"
+//	@Router			/workspaces/{id}/skills/states [get]
+func (c *controllerV1) handleGetWorkspaceSkillsStates(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	states := c.backend.SkillsGetStates(id)
+	result := make([]proto.SkillState, len(states))
+	for i, s := range states {
+		result[i] = proto.SkillState{
+			Name:  s.Name,
+			Path:  s.Path,
+			State: proto.SkillDiscoveryState(s.State),
+			Error: s.Err,
+		}
+	}
+	jsonEncode(w, result)
 }

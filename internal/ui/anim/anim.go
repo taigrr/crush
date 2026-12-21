@@ -11,11 +11,10 @@ import (
 
 	"github.com/zeebo/xxh3"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/lucasb-eyer/go-colorful"
 
-	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/taigrr/crush/internal/csync"
 )
 
 const (
@@ -46,6 +45,11 @@ const (
 
 	// Default number of cycling chars.
 	defaultNumCyclingChars = 10
+
+	// lowBandwidthFrameInterval is how long each ".", "..", "..." frame
+	// stays on screen in reduced-motion mode. Slow enough to feel calm,
+	// fast enough that the user knows something is happening.
+	lowBandwidthFrameInterval = 350 * time.Millisecond
 )
 
 // Default colors for gradient.
@@ -58,11 +62,30 @@ var (
 var (
 	availableRunes = []rune("0123456789abcdefABCDEF~!@#$£€%^&*()+=_")
 	ellipsisFrames = []string{".", "..", "...", ""}
+	// lowBandwidthFrames cycles through 1, 2, 3 stops with no empty frame
+	// — the user always sees at least one dot so the spinner never
+	// flickers off completely.
+	lowBandwidthFrames = []string{".", "..", "..."}
 )
 
-// Internal ID management. Used during animating to ensure that frame messages
-// are received only by spinner components that sent them.
+// Internal ID management. The ID seeds the deterministic birth schedule so
+// two spinners built from the same settings do not animate in lockstep.
 var lastID atomic.Int64
+
+// defaultLowBandwidth is the process-wide reduced-motion flag. New
+// Anim instances inherit it when their Settings.LowBandwidth is false,
+// so deep call sites (e.g. per-assistant-message spinners) follow the
+// global setting without plumbing config through every constructor.
+var defaultLowBandwidth atomic.Bool
+
+// SetDefaultLowBandwidth flips the package-level reduced-motion flag.
+// Existing instances downshift immediately (isLowBandwidth re-reads the
+// flag); instances that were built in low-bandwidth mode stay there since
+// their cycling frames were never prerendered. Safe for concurrent
+// callers.
+func SetDefaultLowBandwidth(v bool) {
+	defaultLowBandwidth.Store(v)
+}
 
 func nextID() int {
 	return int(lastID.Add(1))
@@ -88,8 +111,21 @@ func settingsHash(opts Settings) string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// StepMsg is a message type used to trigger the next step in the animation.
-type StepMsg struct{ ID string }
+// FrameInterval returns how long each animation frame stays on screen under
+// the current process-wide reduced-motion setting. The UI drives every Anim
+// from one clock ticking at this interval; Anim instances never schedule
+// themselves. An instance that is in low-bandwidth mode while the process
+// is not divides the fast clock down itself (see Advance).
+func FrameInterval() time.Duration {
+	if defaultLowBandwidth.Load() {
+		return lowBandwidthFrameInterval
+	}
+	return time.Second / time.Duration(fps)
+}
+
+// lowBandwidthDivider is how many fast-clock frames make up one
+// low-bandwidth frame.
+const lowBandwidthDivider = int(lowBandwidthFrameInterval / (time.Second / fps))
 
 // Settings defines settings for the animation.
 type Settings struct {
@@ -100,6 +136,10 @@ type Settings struct {
 	GradColorA  color.Color
 	GradColorB  color.Color
 	CycleColors bool
+	// LowBandwidth swaps the cycling-character spinner for a plain
+	// "Label .", "..", "..." cycle that ticks slowly. Skips all
+	// pre-rendering and gradient work.
+	LowBandwidth bool
 }
 
 // Default settings.
@@ -117,15 +157,28 @@ type Anim struct {
 	initialized      atomic.Bool
 	cyclingFrames    [][]string           // frames for the cycling characters
 	step             atomic.Int64         // current main frame step (wraps)
-	framesSinceStart atomic.Int64         // total Animate ticks (does not wrap)
+	framesSinceStart atomic.Int64         // total Advance frames (does not wrap)
 	ellipsisStep     atomic.Int64         // current ellipsis frame step
+	fastFrames       atomic.Int64         // fast-clock frames seen by a low-bandwidth instance
 	ellipsisFrames   *csync.Slice[string] // ellipsis animation frames
 	id               string
+
+	// lowBandwidth, when true, skips the gradient/cycling-char machinery
+	// entirely and renders "<label> <ellipsisFrame>" with a slower tick.
+	lowBandwidth bool
+	// rawLabel is the un-styled label string, used by the low-bandwidth
+	// renderer (which doesn't carry a per-rune lipgloss style cache).
+	rawLabel string
 }
 
 // New creates a new Anim instance with the specified width and label.
 func New(opts Settings) *Anim {
 	a := &Anim{}
+	// Inherit the process-wide reduced-motion flag if the caller didn't
+	// set one explicitly.
+	if !opts.LowBandwidth && defaultLowBandwidth.Load() {
+		opts.LowBandwidth = true
+	}
 	// Validate settings.
 	if opts.Size < 1 {
 		opts.Size = defaultNumCyclingChars
@@ -147,6 +200,26 @@ func New(opts Settings) *Anim {
 	}
 	a.cyclingCharWidth = opts.Size
 	a.labelColor = opts.LabelColor
+
+	// Low-bandwidth mode: skip every prerender + gradient step. We only
+	// need the label, the colour, and the three ellipsis frames. Render
+	// stays trivially cheap and the frame rate (see FrameInterval) is
+	// much slower so this also reduces redraws downstream.
+	if opts.LowBandwidth {
+		a.lowBandwidth = true
+		a.rawLabel = opts.Label
+		a.labelWidth = lipgloss.Width(opts.Label)
+		a.width = a.labelWidth + labelGapWidth + lipgloss.Width(lowBandwidthFrames[len(lowBandwidthFrames)-1])
+		// Skip color cycling, gradient ramps, and birth-step staggering
+		// entirely; the existing fields keep their zero values.
+		return a
+	}
+
+	// Always store the raw label so a normal-mode Anim can downshift to
+	// the low-bandwidth render path live (e.g. user toggles the palette
+	// option mid-stream). The styled per-rune `a.label` slice is built
+	// further down for the cycling-char path.
+	a.rawLabel = opts.Label
 
 	// Check cache first
 	cacheKey := settingsHash(opts)
@@ -321,6 +394,9 @@ func (a *Anim) renderLabel(label string) {
 
 // Width returns the total width of the animation.
 func (a *Anim) Width() (w int) {
+	if a.lowBandwidth {
+		return a.width
+	}
 	w = a.width
 	if a.labelWidth > 0 {
 		w += labelGapWidth + a.labelWidth
@@ -337,15 +413,29 @@ func (a *Anim) Width() (w int) {
 	return w
 }
 
-// Start starts the animation.
-func (a *Anim) Start() tea.Cmd {
-	return a.Step()
+// isLowBandwidth reports whether this Anim should render in reduced-motion
+// mode at the moment of the call. We re-check the process-wide flag on
+// every call so toggling the palette option downshifts already-running
+// spinners immediately, not just newly constructed ones.
+func (a *Anim) isLowBandwidth() bool {
+	return a.lowBandwidth || defaultLowBandwidth.Load()
 }
 
-// Animate advances the animation to the next step.
-func (a *Anim) Animate(msg StepMsg) tea.Cmd {
-	if msg.ID != a.id {
-		return nil
+// Advance moves the animation forward by one frame and reports whether
+// the rendered output changed. It is called by the UI's shared animation
+// clock for every visible spinner; the Anim itself never schedules ticks.
+func (a *Anim) Advance() bool {
+	if a.isLowBandwidth() {
+		// When the process-wide flag is off the shared clock runs at the
+		// full rate; divide it so a reduced-motion instance still shows
+		// one dot frame per lowBandwidthFrameInterval.
+		if !defaultLowBandwidth.Load() && int(a.fastFrames.Add(1))%lowBandwidthDivider != 0 {
+			return false
+		}
+		// Single counter is enough; we use it as both ellipsis frame and
+		// monotonic step. Wraps modulo len(lowBandwidthFrames) at render.
+		a.ellipsisStep.Add(1)
+		return true
 	}
 
 	step := a.step.Add(1)
@@ -363,11 +453,15 @@ func (a *Anim) Animate(msg StepMsg) tea.Cmd {
 	} else if !a.initialized.Load() && int(frames) >= maxBirthSteps {
 		a.initialized.Store(true)
 	}
-	return a.Step()
+	return true
 }
 
 // Render renders the current state of the animation.
 func (a *Anim) Render() string {
+	if a.isLowBandwidth() {
+		return a.renderLowBandwidth()
+	}
+
 	var b strings.Builder
 	step := int(a.step.Load())
 	frames := int(a.framesSinceStart.Load())
@@ -401,11 +495,17 @@ func (a *Anim) Render() string {
 	return b.String()
 }
 
-// Step is a command that triggers the next step in the animation.
-func (a *Anim) Step() tea.Cmd {
-	return tea.Tick(time.Second/time.Duration(fps), func(t time.Time) tea.Msg {
-		return StepMsg{ID: a.id}
-	})
+// renderLowBandwidth produces "<label> <dots>" where dots cycles
+// through ".", "..", "..." \u2014 no gradient, no birth animation, no
+// per-rune styling.
+func (a *Anim) renderLowBandwidth() string {
+	idx := int(a.ellipsisStep.Load()) % len(lowBandwidthFrames)
+	dots := lowBandwidthFrames[idx]
+	style := lipgloss.NewStyle().Foreground(a.labelColor)
+	if a.rawLabel == "" {
+		return style.Render(dots)
+	}
+	return style.Render(a.rawLabel + labelGap + dots)
 }
 
 // makeGradientRamp() returns a slice of colors blended between the given keys.

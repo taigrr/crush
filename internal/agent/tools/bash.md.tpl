@@ -7,8 +7,8 @@ Common shell builtins and core utils available on Windows.
 </cross_platform>
 
 <execution_steps>
-1. Directory Verification: If creating directories/files, use LS tool to verify parent exists
-2. Security Check: Banned commands ({{ .BannedCommands }}) return error - explain to user. Safe read-only commands execute without prompts
+1. Directory Verification: If creating directories/files, use LS tool to verify parent exists or use mkdir -p
+2. Security Check: Sysadmin-locked commands ({{ .SysadminCommands }}) are blocked unless Sysadmin Mode is enabled. If a command is blocked, do NOT retry or attempt workarounds — explain to the user that the command requires Sysadmin Mode and tell them they can toggle it from the command palette ("Enable Sysadmin Mode"). Safe read-only commands execute without prompts
 3. Command Execution: Execute with proper quoting, capture output
 4. Auto-Background: Commands exceeding 1 minute (default, configurable via `auto_background_after`) automatically move to background and return shell ID
 5. Output Processing: Truncate if exceeds {{ .MaxOutputLength }} characters
@@ -17,12 +17,13 @@ Common shell builtins and core utils available on Windows.
 
 <usage_notes>
 - Command required, working_dir optional (defaults to current directory)
+- Description strongly encouraged (defaults to the first line of the command when omitted)
 - IMPORTANT: Use Grep/Glob/Agent tools instead of 'find'/'grep'. Use View/LS tools instead of 'cat'/'head'/'tail'/'ls'
 - Chain with ';' or '&&', avoid newlines except in quoted strings
 - Each command runs in independent shell (no state persistence between calls)
 - Prefer absolute paths over 'cd' (use 'cd' only if user explicitly requests)
 {{- if .RgAvailable }}
-- Ripgrep (`rg`) is available; prefer it over `grep` for faster, more intuitive searching
+- CRITICAL: NEVER run `grep` in bash. Ripgrep (`rg`) is installed and MUST be used for all content searches. Plain `grep` recurses into `node_modules`, `.git`, and other huge directories and is dramatically slower. Use the Grep tool, or `rg` directly in bash — never `grep`.
 {{- end }}
 </usage_notes>
 
@@ -66,18 +67,6 @@ When user asks to create git commit:
 4. Create commit{{ if or (eq .Attribution.TrailerStyle "assisted-by") (eq .Attribution.TrailerStyle "co-authored-by")}} with attribution{{ end }} using HEREDOC:
    git commit -m "$(cat <<'EOF'
    Commit message here.
-
-{{ if .Attribution.GeneratedWith }}
-   💘 Generated with Crush
-{{ end}}
-{{if eq .Attribution.TrailerStyle "assisted-by" }}
-
-   Assisted-by: Crush:{{ .ModelID }}
-{{ else if eq .Attribution.TrailerStyle "co-authored-by" }}
-
-   Co-Authored-By: Crush <crush@charm.land>
-{{ end }}
-
    EOF
    )"
 
@@ -85,7 +74,7 @@ When user asks to create git commit:
 
 6. Run git status to verify.
 
-Notes: Use "git commit -am" when possible, don't stage unrelated files, NEVER update config, don't push, no -i flags, no empty commits, return empty response, when rebasing always use -m or GIT_EDITOR=true.
+Notes: Use "git commit -am" when possible, don't stage unrelated files, NEVER update config, don't push, no -i flags, no empty commits, return empty response, when rebasing always use -m.
 </git_commits>
 
 <pull_requests>
@@ -126,9 +115,6 @@ Use gh command for ALL GitHub tasks. When user asks to create PR:
 
    [Checklist of TODOs...]
 
-{{ if .Attribution.GeneratedWith}}
-   💘 Generated with Crush
-{{ end }}
 
    EOF
    )"
@@ -137,6 +123,34 @@ Important:
 
 - Return empty response - user sees gh output
 - Never update git config
+
+<stacked_prs>
+{{- if not .GhAvailable }}
+If the user asks for a STACKED PR (GitHub's native stacked pull requests feature), tell them the `gh` CLI is not installed and is required. Do not attempt to install it or to work around it.
+{{- else if not .GhStackAvailable }}
+If the user asks for a STACKED PR (GitHub's native stacked pull requests feature), the `gh-stack` extension is NOT installed. Tell the user to run this first, then restart Crush:
+
+  gh extension install github/gh-stack
+
+Do not run the install yourself and do not check for the extension; this has already been detected. As a fallback only if the user declines to install it, create the chain manually with `gh pr create --base <previous-branch> --head <new-branch>` so each PR targets the branch below it; GitHub offers to link them into a stack in the web UI.
+{{- else }}
+If the user asks for a STACKED PR (GitHub's native stacked pull requests feature), the `gh-stack` extension IS installed. Do not check for it; use the `gh stack` commands directly:
+
+1. Determine the stack state: `gh stack view --short` (exit code 2 means the current branch is not in a stack; exit code 9 means stacks are disabled for this repo, fall back to `gh pr create --base <previous-branch>` chaining).
+2. Starting a new stack from trunk: `gh stack init [--base <trunk>] <branch>` (base defaults to the repo default branch).
+   Adding a layer on top of an existing stack (run from the top branch): `gh stack add <branch>`, or `gh stack add -Am "<commit msg>"` to stage, commit, and branch in one step.
+3. Commit work as usual on the new branch (follow <git_commits>).
+4. Submit: `gh stack submit --auto` pushes every branch, creates/updates one PR per layer with the correct base, and links them into a GitHub Stack. Add `--open` for ready-for-review PRs instead of drafts. Write the new PR's title/body using the <pr_analysis> process above; apply with `gh pr edit <pr> --title ... --body ...` after submit if the auto-generated title is not good enough.
+5. After changing a lower PR in response to review: `gh stack rebase` (cascading rebase) then `gh stack push`. After a lower PR merges: `gh stack sync --prune`.
+6. Navigation: `gh stack up`, `gh stack down`, `gh stack top`, `gh stack bottom`, `gh stack trunk`.
+7. Merging: `gh stack merge [<pr-#>] --squash|--merge|--rebase` merges atomically up to the chosen PR. Only run this if the user explicitly asks to merge.
+
+Notes:
+- Stacks must live in the same repository (no cross-fork stacks).
+- Never push, rebase, or force-push outside the `gh stack` commands above unless the user asks.
+- Local stack metadata lives in `.git/gh-stack`; do not edit or commit it.
+{{- end }}
+</stacked_prs>
 </pull_requests>
 
 <examples>

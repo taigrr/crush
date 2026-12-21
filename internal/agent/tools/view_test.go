@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/filetracker"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/fantasy"
 )
 
 func TestReadTextFileBoundaryCases(t *testing.T) {
@@ -117,7 +117,7 @@ func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
 	tool := newViewToolForTest(workingDir)
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 		Offset:   1,
@@ -145,7 +145,7 @@ func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
 	tool := newViewToolForTest(workingDir)
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
 	})
@@ -162,7 +162,7 @@ func TestViewToolBlocksOversizedImages(t *testing.T) {
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Repeat("a", MaxViewSize+1)), 0o644))
 
 	tool := newViewToolForTest(workingDir)
-	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")
 	ctx = context.WithValue(ctx, SupportsImagesContextKey, true)
 	resp := runViewTool(t, tool, ctx, ViewParams{
 		FilePath: filePath,
@@ -216,15 +216,31 @@ func (m *mockViewPermissionService) Request(ctx context.Context, req permission.
 	return true, nil
 }
 
-func (m *mockViewPermissionService) Grant(req permission.PermissionRequest) {}
+func (m *mockViewPermissionService) Grant(req permission.PermissionRequest) bool { return true }
 
-func (m *mockViewPermissionService) Deny(req permission.PermissionRequest) {}
+func (m *mockViewPermissionService) Deny(req permission.PermissionRequest) bool { return true }
 
-func (m *mockViewPermissionService) GrantPersistent(req permission.PermissionRequest) {}
+func (m *mockViewPermissionService) CancelAll() {}
+
+func (m *mockViewPermissionService) RepublishPending(sessionID string) {}
+
+func (m *mockViewPermissionService) GrantPersistent(req permission.PermissionRequest) bool {
+	return true
+}
 
 func (m *mockViewPermissionService) AutoApproveSession(sessionID string) {}
 
 func (m *mockViewPermissionService) SetSkipRequests(skip bool) {}
+
+func (m *mockViewPermissionService) SetSessionPolicy(string, permission.SessionPolicy) {}
+
+func (m *mockViewPermissionService) SessionPolicy(string) permission.SessionPolicy {
+	return permission.SessionPolicyPrompt
+}
+
+func (m *mockViewPermissionService) PendingRequests(string) []permission.PermissionRequest {
+	return nil
+}
 
 func (m *mockViewPermissionService) SkipRequests() bool {
 	return false
@@ -232,6 +248,12 @@ func (m *mockViewPermissionService) SkipRequests() bool {
 
 func (m *mockViewPermissionService) SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[permission.PermissionNotification] {
 	return make(<-chan pubsub.Event[permission.PermissionNotification])
+}
+
+func (m *mockViewPermissionService) SetSysadminMode(enabled bool) {}
+
+func (m *mockViewPermissionService) SysadminMode() bool {
+	return false
 }
 
 type mockFileTracker struct{}
@@ -248,7 +270,7 @@ func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([
 
 func newViewToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &mockViewPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir)
+	return NewViewTool(nil, permissions, mockFileTracker{}, nil, func(context.Context) string { return workingDir })
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {

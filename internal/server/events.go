@@ -2,18 +2,24 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
-	"github.com/charmbracelet/crush/internal/agent/notify"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
-	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/permission"
-	"github.com/charmbracelet/crush/internal/proto"
-	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/session"
+	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/app"
+	"github.com/taigrr/crush/internal/backend"
+	"github.com/taigrr/crush/internal/fork"
+	"github.com/taigrr/crush/internal/history"
+	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/crush/internal/proto"
+	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/crush/internal/question"
+	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/skills"
 )
 
 // wrapEvent converts a raw tea.Msg (a pubsub.Event[T] from the app
@@ -31,6 +37,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 				State:           e.Payload.State,
 				Error:           e.Payload.Error,
 				DiagnosticCount: e.Payload.DiagnosticCount,
+				Diagnostics:     e.Payload.Diagnostics,
 			},
 		})
 	case pubsub.Event[mcp.Event]:
@@ -62,9 +69,32 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypePermissionNotification, pubsub.Event[proto.PermissionNotification]{
 			Type: e.Type,
 			Payload: proto.PermissionNotification{
+				SessionID:  e.Payload.SessionID,
 				ToolCallID: e.Payload.ToolCallID,
 				Granted:    e.Payload.Granted,
 				Denied:     e.Payload.Denied,
+			},
+		})
+	case pubsub.Event[question.Request]:
+		return envelope(pubsub.PayloadTypeQuestionRequest, pubsub.Event[proto.QuestionRequest]{
+			Type: e.Type,
+			Payload: proto.QuestionRequest{
+				ID:         e.Payload.ID,
+				SessionID:  e.Payload.SessionID,
+				ToolCallID: e.Payload.ToolCallID,
+				Kind:       proto.QuestionKind(e.Payload.Kind),
+				Prompt:     e.Payload.Prompt,
+				Options:    e.Payload.Options,
+			},
+		})
+	case pubsub.Event[question.Notification]:
+		return envelope(pubsub.PayloadTypeQuestionNotification, pubsub.Event[proto.QuestionNotification]{
+			Type: e.Type,
+			Payload: proto.QuestionNotification{
+				SessionID:  e.Payload.SessionID,
+				ToolCallID: e.Payload.ToolCallID,
+				Answered:   e.Payload.Answered,
+				Cancelled:  e.Payload.Cancelled,
 			},
 		})
 	case pubsub.Event[message.Message]:
@@ -83,14 +113,50 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Payload: fileToProto(e.Payload),
 		})
 	case pubsub.Event[notify.Notification]:
+		payload := proto.AgentEvent{
+			SessionID:    e.Payload.SessionID,
+			SessionTitle: e.Payload.SessionTitle,
+			RunID:        e.Payload.RunID,
+			Type:         proto.AgentEventType(e.Payload.Type),
+		}
+		if e.Payload.Type == notify.TypeAgentError {
+			payload.Type = proto.AgentEventTypeError
+			payload.Error = errors.New(e.Payload.Message)
+		}
 		return envelope(pubsub.PayloadTypeAgentEvent, pubsub.Event[proto.AgentEvent]{
+			Type:    e.Type,
+			Payload: payload,
+		})
+	case pubsub.Event[notify.RunComplete]:
+		return envelope(pubsub.PayloadTypeRunComplete, pubsub.Event[proto.RunComplete]{
 			Type: e.Type,
-			Payload: proto.AgentEvent{
-				SessionID:    e.Payload.SessionID,
-				SessionTitle: e.Payload.SessionTitle,
-				Type:         proto.AgentEventType(e.Payload.Type),
+			Payload: proto.RunComplete{
+				SessionID: e.Payload.SessionID,
+				RunID:     e.Payload.RunID,
+				MessageID: e.Payload.MessageID,
+				Text:      e.Payload.Text,
+				Error:     e.Payload.Error,
+				Cancelled: e.Payload.Cancelled,
 			},
 		})
+	case pubsub.Event[skills.Event]:
+		return envelope(pubsub.PayloadTypeSkillsEvent, pubsub.Event[proto.SkillsEvent]{
+			Type:    e.Type,
+			Payload: skillsEventToProto(e.Payload),
+		})
+	case pubsub.Event[fork.ForkProgress]:
+		return envelope(pubsub.PayloadTypeForkProgress, pubsub.Event[proto.ForkProgress]{
+			Type: e.Type,
+			Payload: proto.ForkProgress{
+				SourceSessionID: e.Payload.SourceSessionID,
+				Stage:           e.Payload.Stage,
+				Detail:          e.Payload.Detail,
+				Percent:         e.Payload.Percent,
+				Done:            e.Payload.Done,
+			},
+		})
+	case pubsub.Event[proto.ConfigChanged]:
+		return envelope(pubsub.PayloadTypeConfigChanged, e)
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
 		return nil
@@ -135,9 +201,53 @@ func sessionToProto(s session.Session) proto.Session {
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
 		Cost:             s.Cost,
+		Todos:            todosToProto(s.Todos),
 		CreatedAt:        s.CreatedAt,
 		UpdatedAt:        s.UpdatedAt,
+		ArchivedAt:       s.ArchivedAt,
+		Color:            s.Color,
+		Animal:           s.Animal,
+		ModelRef:         s.ModelRef,
+		OwnerNode:        s.OwnerNode,
 	}
+}
+
+// isSessionBusy reports whether the given workspace has an in-flight
+// agent run for sessionID. It tolerates a nil workspace (treating it as
+// "not busy") so REST handlers can pass GetWorkspace's result through
+// unconditionally — the workspace lookup error is already surfaced by
+// the prior ListSessions/GetSession call when relevant.
+func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
+	if ws == nil || ws.App == nil || ws.AgentCoordinator == nil {
+		return false
+	}
+	return ws.AgentCoordinator.IsSessionBusy(sessionID)
+}
+
+// attachedClients returns the number of clients currently viewing
+// sessionID in ws. Hold-only clients (streams == 0) do not contribute.
+// A nil workspace is treated as zero so handlers can pass GetWorkspace's
+// result through without an extra guard.
+func attachedClients(ws *backend.Workspace, sessionID string) int {
+	if ws == nil {
+		return 0
+	}
+	return ws.AttachedClientsForSession(sessionID)
+}
+
+func todosToProto(todos []session.Todo) []proto.Todo {
+	if len(todos) == 0 {
+		return nil
+	}
+	out := make([]proto.Todo, len(todos))
+	for i, t := range todos {
+		out[i] = proto.Todo{
+			Content:    t.Content,
+			Status:     string(t.Status),
+			ActiveForm: t.ActiveForm,
+		}
+	}
+	return out
 }
 
 func fileToProto(f history.File) proto.File {
@@ -167,6 +277,16 @@ func messageToProto(m message.Message) proto.Message {
 		switch v := p.(type) {
 		case message.TextContent:
 			msg.Parts = append(msg.Parts, proto.TextContent{Text: v.Text})
+		case message.SwarmMessage:
+			msg.Parts = append(msg.Parts, proto.SwarmMessage{
+				Text:              v.Text,
+				Body:              v.Body,
+				SenderSessionID:   v.SenderSessionID,
+				SenderColor:       v.SenderColor,
+				SenderAnimal:      v.SenderAnimal,
+				SenderWorkspaceID: v.SenderWorkspaceID,
+				BTW:               v.BTW,
+			})
 		case message.ReasoningContent:
 			msg.Parts = append(msg.Parts, proto.ReasoningContent{
 				Thinking:   v.Thinking,
@@ -208,10 +328,52 @@ func messageToProto(m message.Message) proto.Message {
 	return msg
 }
 
+// skillsEventToProto converts a skills.Event into its wire form. Errors
+// are flattened to strings because error does not round-trip over JSON.
+func skillsEventToProto(e skills.Event) proto.SkillsEvent {
+	if len(e.States) == 0 {
+		return proto.SkillsEvent{}
+	}
+	out := proto.SkillsEvent{States: make([]proto.SkillState, len(e.States))}
+	for i, s := range e.States {
+		entry := proto.SkillState{
+			Name:  s.Name,
+			Path:  s.Path,
+			State: proto.SkillDiscoveryState(s.State),
+		}
+		if s.Err != nil {
+			entry.Error = s.Err
+		}
+		out.States[i] = entry
+	}
+	return out
+}
+
 func messagesToProto(msgs []message.Message) []proto.Message {
 	out := make([]proto.Message, len(msgs))
 	for i, m := range msgs {
 		out[i] = messageToProto(m)
 	}
 	return out
+}
+
+// appendSSE appends wrapped as one SSE data event. The output is
+// byte-identical to "data: " + json.Marshal(wrapped) + "\n\n", but the
+// already-marshalled payload is copied verbatim instead of being
+// re-validated and re-compacted.
+func appendSSE(dst []byte, wrapped *pubsub.Payload) ([]byte, error) {
+	typ, err := json.Marshal(wrapped.Type)
+	if err != nil {
+		return dst, err
+	}
+	dst = slices.Grow(dst, len(typ)+len(wrapped.Payload)+32)
+	dst = append(dst, `data: {"type":`...)
+	dst = append(dst, typ...)
+	dst = append(dst, `,"payload":`...)
+	if wrapped.Payload == nil {
+		dst = append(dst, "null"...)
+	} else {
+		dst = append(dst, wrapped.Payload...)
+	}
+	return append(dst, "}\n\n"...), nil
 }

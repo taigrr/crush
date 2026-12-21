@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/shell"
 )
 
 // abandonGrace is how long runOne waits after ctx cancellation for the
@@ -54,7 +54,8 @@ func NewRunner(hooks []config.HookConfig, cwd, projectDir string) *Runner {
 		if h.Matcher != "" {
 			re, err := regexp.Compile(h.Matcher)
 			if err != nil {
-				slog.Warn("Hook matcher failed to compile; skipping hook",
+				slog.Warn(
+					"Hook matcher failed to compile; skipping hook",
 					"matcher", h.Matcher,
 					"command", h.Command,
 					"error", err,
@@ -92,20 +93,51 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 		return AggregateResult{Decision: DecisionNone}, nil
 	}
 
-	// Deduplicate by command string.
-	seen := make(map[string]bool, len(matching))
-	var deduped []config.HookConfig
-	for _, h := range matching {
-		if seen[h.Command] {
-			continue
-		}
-		seen[h.Command] = true
-		deduped = append(deduped, h)
-	}
-
+	deduped := dedupeHooks(matching)
 	envVars := BuildEnv(eventName, toolName, sessionID, r.cwd, r.projectDir, toolInputJSON)
 	payload := BuildPayload(eventName, sessionID, r.cwd, toolName, toolInputJSON)
 
+	agg := r.execAndAggregate(ctx, eventName, toolName, deduped, envVars, payload, toolInputJSON)
+	return agg, nil
+}
+
+// RunStop executes all matching Stop hooks for the turn-end event and
+// returns a typed [StopResult]. Stop hooks are not tied to a tool, so
+// every hook with no matcher runs. A hook that blocks the stop (deny or
+// halt) requests that the agent keep working.
+func (r *Runner) RunStop(ctx context.Context, sessionID string, in StopInput) (StopResult, error) {
+	matching := r.matchingHooks("")
+	if len(matching) == 0 {
+		return StopResult{}, nil
+	}
+
+	deduped := dedupeHooks(matching)
+	envVars := BuildStopEnv(sessionID, r.cwd, r.projectDir, in)
+	payload := BuildStopPayload(sessionID, r.cwd, in)
+
+	agg := r.execAndAggregate(ctx, EventStop, "", deduped, envVars, payload, "{}")
+	return InterpretStop(agg), nil
+}
+
+// dedupeHooks removes hooks with duplicate command strings, preserving
+// config order.
+func dedupeHooks(hooks []config.HookConfig) []config.HookConfig {
+	seen := make(map[string]struct{}, len(hooks))
+	var deduped []config.HookConfig
+	for _, h := range hooks {
+		if _, ok := seen[h.Command]; ok {
+			continue
+		}
+		seen[h.Command] = struct{}{}
+		deduped = append(deduped, h)
+	}
+	return deduped
+}
+
+// execAndAggregate runs the given hooks in parallel and aggregates their
+// results. origInput is the original tool input JSON used as the merge
+// base for updated_input patches (empty/"{}" for non-tool events).
+func (r *Runner) execAndAggregate(ctx context.Context, eventName, toolName string, deduped []config.HookConfig, envVars []string, payload []byte, origInput string) AggregateResult {
 	results := make([]HookResult, len(deduped))
 	var wg sync.WaitGroup
 	wg.Add(len(deduped))
@@ -118,7 +150,7 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 	}
 	wg.Wait()
 
-	agg := aggregate(results, toolInputJSON)
+	agg := aggregate(results, origInput)
 	agg.Hooks = make([]HookInfo, len(deduped))
 	for i, h := range deduped {
 		agg.Hooks[i] = HookInfo{
@@ -130,13 +162,14 @@ func (r *Runner) Run(ctx context.Context, eventName, sessionID, toolName, toolIn
 			InputRewrite: results[i].UpdatedInput != "",
 		}
 	}
-	slog.Info("Hook completed",
+	slog.Info(
+		"Hook completed",
 		"event", eventName,
 		"tool", toolName,
 		"hooks", len(deduped),
 		"decision", agg.Decision.String(),
 	)
-	return agg, nil
+	return agg
 }
 
 // matchingHooks returns hooks whose matcher matches the tool name (or has
@@ -194,7 +227,8 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 		case err = <-done:
 			// Interpreter yielded within the grace period; safe to read.
 		case <-time.After(abandonGrace):
-			slog.Warn("Hook did not yield after cancel; abandoning goroutine",
+			slog.Warn(
+				"Hook did not yield after cancel; abandoning goroutine",
 				"command", hook.Command,
 				"timeout", timeout,
 			)
@@ -240,7 +274,8 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 			}
 		default:
 			// Other non-zero exits are non-blocking errors.
-			slog.Warn("Hook failed with non-blocking error",
+			slog.Warn(
+				"Hook failed with non-blocking error",
 				"command", hook.Command,
 				"exit_code", exitCode,
 				"stderr", strings.TrimSpace(stderr.String()),
@@ -252,7 +287,8 @@ func (r *Runner) runOne(parentCtx context.Context, hook config.HookConfig, envVa
 
 	// Exit code 0 — parse stdout JSON.
 	result := parseStdout(stdout.String())
-	slog.Debug("Hook executed",
+	slog.Debug(
+		"Hook executed",
 		"command", hook.Command,
 		"decision", result.Decision.String(),
 	)

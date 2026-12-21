@@ -13,8 +13,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
-	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/taigrr/crush/internal/filepathext"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
 	"mvdan.cc/sh/v3/syntax"
@@ -171,6 +172,10 @@ func isBinary(probe []byte) bool {
 // interpreter via os/exec, inheriting the parent runner's cwd, env, and
 // stdio. Returns interp.ExitStatus on non-zero interpreter exit so the
 // parent interpreter sees it as a normal non-zero status.
+//
+// On Unix, the command runs in its own process group so that on context
+// cancellation we can kill the entire tree (the interpreter and any
+// children it spawns, e.g. an editor).
 func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args []string) error {
 	sb, err := parseShebang(probe)
 	if err != nil {
@@ -190,7 +195,9 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 	cmdArgs = append(cmdArgs, scriptPath)
 	cmdArgs = append(cmdArgs, args[1:]...)
 
-	cmd := exec.CommandContext(ctx, interpreter, cmdArgs...)
+	// Don't use exec.CommandContext - we handle cancellation ourselves
+	// to properly kill the process group.
+	cmd := exec.Command(interpreter, cmdArgs...) //nolint:noctx // intentional - we handle ctx cancellation manually for process group kill
 	hc := interp.HandlerCtx(ctx)
 	cmd.Dir = hc.Dir
 	cmd.Env = execEnvList(hc.Env)
@@ -198,9 +205,27 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 	cmd.Stdout = hc.Stdout
 	cmd.Stderr = hc.Stderr
 
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+	// Set up process group isolation so we can kill child processes.
+	prepareCmd(cmd)
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	// Set up cancellation handler to kill the process group.
+	stopCancel := context.AfterFunc(ctx, func() {
+		if killTimeout <= 0 {
+			_ = killCmd(cmd)
+			return
+		}
+		_ = interruptCmd(cmd)
+		time.Sleep(killTimeout)
+		_ = killCmd(cmd)
+	})
+	defer stopCancel()
+
+	if err := cmd.Wait(); err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			code := exitErr.ExitCode()
 			if code < 0 {
 				code = 1
@@ -420,5 +445,5 @@ func execEnvList(env expand.Environ) []string {
 		}
 		return true
 	})
-	return out
+	return WithoutProgramResumeToken(out)
 }

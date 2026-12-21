@@ -5,14 +5,14 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/filepathext"
-	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/taigrr/crush/internal/agent/tools/mcp"
+	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/filepathext"
+	"github.com/taigrr/crush/internal/permission"
+	"github.com/taigrr/fantasy"
 )
 
 type ListMCPResourcesParams struct {
@@ -40,11 +40,12 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore, permissions permission.Ser
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for listing MCP resources")
+				return fantasy.NewTextErrorResponse("session ID is required for listing MCP resources"), nil
 			}
 
 			relPath := filepathext.SmartJoin(cfg.WorkingDir(), params.MCPName)
-			p, err := permissions.Request(ctx,
+			p, err := permissions.Request(
+				ctx,
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
 					Path:        relPath,
@@ -92,7 +93,7 @@ func NewListMCPResourcesTool(cfg *config.ConfigStore, permissions permission.Ser
 				lines = append(lines, line)
 			}
 
-			sort.Strings(lines)
+			slices.Sort(lines)
 			return fantasy.NewTextResponse(strings.Join(lines, "\n")), nil
 		},
 	)

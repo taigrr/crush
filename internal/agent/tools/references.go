@@ -11,21 +11,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 
-	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/taigrr/crush/internal/lsp"
+	"github.com/taigrr/fantasy"
 )
 
 type ReferencesParams struct {
 	Symbol string `json:"symbol" description:"The symbol name to search for (e.g., function name, variable name, type name)"`
 	Path   string `json:"path,omitempty" description:"The directory to search in. Use a directory/file to narrow down the symbol search. Defaults to the current working directory."`
-}
-
-type referencesTool struct {
-	lspManager *lsp.Manager
 }
 
 const ReferencesToolName = "lsp_references"
@@ -87,11 +82,8 @@ func NewReferencesTool(lspManager *lsp.Manager) fantasy.AgentTool {
 				return fantasy.NewTextErrorResponse(allErrs.Error()), nil
 			}
 			return fantasy.NewTextResponse(fmt.Sprintf("No references found for symbol '%s'", params.Symbol)), nil
-		})
-}
-
-func (r *referencesTool) Name() string {
-	return ReferencesToolName
+		},
+	)
 }
 
 func find(ctx context.Context, lspManager *lsp.Manager, symbol string, match grepMatch) ([]protocol.Location, error) {
@@ -173,7 +165,7 @@ func groupByFilename(locations []protocol.Location) map[string][]protocol.Locati
 func formatReferences(locations []protocol.Location) string {
 	fileRefs := groupByFilename(locations)
 	files := slices.Collect(maps.Keys(fileRefs))
-	sort.Strings(files)
+	slices.Sort(files)
 
 	var output strings.Builder
 	fmt.Fprintf(&output, "Found %d reference(s) in %d file(s):\n\n", len(locations), len(files))
