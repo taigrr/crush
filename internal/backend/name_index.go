@@ -203,15 +203,16 @@ func (b *Backend) markNameDirDirty(dataDir string) {
 	b.names.mu.Unlock()
 }
 
-// lookupNameIndex resolves addr against the names of detached
-// workspaces. Directories never indexed, marked dirty, or whose database
-// files changed (one stat each) are read first, so a just-detached
-// workspace or a session written by another process is never missed;
-// everything else is answered from memory.
-func (b *Backend) lookupNameIndex(ctx context.Context, addr swarm.Address) []SwarmLookupResult {
-	entries := b.detachedEntries()
+// nameLookupAttempts bounds how often a lookup re-reads directories whose
+// read was discarded by a concurrent dirty mark.
+const nameLookupAttempts = 3
+
+// staleNameEntries returns the entries never indexed, marked dirty, or
+// whose database files changed since they were indexed.
+func (b *Backend) staleNameEntries(entries []registry.Entry) []registry.Entry {
 	var stale []registry.Entry
 	b.names.mu.RLock()
+	defer b.names.mu.RUnlock()
 	for _, e := range entries {
 		dd := pathKey(e.DataDir)
 		dir, known := b.names.dirs[dd]
@@ -220,8 +221,26 @@ func (b *Backend) lookupNameIndex(ctx context.Context, addr swarm.Address) []Swa
 			stale = append(stale, e)
 		}
 	}
-	b.names.mu.RUnlock()
-	b.refreshNameDirs(ctx, stale, true)
+	return stale
+}
+
+// lookupNameIndex resolves addr against the names of detached
+// workspaces. Directories never indexed, marked dirty, or whose database
+// files changed (one stat each) are read first, so a just-detached
+// workspace or a session written by another process is never missed;
+// everything else is answered from memory.
+func (b *Backend) lookupNameIndex(ctx context.Context, addr swarm.Address) []SwarmLookupResult {
+	entries := b.detachedEntries()
+	// A read is discarded when its directory is marked dirty mid-read
+	// (teardown marks it after closing the workspace), so retry the
+	// directories that are still stale.
+	for range nameLookupAttempts {
+		stale := b.staleNameEntries(entries)
+		if len(stale) == 0 || ctx.Err() != nil {
+			break
+		}
+		b.refreshNameDirs(ctx, stale, true)
+	}
 
 	var out []SwarmLookupResult
 	b.names.mu.RLock()
