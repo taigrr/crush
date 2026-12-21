@@ -186,7 +186,8 @@ func TestMemberDevicePortsOffAndLegacy(t *testing.T) {
 			return []cluster.Endpoint{{Kind: cluster.EndpointDirect, Addr: net.JoinHostPort(h, "7731")}}
 		}
 		pub := func() []byte { p, _, _ := ed25519.GenerateKey(nil); return p }
-		st.Members = append(st.Members,
+		st.Members = append(
+			st.Members,
 			cluster.Member{NodeID: "legacy", Name: "legacy", PublicKey: pub(), Endpoints: direct("10.9.0.3")},
 			cluster.Member{NodeID: "off", Name: "off", PublicKey: pub(), Endpoints: direct("10.9.0.4"), Device: &cluster.DeviceEndpoints{
 				V: 1, Seq: 1, Client: cluster.DeviceListener{State: cluster.DeviceListenerOff}, WS: cluster.DeviceListener{State: cluster.DeviceListenerOff},

@@ -15,7 +15,7 @@ func TestSessionBundleIncludesNestedSessions(t *testing.T) {
 	t.Cleanup(db.ResetPool)
 	ctx := t.Context()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 
 	dataDir := t.TempDir()
 	conn, err := db.Connect(ctx, dataDir)
@@ -32,7 +32,7 @@ func TestSessionBundleIncludesNestedSessions(t *testing.T) {
 	exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at) VALUES ('m2','m1$$call1','assistant','[]',?,?)`, now, now)
 	exec(`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at) VALUES ('m3','m2$$call2','assistant','[]',?,?)`, now, now)
 	require.NoError(t, db.Release(dataDir))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj", DataDir: dataDir}))
 
 	bundle, err := b.SessionBundle(ctx, "", "/proj", "root")
 	require.NoError(t, err)
@@ -44,7 +44,7 @@ func TestSessionBundleIncludesNestedSessions(t *testing.T) {
 
 func TestSessionBatchCollectsFailures(t *testing.T) {
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	failed, err := b.SessionBatch(t.Context(), proto.SessionBatchArchive, []proto.SessionBatchTarget{{Root: "/nowhere", SessionID: "s1"}})
 	require.NoError(t, err)
 	require.Contains(t, failed, "s1")

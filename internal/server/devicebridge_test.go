@@ -176,8 +176,14 @@ func isolateHome(t *testing.T) {
 // newBridgeWorkspace creates a real workspace with two sessions.
 func newBridgeWorkspace(t *testing.T, srv *Server, c *client.Client) (*proto.Workspace, *backend.Workspace, *proto.Session, *proto.Session) {
 	t.Helper()
+	return newBridgeWorkspaceAt(t, srv, c, t.TempDir())
+}
+
+// newBridgeWorkspaceAt is [newBridgeWorkspace] rooted at dir.
+func newBridgeWorkspaceAt(t *testing.T, srv *Server, c *client.Client, dir string) (*proto.Workspace, *backend.Workspace, *proto.Session, *proto.Session) {
+	t.Helper()
 	ctx := t.Context()
-	ws, err := c.CreateWorkspace(ctx, proto.Workspace{Path: t.TempDir(), ClientID: "c1"})
+	ws, err := c.CreateWorkspace(ctx, proto.Workspace{Path: dir, ClientID: "c1"})
 	require.NoError(t, err)
 	// Close the workspace databases before the temp dirs go (Windows
 	// cannot delete open files).

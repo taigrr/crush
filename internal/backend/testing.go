@@ -75,10 +75,10 @@ func WorkspaceLiveStreamCountForTest(ws *Workspace) int {
 // SetRegistryPathForTest points the workspace registry at path so tests
 // never read or write the real user registry.
 func (b *Backend) SetRegistryPathForTest(path string) {
-	b.registry = registry.NewWithPath(path)
+	b.registryPtr.Store(registry.NewWithPath(path))
 }
 
 // AddRegistryEntryForTest records a workspace root in the registry.
 func (b *Backend) AddRegistryEntryForTest(root, dataDir string) error {
-	return b.registry.Add(registry.Entry{Root: root, DataDir: dataDir})
+	return b.reg().Add(registry.Entry{Root: root, DataDir: dataDir})
 }

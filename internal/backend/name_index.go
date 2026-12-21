@@ -57,10 +57,10 @@ func indexable(id string) bool {
 // detachedEntries lists registry entries that are not attached here,
 // deduplicated by data directory.
 func (b *Backend) detachedEntries() []registry.Entry {
-	if b.registry == nil {
+	if b.reg() == nil {
 		return nil
 	}
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	if err != nil {
 		slog.Debug("Failed to list registry for name index", "error", err)
 		return nil

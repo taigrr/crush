@@ -69,8 +69,8 @@ func (k knownWorkspace) workspaceID() string {
 func (b *Backend) knownWorkspaces(hideTemp bool) ([]knownWorkspace, error) {
 	lastUsed := map[string]int64{}
 	var entries []knownWorkspace
-	if b.registry != nil {
-		list, err := b.registry.List()
+	if b.reg() != nil {
+		list, err := b.reg().List()
 		if err != nil {
 			return nil, fmt.Errorf("failed to list workspace registry: %w", err)
 		}
@@ -128,8 +128,8 @@ func (b *Backend) knownRoot(root string) (knownWorkspace, error) {
 	}
 	// A registry root that is an alias (unresolved symlink, shared data
 	// dir) of an attached workspace resolves to that workspace.
-	if b.registry != nil {
-		entries, err := b.registry.List()
+	if b.reg() != nil {
+		entries, err := b.reg().List()
 		if err != nil {
 			return knownWorkspace{}, fmt.Errorf("failed to list workspace registry: %w", err)
 		}

@@ -357,8 +357,8 @@ func (b *Backend) ImportTransfer(ctx context.Context, r io.Reader, plan transfer
 		_, _ = conn.ExecContext(ctx, `UPDATE sessions SET owner_node = NULL, moved_to_node = NULL WHERE id = ? OR parent_session_id = ?`, m.SessionID, m.SessionID)
 		_ = db.Release(dataDir)
 	}
-	if b.registry != nil {
-		if err := b.registry.Add(registry.Entry{Root: root, DataDir: dataDir}); err != nil {
+	if b.reg() != nil {
+		if err := b.reg().Add(registry.Entry{Root: root, DataDir: dataDir}); err != nil {
 			slog.Warn("Failed to register imported workspace", "root", root, "error", err)
 		}
 	}

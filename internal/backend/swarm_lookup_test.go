@@ -45,7 +45,8 @@ func newDetachedSwarmDB(t *testing.T, sessions ...peekSession) string {
 
 func TestSwarmLookupDetachedAddressForms(t *testing.T) {
 	t.Cleanup(db.ResetPool)
-	dataDir := newDetachedSwarmDB(t,
+	dataDir := newDetachedSwarmDB(
+		t,
 		peekSession{id: "s-crane-091d", color: "lime", animal: "crane fly"},
 		peekSession{id: "s-fox-aaaa", color: "red", animal: "fox", archived: true},
 		peekSession{id: "s-owl-aaa1", color: "blue", animal: "owl", archived: true},
@@ -54,7 +55,7 @@ func TestSwarmLookupDetachedAddressForms(t *testing.T) {
 		peekSession{id: "s-cat-2222", color: "tan", animal: "cat", archived: true},
 	)
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/sleeping", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/sleeping", DataDir: dataDir}))
 	ctx := t.Context()
 
 	for _, addr := range []string{"lime-crane-fly", "lime-crane fly", "lime-crane-fly-091d", "LIME-Crane fly-091D"} {
@@ -91,7 +92,7 @@ func TestSwarmLookupClusterPreferenceAndSilence(t *testing.T) {
 	t.Cleanup(db.ResetPool)
 	dataDir := newDetachedSwarmDB(t, peekSession{id: "s-fox-aaaa", color: "red", animal: "fox", archived: true})
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/sleeping", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/sleeping", DataDir: dataDir}))
 	fb := &fakeBridge{}
 	b.SetClusterBridge(fb)
 	ctx := t.Context()
