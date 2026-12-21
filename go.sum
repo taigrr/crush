@@ -451,12 +451,12 @@ github.com/tadvi/systray v0.0.0-20190226123456-11a2b8fa57af h1:6yITBqGTE2lEeTPG0
 github.com/tadvi/systray v0.0.0-20190226123456-11a2b8fa57af/go.mod h1:4F09kP5F+am0jAwlQLddpoMDM+iewkxxt6nxUQ5nq5o=
 github.com/taigrr/animals v0.0.3 h1:ptt+D48WDt0t1K+iXUSY4/EdA7hyIZ3QTvFD2/ZMuag=
 github.com/taigrr/animals v0.0.3/go.mod h1:p/Dygvu1n5vyd5WIcigbTgVk8GILvXSZEnuOAyMWQ6o=
-github.com/taigrr/catwalk v0.55.0-fork h1:Aqzi22mxYtMWeFTp9e3kD00RisSVdmzahTsDolp1nxI=
-github.com/taigrr/catwalk v0.55.0-fork/go.mod h1:X1axRtrwz46qnkRkyXpj0obhCASciprQfgbaB4CR8Eo=
+github.com/taigrr/catwalk v0.55.0-fork.0.20261221233202-def94000914a h1:N5+E9VSYVB/MP1S3+JkqSm2o7WFZ0St3zMhr4ATIwEc=
+github.com/taigrr/catwalk v0.55.0-fork.0.20261221233202-def94000914a/go.mod h1:X1axRtrwz46qnkRkyXpj0obhCASciprQfgbaB4CR8Eo=
 github.com/taigrr/colorhash v0.8.0 h1:AlPmt+NXJTxOoLl+1J6xC4dslesBvHX5rR8Zoya6los=
 github.com/taigrr/colorhash v0.8.0/go.mod h1:35hegIvmQlkp+MLhVfoMZ2WQMVyn2hbxNU4LlsI/A4U=
-github.com/taigrr/fantasy v0.31.2-fork h1:lknAC/SwsSFwFnnP2Sexqw6nTLq+d+ID6SmGIO7Uv+0=
-github.com/taigrr/fantasy v0.31.2-fork/go.mod h1:ebBOnhTljFNX9c6cq9iYihO4ceGegiGCxRo0skadhVI=
+github.com/taigrr/fantasy v0.31.2-fork.0.20261221233552-c6768dee29ea h1:pd4uUVcNUTGwckwLhaN+JFYRv6AdMFwvI4H/6MHQDEM=
+github.com/taigrr/fantasy v0.31.2-fork.0.20261221233552-c6768dee29ea/go.mod h1:ebBOnhTljFNX9c6cq9iYihO4ceGegiGCxRo0skadhVI=
 github.com/taigrr/simplecolorpalettes v0.10.1 h1:RzMF1P6uWKZmdDAZFliFquzTrjj/JprXmqKAGVTunew=
 github.com/taigrr/simplecolorpalettes v0.10.1/go.mod h1:BY4QmT0/721SP4Ae/7dIh7S2+lTAiXKWJmGN9P+Ng2o=
 github.com/tidwall/gjson v1.21.3 h1:bYKfzcNCbYJyQCX44C/UlsyOWjKG4rg9hYh91T7ciyk=

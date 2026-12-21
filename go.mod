@@ -67,9 +67,9 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggo/swag v1.16.6
 	github.com/taigrr/animals v0.0.3
-	github.com/taigrr/catwalk v0.55.0-fork
+	github.com/taigrr/catwalk v0.55.0-fork.0.20261221233202-def94000914a
 	github.com/taigrr/colorhash v0.8.0
-	github.com/taigrr/fantasy v0.31.2-fork
+	github.com/taigrr/fantasy v0.31.2-fork.0.20261221233552-c6768dee29ea
 	github.com/taigrr/simplecolorpalettes v0.10.1
 	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12

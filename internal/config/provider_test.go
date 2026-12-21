@@ -56,3 +56,32 @@ func TestProviders_CalledMultipleTimesReturnsSame(t *testing.T) {
 
 	require.Equal(t, len(providers1), len(providers2))
 }
+
+func TestProviders_AnthropicAndBedrockDefaultToOpus56(t *testing.T) {
+	t.Parallel()
+
+	providers, err := Providers(nil)
+	require.NoError(t, err)
+
+	want := map[string]string{
+		"anthropic": "claude-opus-5-6",
+		"bedrock":   "us.anthropic.claude-opus-5-6",
+	}
+	for _, p := range providers {
+		id, ok := want[string(p.ID)]
+		if !ok {
+			continue
+		}
+		require.Equal(t, id, p.DefaultLargeModelID, "provider %s", p.ID)
+		var found bool
+		for _, m := range p.Models {
+			if m.ID == id {
+				found = true
+				break
+			}
+		}
+		require.True(t, found, "provider %s missing default model %s", p.ID, id)
+		delete(want, string(p.ID))
+	}
+	require.Empty(t, want, "providers not found")
+}
