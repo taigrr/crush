@@ -364,8 +364,37 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		nctx, cancel := context.WithCancel(ctx)
 		b.stopNames = cancel
 		go b.runNameIndex(nctx)
+		go b.runRegistryCompaction(nctx)
 	}
 	return b
+}
+
+// registryCompactInterval is how often the server rewrites the append-only
+// workspace registry to drop superseded records.
+const registryCompactInterval = time.Hour
+
+// runRegistryCompaction compacts the workspace registry at startup and then
+// periodically, so a long-running server does not let the file grow without
+// bound and slow every List call.
+func (b *Backend) runRegistryCompaction(ctx context.Context) {
+	compact := func() {
+		if reg := b.reg(); reg != nil {
+			if err := reg.Compact(); err != nil {
+				slog.Warn("Failed to compact workspace registry", "error", err)
+			}
+		}
+	}
+	compact()
+	ticker := time.NewTicker(registryCompactInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			compact()
+		}
+	}
 }
 
 // reg returns the workspace registry.

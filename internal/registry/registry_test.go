@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -130,4 +131,17 @@ func TestCanonicalPath_MissingLeaf(t *testing.T) {
 	resolvedBase, err := filepath.EvalSymlinks(base)
 	require.NoError(t, err)
 	require.Equal(t, filepath.Join(resolvedBase, "missing", "x"), CanonicalPath(filepath.Join(link, "missing", "x")))
+}
+
+func TestAddSkipsUntimedReAdd(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "workspaces.jsonl")
+	s := NewWithPath(path)
+	root := t.TempDir()
+	for range 50 {
+		require.NoError(t, s.Add(Entry{Root: root, DataDir: filepath.Join(root, ".crush")}))
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, 1, bytes.Count(data, []byte("\n")))
 }

@@ -94,6 +94,9 @@ func (s *Store) Add(e Entry) error {
 	e = canonicalEntry(e, nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if e.LastUsed == 0 && s.knownLocked(e) {
+		return nil
+	}
 	s.cached = nil
 
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
@@ -134,6 +137,30 @@ func (s *Store) List() ([]Entry, error) {
 		s.cached, s.cachedStat = slices.Clone(entries), st
 	}
 	return entries, nil
+}
+
+// knownLocked reports whether the registry already records e's root with
+// the same data directory, making an append without a timestamp a no-op.
+// Replication calls Add on every applied batch, so skipping these keeps the
+// file from growing by one line per batch.
+func (s *Store) knownLocked(e Entry) bool {
+	st := statFile(s.path)
+	if !st.ok {
+		return false
+	}
+	if s.cached == nil || st != s.cachedStat {
+		entries, err := s.listLocked()
+		if err != nil {
+			return false
+		}
+		s.cached, s.cachedStat = entries, st
+	}
+	for _, c := range s.cached {
+		if c.Root == e.Root {
+			return c.DataDir == e.DataDir
+		}
+	}
+	return false
 }
 
 func (s *Store) listLocked() ([]Entry, error) {
