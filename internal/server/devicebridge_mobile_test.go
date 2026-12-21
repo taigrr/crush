@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,7 +29,14 @@ func TestDeviceBridgeMobileRoutes(t *testing.T) {
 	srv, c := initPhoneNode(t)
 	ph := pairPhone(t, srv, c)
 	dev := newFakeDevice(t, ph.id, func(o ...nats.Option) (*nats.Conn, error) { return ph.connect(t, o...) })
-	ws, bws, alpha, _ := newBridgeWorkspace(t, srv, c)
+	// The LSP routes are exercised for routing and scopes only. Auto-start
+	// would launch whatever language servers the host has installed: on
+	// Windows CI that alone took 5-8 s of the 10 s device wait on feature
+	// and timed out under load. It is set in the project config because
+	// the agent reads it while the workspace starts.
+	proj := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(proj, "crush.json"), []byte(`{"options":{"auto_lsp":false}}`), 0o644))
+	ws, bws, alpha, _ := newBridgeWorkspaceAt(t, srv, c, proj)
 	base := "/v1/workspaces/" + ws.ID
 	cfg := bws.Cfg.Config()
 
@@ -49,12 +58,6 @@ func TestDeviceBridgeMobileRoutes(t *testing.T) {
 	})
 	cfg.Models[config.SelectedModelTypeLarge] = config.SelectedModel{Provider: "fakeprov", Model: "m1"}
 	cfg.Models[config.SelectedModelTypeSmall] = config.SelectedModel{Provider: "fakeprov", Model: "m2"}
-	// The LSP routes are exercised for routing and scopes only. Auto-start
-	// would launch whatever language servers the host has installed: on
-	// Windows CI that alone took 5-8 s of the 10 s device wait on feature
-	// and timed out under load.
-	autoLSP := false
-	cfg.Options.AutoLSP = &autoLSP
 
 	ok := func(t *testing.T, resp bridgeResponse) {
 		t.Helper()

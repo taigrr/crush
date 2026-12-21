@@ -29,8 +29,8 @@ func TestListWorkspaceOverviews_PeeksUnattachedRegistryWorkspace(t *testing.T) {
 
 	// Register it and list.
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
-	require.NoError(t, b.registry.Add(registry.Entry{
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
+	require.NoError(t, b.reg().Add(registry.Entry{
 		Root:    "/proj/peeked",
 		DataDir: dataDir,
 	}))

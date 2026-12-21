@@ -73,10 +73,10 @@ func (b *Backend) workspaceSessions(ctx context.Context, root string) (proto.Wor
 		sortSessionOverviews(sessions)
 		return ov, sessions, nil
 	}
-	if b.registry == nil {
+	if b.reg() == nil {
 		return proto.WorkspaceOverview{}, nil, ErrUnknownRoot
 	}
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	if err != nil {
 		return proto.WorkspaceOverview{}, nil, err
 	}

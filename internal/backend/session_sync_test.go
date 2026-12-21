@@ -148,10 +148,10 @@ func newSyncBackend(t *testing.T, roots map[string][]string) (*Backend, *memPeek
 	t.Helper()
 	peeker := &memPeeker{dirs: map[string][]db.PeekedSession{}}
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	for root, ids := range roots {
 		dataDir := "/data" + root
-		require.NoError(t, b.registry.Add(registry.Entry{Root: root, DataDir: dataDir}))
+		require.NoError(t, b.reg().Add(registry.Entry{Root: root, DataDir: dataDir}))
 		for i, id := range ids {
 			peeker.dirs[dataDir] = append(peeker.dirs[dataDir], db.PeekedSession{ID: id, Title: "title " + id, UpdatedAt: int64(1000 + i)})
 		}

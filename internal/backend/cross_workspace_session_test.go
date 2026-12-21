@@ -51,7 +51,7 @@ func reopenSession(t *testing.T, dataDir, id string) session.Session {
 func newTestBackendWithRegistry(t *testing.T) *Backend {
 	t.Helper()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	return b
 }
 
@@ -64,7 +64,7 @@ func TestArchiveSession_DetachedWorkspace(t *testing.T) {
 
 	dataDir := newDetachedWorkspaceDB(t, "s1")
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	// Empty workspaceID (no attached id) routed by root.
 	require.NoError(t, b.ArchiveSession(ctx, "", "/proj/detached", "s1"))
@@ -81,7 +81,7 @@ func TestMarkSessionSeen_DetachedWorkspace(t *testing.T) {
 
 	dataDir := newDetachedWorkspaceDB(t, "s1")
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	require.True(t, reopenSession(t, dataDir, "s1").Unread(), "precondition: unread")
 
@@ -99,7 +99,7 @@ func TestWithWorkspaceSession_DetachedBranch(t *testing.T) {
 
 	b := newTestBackendWithRegistry(t)
 	dataDir := newDetachedWorkspaceDB(t, "s1")
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	gotNil := false
 	require.NoError(t, b.withWorkspaceSession("no-such-id", "/proj/detached", func(w *Workspace, s session.Service) error {
@@ -177,7 +177,7 @@ func TestArchiveSession_DetachedMissingDBFailsGracefully(t *testing.T) {
 	ctx := t.Context()
 	b := newTestBackendWithRegistry(t)
 	// Register a data dir with no crush.db in it.
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/empty", DataDir: t.TempDir()}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/empty", DataDir: t.TempDir()}))
 
 	err := b.ArchiveSession(ctx, "", "/proj/empty", "s1")
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
@@ -192,7 +192,7 @@ func TestArchiveSession_DetachedOneFailureDoesNotBlockOthers(t *testing.T) {
 	b := newTestBackendWithRegistry(t)
 
 	dataDir := newDetachedWorkspaceDB(t, "ok")
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/ok", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/ok", DataDir: dataDir}))
 
 	// First target: a missing workspace -> per-session error.
 	require.Error(t, b.ArchiveSession(ctx, "", "/proj/missing", "x"))

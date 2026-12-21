@@ -37,8 +37,8 @@ func (b *Backend) replicaSources() []replicaSource {
 		out = append(out, replicaSource{root: ws.resolvedPath, dataDir: ws.Cfg.Config().Options.DataDirectory, ws: ws})
 		seen[ws.resolvedPath] = true
 	}
-	if b.registry != nil {
-		entries, _ := b.registry.List()
+	if b.reg() != nil {
+		entries, _ := b.reg().List()
 		for _, e := range entries {
 			if !seen[e.Root] && servableRoot(e.Root) {
 				out = append(out, replicaSource{root: e.Root, dataDir: e.DataDir})
@@ -301,8 +301,8 @@ func (b *Backend) ApplyReplica(ctx context.Context, peer string, batch replica.B
 	if err := replica.SetEmbedCursor(ctx, conn, peer, batch.EmbedCursor); err != nil {
 		return st, err
 	}
-	if b.registry != nil {
-		if err := b.registry.Add(registry.Entry{Root: root, DataDir: dataDir}); err != nil {
+	if b.reg() != nil {
+		if err := b.reg().Add(registry.Entry{Root: root, DataDir: dataDir}); err != nil {
 			slog.Debug("Failed to register replica workspace", "root", root, "error", err)
 		}
 	}

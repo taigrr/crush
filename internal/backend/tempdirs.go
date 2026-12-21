@@ -47,7 +47,7 @@ func isTempPath(p string) bool {
 // picker; a server whose own registry lives in a temp dir is itself a
 // test and keeps them.
 func (b *Backend) hideTempWorkspaces() bool {
-	return b.registry != nil && !isTempPath(b.registry.Path())
+	return b.reg() != nil && !isTempPath(b.reg().Path())
 }
 
 // isTempWorkspace reports whether a workspace's root or data dir is

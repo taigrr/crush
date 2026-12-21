@@ -123,7 +123,8 @@ type Backend struct {
 	// registry is the global, cross-workspace index of workspace roots
 	// used so the picker (and server on startup) can enumerate
 	// previously used workspaces without attaching them.
-	registry *registry.Store
+	// It is atomic because tests swap it while the name index reads it.
+	registryPtr atomic.Pointer[registry.Store]
 
 	// attention is the global, cross-workspace attention channel. Every
 	// workspace's permission/question blocked+resolved transitions and
@@ -353,11 +354,11 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 		shutdownFn:     shutdownFn,
 		createGrace:    DefaultCreateGrace,
 		reconnectGrace: DefaultReconnectGrace,
-		registry:       registry.New(),
 		replicaGuard:   stallGuard{timeout: defaultReplicaReadTimeout},
 		attention:      pubsub.NewBroker[proto.AttentionEvent](),
 		yoloByRoot:     make(map[string]bool),
 	}
+	b.registryPtr.Store(registry.New())
 	shell.OnSessionJobsChanged(b.publishSchedulesChanged)
 	if ctx != nil {
 		nctx, cancel := context.WithCancel(ctx)
@@ -366,6 +367,9 @@ func New(ctx context.Context, cfg *config.ConfigStore, shutdownFn ShutdownFunc) 
 	}
 	return b
 }
+
+// reg returns the workspace registry.
+func (b *Backend) reg() *registry.Store { return b.registryPtr.Load() }
 
 // SetCreateGrace overrides the create-grace window. Intended for tests
 // that need short timeouts.
@@ -499,9 +503,9 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// without it being attached. Best-effort; a registry write failure
 	// must not fail workspace creation.
 	skipTemp := b.hideTempWorkspaces() && isTempWorkspace(key, cfg.Config().Options.DataDirectory)
-	if !args.Isolated && b.registry != nil && !skipTemp {
+	if !args.Isolated && b.reg() != nil && !skipTemp {
 		defer startuptrace.Span("srv.registry_add")()
-		if err := b.registry.Add(registry.Entry{
+		if err := b.reg().Add(registry.Entry{
 			Root:     key,
 			DataDir:  cfg.Config().Options.DataDirectory,
 			LastUsed: time.Now().Unix(),

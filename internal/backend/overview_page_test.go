@@ -26,8 +26,8 @@ func (f *fakePeek) peek(context.Context, string) ([]db.PeekedSession, error) {
 func pagingBackend(t *testing.T, n int) (*Backend, *fakePeek) {
 	t.Helper()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/p", DataDir: t.TempDir()}))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/p", DataDir: t.TempDir()}))
 	f := &fakePeek{}
 	for i := range n {
 		// Pairs share UpdatedAt so the ID tiebreak is exercised.
@@ -89,7 +89,8 @@ func TestListWorkspaceSessionsPage_ConcurrentInserts(t *testing.T) {
 		f.mu.Lock()
 		// One newer (lands on an already-served page) and one with a tied
 		// key (lands relative to the cursor by ID).
-		f.sessions = append(f.sessions,
+		f.sessions = append(
+			f.sessions,
 			db.PeekedSession{ID: fmt.Sprintf("new%02d", n), UpdatedAt: 5000},
 			db.PeekedSession{ID: fmt.Sprintf("s%03da", 10+n), UpdatedAt: int64(1000 - (10+n)/2)},
 		)
