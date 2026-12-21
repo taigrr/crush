@@ -79,6 +79,8 @@ type Manifest struct {
 	// InstallDirs are package directories (relative to Root) whose
 	// node_modules was left out; the receiver reinstalls them.
 	InstallDirs []string `json:"install_dirs,omitempty"`
+	// GitMove is set for [PlanGit] bundles.
+	GitMove *GitMove `json:"git_move,omitempty"`
 }
 
 // GitState is a snapshot of a repository's position.
@@ -86,4 +88,11 @@ type GitState struct {
 	Head   string `json:"head"`
 	Branch string `json:"branch,omitempty"`
 	Clean  bool   `json:"clean"`
+	// Remote is the URL of origin (or of the only remote), if any.
+	Remote string `json:"remote,omitempty"`
+	// Refs maps local branch refs to their commits.
+	Refs map[string]string `json:"refs,omitempty"`
+	// Portable is true when the repository can be rebuilt elsewhere from
+	// commits plus changed files (see [PlanGit]).
+	Portable bool `json:"portable,omitempty"`
 }

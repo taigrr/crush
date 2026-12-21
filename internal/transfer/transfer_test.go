@@ -153,6 +153,23 @@ func TestDecideNeverClobbers(t *testing.T) {
 	plan, err = Decide(DestState{Exists: true}, clean, "/p", ConflictKeep)
 	require.NoError(t, err)
 	require.Equal(t, PlanDBOnly, plan)
+
+	portable := &GitState{Head: "aaa", Clean: true, Portable: true}
+	behind := &GitState{Head: "bbb", Clean: true, Portable: true}
+	plan, err = Decide(DestState{Exists: true, Git: behind}, portable, "/p", ConflictRefuse)
+	require.NoError(t, err)
+	require.Equal(t, PlanGit, plan, "a clean portable checkout at another commit is caught up through git")
+	plan, err = Decide(DestState{Exists: true, Git: behind}, portable, "/p", ConflictBackup)
+	require.NoError(t, err)
+	require.Equal(t, PlanBackup, plan, "an explicit policy still wins over catching up")
+	plan, err = Decide(DestState{Exists: true, Git: portable}, portable, "/p", ConflictKeep)
+	require.NoError(t, err)
+	require.Equal(t, PlanGit, plan)
+	plan, err = Decide(DestState{Exists: true, Git: clean}, portable, "/p", ConflictRefuse)
+	require.NoError(t, err)
+	require.Equal(t, PlanOverlay, plan, "a non-portable destination falls back to overlay")
+	_, err = Decide(DestState{Exists: true, Git: &GitState{Head: "bbb", Portable: true}}, portable, "/p", ConflictRefuse)
+	require.ErrorAs(t, err, &ce, "a dirty destination is never caught up")
 }
 
 func TestExtractorRejectsTraversal(t *testing.T) {

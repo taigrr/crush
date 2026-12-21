@@ -64,8 +64,16 @@ func Decide(dest DestState, src *GitState, root string, policy ConflictPolicy) (
 	if !dest.Exists || dest.Empty {
 		return PlanFresh, nil
 	}
-	if src != nil && dest.Git != nil && dest.Git.Clean && dest.Git.Head == src.Head {
-		return PlanOverlay, nil
+	if src != nil && dest.Git != nil && dest.Git.Clean {
+		// A clean checkout of a portable repo is caught up through git,
+		// even at another commit, unless the caller asked to back it up or
+		// keep it as-is.
+		if src.Portable && dest.Git.Portable && (dest.Git.Head == src.Head || policy == ConflictRefuse) {
+			return PlanGit, nil
+		}
+		if dest.Git.Head == src.Head {
+			return PlanOverlay, nil
+		}
 	}
 	reason := "it is not a git checkout"
 	switch {
@@ -103,6 +111,10 @@ type ExportParams struct {
 	Have []FileSig
 	// IncludeIgnored ships git-ignored files too.
 	IncludeIgnored bool
+	// GitHaves lists commits the destination already has ([PlanGit]).
+	GitHaves []string
+	// GitClone tells a [PlanGit] destination to clone the remote first.
+	GitClone bool
 	// OnProgress, when set, receives throttled progress updates.
 	OnProgress func(Progress)
 }
@@ -136,9 +148,28 @@ func Export(ctx context.Context, w io.Writer, p ExportParams) error {
 	m.Format = FormatVersion
 	m.SessionIDs = ids
 	m.CreatedAt = time.Now().UTC()
-	m.Tree = p.Plan == PlanFresh || p.Plan == PlanOverlay || p.Plan == PlanBackup
+	m.Tree = p.Plan == PlanFresh || p.Plan == PlanOverlay || p.Plan == PlanBackup || p.Plan == PlanGit
 	if m.SchemaVersion, err = SchemaVersion(ctx, p.DB); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
+	}
+	var unchanged map[string]bool
+	var bundlePath string
+	if p.Plan == PlanGit {
+		if p.OnProgress != nil {
+			p.OnProgress(Progress{Stage: "packing git objects"})
+		}
+		dir, err := os.MkdirTemp("", "crush-move-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		bundlePath = filepath.Join(dir, "move.bundle")
+		var gm *GitMove
+		if gm, unchanged, err = prepareGitMove(ctx, m.Root, p.GitHaves, bundlePath); err != nil {
+			return fmt.Errorf("prepare git move: %w", err)
+		}
+		gm.Clone = p.GitClone
+		m.GitMove = gm
 	}
 
 	if fi, err := os.Stat(m.Root); err == nil {
@@ -161,6 +192,11 @@ func Export(ctx context.Context, w io.Writer, p ExportParams) error {
 	if err := writeBytesEntry(tw, rowsName, rows.Bytes()); err != nil {
 		return err
 	}
+	if m.GitMove != nil && m.GitMove.Bundle {
+		if err := writeFileEntry(tw, gitBundleName, bundlePath); err != nil {
+			return fmt.Errorf("send git objects: %w", err)
+		}
+	}
 
 	if m.Tree {
 		excludes := p.Excludes
@@ -168,6 +204,11 @@ func Export(ctx context.Context, w io.Writer, p ExportParams) error {
 			excludes = DefaultExcludes
 		}
 		opts := TreeOptions{DataDirRel: m.DataDirRel, Excludes: excludes, Overlay: p.Plan == PlanOverlay}
+		if m.GitMove != nil {
+			opts.Overlay = !m.GitMove.Clone
+			opts.NoGitDir = true
+			opts.Unchanged = unchanged
+		}
 		if !p.IncludeIgnored {
 			opts.Ignored = GitIgnored(ctx, m.Root)
 		}
@@ -214,6 +255,23 @@ func writeJSONEntry(tw *tar.Writer, name string, v any) error {
 		return err
 	}
 	return writeBytesEntry(tw, name, data)
+}
+
+func writeFileEntry(tw *tar.Writer, name, src string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: fi.Size(), ModTime: time.Now(), Typeflag: tar.TypeReg}); err != nil {
+		return err
+	}
+	_, err = io.CopyN(tw, f, fi.Size())
+	return err
 }
 
 func writeBytesEntry(tw *tar.Writer, name string, data []byte) error {
@@ -337,7 +395,19 @@ func Import(ctx context.Context, r io.Reader, p ImportParams) (ImportResult, err
 			return res, err
 		}
 		defer os.RemoveAll(staging)
-		x := &extractor{dest: staging, reuseFrom: root, reuseInPlace: p.Plan == PlanOverlay}
+		gm := m.GitMove
+		if (p.Plan == PlanGit) != (gm != nil) {
+			return res, fmt.Errorf("%w: plan %s does not match the bundle", ErrFormat, p.Plan)
+		}
+		files := staging
+		if gm != nil {
+			files = filepath.Join(staging, "files")
+			if err := os.Mkdir(files, 0o700); err != nil {
+				return res, err
+			}
+		}
+		bundlePath := ""
+		x := &extractor{dest: files, reuseFrom: root, reuseInPlace: p.Plan == PlanOverlay}
 		for {
 			hdr, err := tr.Next()
 			if errors.Is(err, io.EOF) {
@@ -349,6 +419,13 @@ func Import(ctx context.Context, r io.Reader, p ImportParams) (ImportResult, err
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
+			if hdr.Name == gitBundleName && gm != nil && gm.Bundle && bundlePath == "" {
+				bundlePath = filepath.Join(staging, "move.bundle")
+				if err := saveEntry(bundlePath, tr); err != nil {
+					return res, fmt.Errorf("receive git objects: %w", err)
+				}
+				continue
+			}
 			if err := x.entry(hdr, tr); err != nil {
 				return res, fmt.Errorf("extract %s: %w", hdr.Name, err)
 			}
@@ -356,7 +433,14 @@ func Import(ctx context.Context, r io.Reader, p ImportParams) (ImportResult, err
 		if err := x.finish(); err != nil {
 			return res, err
 		}
-		if err := place(ctx, staging, root, filepath.FromSlash(m.DataDirRel), p.Plan, &res); err != nil {
+		if gm != nil && gm.Bundle && bundlePath == "" {
+			return res, fmt.Errorf("%w: missing git objects", ErrFormat)
+		}
+		if gm != nil {
+			if err := placeGit(ctx, staging, files, bundlePath, root, filepath.FromSlash(m.DataDirRel), gm, &res); err != nil {
+				return res, err
+			}
+		} else if err := place(ctx, staging, root, filepath.FromSlash(m.DataDirRel), p.Plan, &res); err != nil {
 			return res, err
 		}
 		if m.RootMode != 0 {
@@ -379,6 +463,41 @@ func Import(ctx context.Context, r io.Reader, p ImportParams) (ImportResult, err
 		return res, fmt.Errorf("import history: %w", err)
 	}
 	return res, nil
+}
+
+func saveEntry(dst string, r io.Reader) error {
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// placeGit rebuilds the repository for a [PlanGit] bundle: in the
+// existing checkout at root, or in a fresh clone staged beside it that is
+// then moved into place like a fresh tree.
+func placeGit(ctx context.Context, staging, files, bundle, root, dataRel string, gm *GitMove, res *ImportResult) error {
+	if !gm.Clone {
+		if st := ReadGitState(ctx, root); st == nil {
+			return &ConflictError{Path: root, Reason: "it is no longer a git checkout"}
+		}
+		return applyGit(ctx, root, bundle, files, dataRel, gm)
+	}
+	if !GitCloneable(gm.Remote) {
+		return fmt.Errorf("%w: git move without a remote this node may clone", ErrFormat)
+	}
+	repo := filepath.Join(staging, "repo")
+	if _, err := gitCmd(ctx, staging, nil, append(remoteEnv(), "clone", "--quiet", "--no-checkout", "--", gm.Remote, repo)...); err != nil {
+		return fmt.Errorf("clone %s: %w", gm.Remote, err)
+	}
+	if err := applyGit(ctx, repo, bundle, files, dataRel, gm); err != nil {
+		return err
+	}
+	return place(ctx, repo, root, dataRel, PlanFresh, res)
 }
 
 // place moves the staged tree to root according to plan.
@@ -423,6 +542,14 @@ func overlay(staging, root string, skipGit bool) error {
 			return err
 		}
 		dst := filepath.Join(root, rel)
+		if first, _, _ := strings.Cut(filepath.ToSlash(rel), "/"); skipGit && strings.EqualFold(first, ".git") {
+			// Never write into the destination's repository (compared
+			// case-insensitively for case-insensitive filesystems).
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
 			if fi, err := os.Lstat(dst); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 				return fmt.Errorf("%w: refusing to write through symlink %s", ErrFormat, dst)
@@ -431,9 +558,6 @@ func overlay(staging, root string, skipGit bool) error {
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			links = append(links, rel)
-			return nil
-		}
-		if skipGit && strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
 			return nil
 		}
 		if _, err := os.Stat(dst); err == nil && !skipGit {

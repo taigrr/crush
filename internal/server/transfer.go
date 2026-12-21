@@ -111,7 +111,7 @@ func (s *Server) handleTransferPreflight(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleTransferImport(w http.ResponseWriter, r *http.Request) {
 	plan := transfer.Plan(r.URL.Query().Get("plan"))
 	switch plan {
-	case transfer.PlanFresh, transfer.PlanOverlay, transfer.PlanBackup, transfer.PlanDBOnly:
+	case transfer.PlanFresh, transfer.PlanOverlay, transfer.PlanBackup, transfer.PlanDBOnly, transfer.PlanGit:
 	default:
 		jsonError(w, http.StatusBadRequest, "invalid plan")
 		return

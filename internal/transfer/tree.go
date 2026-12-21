@@ -48,6 +48,12 @@ type TreeOptions struct {
 	// Have lists files the destination already holds; matching files are
 	// sent as reuse markers instead of their contents.
 	Have map[string]FileSig
+	// NoGitDir leaves out the repository's .git (the receiver rebuilds it
+	// through git) while still shipping Crush's internal git state.
+	NoGitDir bool
+	// Unchanged holds tracked files identical to HEAD, which the receiver
+	// checks out itself.
+	Unchanged map[string]bool
 }
 
 func joinRel(root, rel string) string {
@@ -79,7 +85,10 @@ func (o TreeOptions) skip(rel string, d fs.DirEntry) bool {
 			}
 		}
 	}
-	if o.Overlay && (rel == ".git" || strings.HasPrefix(rel, ".git/")) {
+	if (o.Overlay || o.NoGitDir) && (rel == ".git" || strings.HasPrefix(rel, ".git/")) {
+		return true
+	}
+	if !d.IsDir() && o.Unchanged[rel] {
 		return true
 	}
 	return o.Ignored[rel] && !o.keepsDataDir(rel)
@@ -386,7 +395,8 @@ func ReadGitState(ctx context.Context, root string) *GitState {
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err
 	}
-	if top, err := run("rev-parse", "--show-toplevel"); err != nil || top == "" {
+	top, err := run("rev-parse", "--show-toplevel")
+	if err != nil || top == "" {
 		return nil
 	}
 	head, err := run("rev-parse", "HEAD")
@@ -395,7 +405,12 @@ func ReadGitState(ctx context.Context, root string) *GitState {
 	}
 	branch, _ := run("rev-parse", "--abbrev-ref", "HEAD")
 	status, err := run("status", "--porcelain", "--untracked-files=normal")
-	return &GitState{Head: head, Branch: branch, Clean: err == nil && status == ""}
+	st := &GitState{Head: head, Branch: branch, Clean: err == nil && status == ""}
+	if st.Portable = gitPortable(ctx, root, top); st.Portable {
+		st.Remote = gitRemote(ctx, root)
+		st.Refs = gitBranches(ctx, root)
+	}
+	return st
 }
 
 // DestState classifies what already exists at a destination path.

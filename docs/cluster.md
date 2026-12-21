@@ -206,6 +206,28 @@ or `crush session move <session> <node>`:
      managed worktrees.
    - `overlay` — a clean checkout at the same commit: ship working files
      only.
+   - `git` — git does the heavy lifting when the source is a portable
+     repository (the project root is the repo top; not shallow; no
+     submodules or LFS). A clean destination checkout runs `git fetch`
+     from its remotes; a missing or empty destination that can reach the
+     source's remote (`origin`) clones it. The sender then bundles only
+     the commits the destination still lacks (unpushed work, local
+     branches, a detached HEAD) and sends just the files that differ
+     from HEAD (modified and untracked), plus the list of deleted ones.
+     Unchanged tracked files are never sent. The destination checks out
+     the source HEAD, fast-forwards or creates branches, and refuses
+     (touching nothing) if its checked-out branch has commits the source
+     lacks or its history is unrelated. Staged-but-uncommitted changes
+     arrive unstaged. A clean checkout at another commit is caught up
+     this way instead of being refused, unless `--on-conflict` is given.
+     Clones only use network remotes (`https`, `ssh`, `git`, or
+     `host:path`); set `CRUSH_GIT_MOVE_LOCAL_REMOTES=1` on the
+     destination to allow local-path remotes on a shared filesystem.
+     The move is also refused, untouched, when the new HEAD would
+     overwrite a destination file git ignores, or the destination has
+     `skip-worktree`/`assume-unchanged` files. A branch checked out in
+     another worktree, or one that diverged, keeps its tip; the source's
+     tip is parked under `refs/crush/moved/heads/`.
    - otherwise **refuse**. The TUI then offers *back up and replace*
      (rename the destination aside) or *conversation only* (keep their
      files).

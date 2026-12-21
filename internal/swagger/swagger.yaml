@@ -2864,12 +2864,14 @@ definitions:
     - overlay
     - backup
     - db-only
+    - git
     type: string
     x-enum-varnames:
     - PlanFresh
     - PlanOverlay
     - PlanBackup
     - PlanDBOnly
+    - PlanGit
 info:
   contact:
     name: Charm

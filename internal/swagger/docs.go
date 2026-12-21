@@ -10843,13 +10843,15 @@ const docTemplate = `{
                 "fresh",
                 "overlay",
                 "backup",
-                "db-only"
+                "db-only",
+                "git"
             ],
             "x-enum-varnames": [
                 "PlanFresh",
                 "PlanOverlay",
                 "PlanBackup",
-                "PlanDBOnly"
+                "PlanDBOnly",
+                "PlanGit"
             ]
         }
     }

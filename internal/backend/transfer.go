@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -172,6 +173,8 @@ func (b *Backend) MoveSession(ctx context.Context, req proto.MoveSessionRequest)
 			Manifest: manifest,
 			Plan:     pre.Plan,
 			Have:     pre.Have,
+			GitHaves: pre.GitHaves,
+			GitClone: pre.GitClone,
 			OnProgress: func(p transfer.Progress) {
 				b.transfers.update(sess.ID, func(s *proto.TransferStatus) {
 					s.Stage, s.Files, s.TotalFiles, s.Bytes, s.TotalBytes = p.Stage, p.Files, p.TotalFiles, p.Bytes, p.TotalBytes
@@ -282,6 +285,20 @@ func (b *Backend) TransferPreflight(ctx context.Context, req proto.TransferPrefl
 		}
 	}
 	resp := proto.TransferPreflightResponse{Plan: plan, Root: root}
+	switch {
+	case plan == transfer.PlanGit:
+		steps.to("fetching from the git remote")
+		resp.GitHaves = transfer.GitHaves(ctx, root)
+	case plan == transfer.PlanFresh && req.Git != nil && req.Git.Portable && req.Git.Remote != "":
+		// A fresh destination that can reach the remote clones it and
+		// receives only what the remote lacks.
+		steps.to("checking the git remote")
+		if haves, err := transfer.GitRemoteHaves(ctx, nearestDir(root), req.Git.Remote); err == nil {
+			resp.Plan, resp.GitClone, resp.GitHaves = transfer.PlanGit, true, haves
+		} else {
+			slog.Info("Git remote unreachable from destination; sending the full tree", "remote", req.Git.Remote, "error", err)
+		}
+	}
 	if plan == transfer.PlanOverlay || plan == transfer.PlanBackup {
 		steps.to("indexing existing files")
 		opts := transfer.TreeOptions{DataDirRel: ".crush", Excludes: transfer.DefaultExcludes, Overlay: plan == transfer.PlanOverlay}
@@ -292,6 +309,20 @@ func (b *Backend) TransferPreflight(ctx context.Context, req proto.TransferPrefl
 		resp.NodeID, resp.NodeName = cb.NodeID(), cb.NodeName()
 	}
 	return resp, nil
+}
+
+// nearestDir is p or its closest existing parent.
+func nearestDir(p string) string {
+	for {
+		if fi, err := os.Stat(p); err == nil && fi.IsDir() {
+			return p
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return p
+		}
+		p = parent
+	}
 }
 
 // checkNotOwnedHere refuses a move onto a node that already has the

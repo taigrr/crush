@@ -54,6 +54,12 @@ type TransferPreflightResponse struct {
 	// Have lists files the destination already holds, so the sender can
 	// skip re-sending identical ones.
 	Have []transfer.FileSig `json:"have,omitempty"`
+	// GitHaves lists commits the destination already has, for
+	// [transfer.PlanGit]; the sender bundles only what is missing.
+	GitHaves []string `json:"git_haves,omitempty"`
+	// GitClone is set when a [transfer.PlanGit] destination will clone
+	// the source's remote before applying the bundle.
+	GitClone bool `json:"git_clone,omitempty"`
 }
 
 // TransferImportResponse reports an applied bundle.
