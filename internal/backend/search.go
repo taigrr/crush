@@ -106,8 +106,8 @@ func (b *Backend) historySources(embParams embedding.Params) (sources []historys
 	// Registry-known but detached workspaces, read-only. Detached
 	// workspaces have no server-side workspace ID; their hits carry only
 	// the root (commit routes by root).
-	if b.registry != nil {
-		entries, err := b.registry.List()
+	if b.reg() != nil {
+		entries, err := b.reg().List()
 		if err != nil {
 			slog.Warn("Cross-workspace search: failed to list registry", "error", err)
 		}

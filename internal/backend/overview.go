@@ -111,9 +111,9 @@ func (b *Backend) listAllOverviews(ctx context.Context) ([]proto.WorkspaceOvervi
 	// peeked concurrently under its own deadline, so one unreadable
 	// database marks that workspace unavailable instead of stalling the
 	// whole list.
-	if b.registry != nil {
+	if b.reg() != nil {
 		endList := startuptrace.Span("srv.registry_list")
-		entries, err := b.registry.List()
+		entries, err := b.reg().List()
 		endList()
 		startuptrace.Count("srv.registry_entries", len(entries))
 		if err != nil {

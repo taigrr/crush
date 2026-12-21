@@ -35,7 +35,7 @@ func TestNameIndexSeesNewDetachedSession(t *testing.T) {
 	first, second := uuid.NewString(), uuid.NewString()
 	dataDir := newDetachedWorkspaceDB(t, first)
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	require.Len(t, lookupByID(t, b, first), 1)
 	require.Empty(t, lookupByID(t, b, second))

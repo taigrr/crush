@@ -49,7 +49,7 @@ func (f *fakeBridge) RemoteOverviews(context.Context) RemoteOverviews {
 
 func TestClusterBridgeRoutesSwarmAndAttention(t *testing.T) {
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	fb := &fakeBridge{}
 	b.SetClusterBridge(fb)
 	ctx := t.Context()
@@ -98,7 +98,7 @@ func TestImportTransferDBOnlyRegistersWorkspace(t *testing.T) {
 	t.Cleanup(db.ResetPool)
 	ctx := t.Context()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 
 	srcData := t.TempDir()
 	conn, err := db.Connect(ctx, srcData)
@@ -132,7 +132,7 @@ func TestImportTransferDBOnlyRegistersWorkspace(t *testing.T) {
 	require.False(t, owner.Valid, "the receiving node owns the session")
 	require.False(t, moved.Valid)
 
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, registry.CanonicalPath(dest), entries[0].Root)
@@ -152,7 +152,7 @@ func TestTransferMapsRootUnderDestinationHome(t *testing.T) {
 	t.Cleanup(db.ResetPool)
 	ctx := t.Context()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	dstHome := t.TempDir()
 	orig := transferHome
 	transferHome = func() string { return dstHome }
@@ -190,7 +190,7 @@ func TestTransferMapsRootUnderDestinationHome(t *testing.T) {
 	require.NoError(t, ro.QueryRow(`SELECT working_dir FROM sessions WHERE id='s1'`).Scan(&wd))
 	require.Equal(t, want, wd)
 
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 	require.Equal(t, registry.CanonicalPath(want), entries[0].Root)

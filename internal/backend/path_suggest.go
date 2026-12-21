@@ -194,8 +194,8 @@ func gitHeadWarning(dir string) string {
 // currently running workspaces.
 func (b *Backend) knownWorkspaceRoots() []string {
 	var roots []string
-	if b.registry != nil {
-		if entries, err := b.registry.List(); err == nil {
+	if b.reg() != nil {
+		if entries, err := b.reg().List(); err == nil {
 			for _, e := range entries {
 				roots = append(roots, e.Root)
 			}

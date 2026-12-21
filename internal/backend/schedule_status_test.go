@@ -50,8 +50,8 @@ func TestListOverviewsScheduledDetached(t *testing.T) {
 	db.ResetPool()
 
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/peeked", DataDir: dataDir}))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/peeked", DataDir: dataDir}))
 
 	ovs, err := b.ListWorkspaceOverviews(ctx)
 	require.NoError(t, err)

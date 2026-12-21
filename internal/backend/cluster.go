@@ -323,8 +323,8 @@ func (b *Backend) detachedScheduledJobs(ctx context.Context, active, done map[st
 		return nil
 	}
 	dataDirs := map[string]string{}
-	if b.registry != nil {
-		if entries, err := b.registry.List(); err == nil {
+	if b.reg() != nil {
+		if entries, err := b.reg().List(); err == nil {
 			for _, e := range entries {
 				dataDirs[e.Root] = e.DataDir
 			}

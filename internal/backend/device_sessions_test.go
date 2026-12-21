@@ -43,9 +43,9 @@ func newDeviceTestDB(t *testing.T, sessions []string, messages int) string {
 func newDeviceTestBackend(t *testing.T, roots map[string]string) *Backend {
 	t.Helper()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	for root, dataDir := range roots {
-		require.NoError(t, b.registry.Add(registry.Entry{Root: root, DataDir: dataDir}))
+		require.NoError(t, b.reg().Add(registry.Entry{Root: root, DataDir: dataDir}))
 	}
 	return b
 }
@@ -169,9 +169,9 @@ func TestWorkspaceRoots(t *testing.T) {
 	a := newDeviceTestDB(t, []string{"a1", "a2"}, 0)
 	c := newDeviceTestDB(t, []string{"c1"}, 0)
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/a", DataDir: a, LastUsed: 10}))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/c", DataDir: c, LastUsed: 20}))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/a", DataDir: a, LastUsed: 10}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/c", DataDir: c, LastUsed: 20}))
 
 	roots, err := b.WorkspaceRoots(ctx)
 	require.NoError(t, err)

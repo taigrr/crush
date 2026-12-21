@@ -33,9 +33,9 @@ func (f *fakePeeker) peek(_ context.Context, dataDir string) ([]db.PeekedSession
 func newOverviewBackend(t *testing.T, peeker *fakePeeker, entries ...registry.Entry) *Backend {
 	t.Helper()
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
 	for _, e := range entries {
-		require.NoError(t, b.registry.Add(e))
+		require.NoError(t, b.reg().Add(e))
 	}
 	b.peekCache.peek = peeker.peek
 	b.peekCache.guard.timeout = 100 * time.Millisecond
@@ -46,7 +46,8 @@ func TestListWorkspaceOverviews_StuckPeekReturnsPartial(t *testing.T) {
 	t.Parallel()
 	peeker := &fakePeeker{stuck: map[string]bool{"/data/stuck": true}, release: make(chan struct{})}
 	t.Cleanup(func() { close(peeker.release) })
-	b := newOverviewBackend(t, peeker,
+	b := newOverviewBackend(
+		t, peeker,
 		registry.Entry{Root: "/proj/stuck", DataDir: "/data/stuck", LastUsed: 2},
 		registry.Entry{Root: "/proj/fine", DataDir: "/data/fine", LastUsed: 1},
 	)
@@ -135,7 +136,8 @@ func TestStallGuard_ConcurrentCallersShareOneSlot(t *testing.T) {
 func TestListWorkspaceOverviews_DedupesSharedDataDir(t *testing.T) {
 	t.Parallel()
 	peeker := &fakePeeker{}
-	b := newOverviewBackend(t, peeker,
+	b := newOverviewBackend(
+		t, peeker,
 		registry.Entry{Root: "/proj/a", DataDir: "/data/shared", LastUsed: 2},
 		registry.Entry{Root: "/proj/a-link", DataDir: "/data/shared/", LastUsed: 1},
 	)
@@ -155,7 +157,7 @@ func TestListWorkspaceOverviews_HidesTempWorkspaces(t *testing.T) {
 	require.NoError(t, err)
 
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(abs, "workspaces.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(abs, "workspaces.jsonl")))
 	b.peekCache.peek = (&fakePeeker{}).peek
 	for _, e := range []registry.Entry{
 		{Root: "/proj/real", DataDir: "/proj/real/.crush"},
@@ -163,7 +165,7 @@ func TestListWorkspaceOverviews_HidesTempWorkspaces(t *testing.T) {
 		{Root: "/tmp/x", DataDir: "/tmp/x/.crush"},
 		{Root: "/proj/y", DataDir: filepath.Join(os.TempDir(), "y")},
 	} {
-		require.NoError(t, b.registry.Add(e))
+		require.NoError(t, b.reg().Add(e))
 	}
 	ovs, err := b.ListWorkspaceOverviews(t.Context())
 	require.NoError(t, err)
@@ -171,8 +173,8 @@ func TestListWorkspaceOverviews_HidesTempWorkspaces(t *testing.T) {
 	require.Equal(t, "/proj/real", ovs[0].Root)
 
 	// A server whose own registry is temporary keeps them.
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl"))
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/tmp/x", DataDir: "/tmp/x/.crush"}))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "workspaces.jsonl")))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/tmp/x", DataDir: "/tmp/x/.crush"}))
 	ovs, err = b.ListWorkspaceOverviews(t.Context())
 	require.NoError(t, err)
 	require.Len(t, ovs, 1)

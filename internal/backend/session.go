@@ -117,10 +117,10 @@ func (b *Backend) withWorkspaceSession(workspaceID, root string, fn func(ws *Wor
 // error means the registry listing itself failed and the caller should
 // surface it rather than treat root as unknown.
 func (b *Backend) registryDataDirForRoot(root string) (dataDir string, found bool, err error) {
-	if root == "" || b.registry == nil {
+	if root == "" || b.reg() == nil {
 		return "", false, nil
 	}
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	if err != nil {
 		return "", false, err
 	}

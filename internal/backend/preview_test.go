@@ -92,7 +92,7 @@ func TestPeekSessionMessages_Detached(t *testing.T) {
 	db.ResetPool()
 
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	msgs, err := b.PeekSessionMessages(ctx, "/proj/detached", "s1")
 	require.NoError(t, err)
@@ -141,7 +141,7 @@ func TestPeekSessionInfo_Detached(t *testing.T) {
 	db.ResetPool()
 
 	b := newTestBackendWithRegistry(t)
-	require.NoError(t, b.registry.Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: "/proj/detached", DataDir: dataDir}))
 
 	sess, _, err := b.PeekSessionInfo(ctx, "/proj/detached", "s1")
 	require.NoError(t, err)
