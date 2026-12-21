@@ -136,27 +136,7 @@ func (b *Backend) refreshNameIndex(ctx context.Context) {
 // refreshNameDir re-reads one detached data directory when its database
 // changed (always, with force). A failed read keeps the previous names
 // and leaves the directory dirty.
-//
-// A read whose directory was marked dirty mid-read is retried: a lookup
-// racing a workspace teardown (which marks the directory dirty only after
-// shutting the workspace down) would otherwise discard its read and miss
-// the just-detached sessions entirely.
 func (b *Backend) refreshNameDir(ctx context.Context, root, dataDir string, force bool) {
-	for range nameDirReadAttempts {
-		if b.refreshNameDirOnce(ctx, root, dataDir, force) {
-			return
-		}
-	}
-}
-
-// nameDirReadAttempts bounds refreshNameDir's retries when concurrent
-// dirty marks keep invalidating its reads.
-const nameDirReadAttempts = 3
-
-// refreshNameDirOnce performs one read for refreshNameDir. It reports
-// false only when the read was discarded because the directory was marked
-// dirty while it ran.
-func (b *Backend) refreshNameDirOnce(ctx context.Context, root, dataDir string, force bool) bool {
 	idx := &b.names
 	dd := pathKey(dataDir)
 	type read struct {
@@ -178,19 +158,19 @@ func (b *Backend) refreshNameDirOnce(ctx context.Context, root, dataDir string, 
 	})
 	if err != nil {
 		slog.Warn("Failed to index session names", "root", root, "error", err)
-		return true
+		return
 	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	if idx.gen[dd] != startGen {
 		// Marked dirty mid-read: these names may predate the mark.
-		return false
+		return
 	}
 	if force {
 		delete(idx.dirty, dd)
 	}
 	if !r.changed {
-		return true
+		return
 	}
 	dir := nameDir{root: root, stamp: r.stamp}
 	for _, s := range r.peeked {
@@ -206,7 +186,6 @@ func (b *Backend) refreshNameDirOnce(ctx context.Context, root, dataDir string, 
 		idx.dirs = make(map[string]nameDir)
 	}
 	idx.dirs[dd] = dir
-	return true
 }
 
 // markNameDirDirty flags dataDir for a re-read before the next lookup.
