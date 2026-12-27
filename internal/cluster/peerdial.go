@@ -175,20 +175,25 @@ func (e endpointEntry) reprobeDue(key string, now time.Time) bool {
 }
 
 // maybeReprobe re-measures m's candidates in the background when its
-// cached endpoint is due, switching only to a clearly faster one.
-func (n *Node) maybeReprobe(m Member, cached endpointEntry, candidates []dialCandidate) {
+// cached endpoint is due, switching only to a clearly faster one. It
+// returns a channel closed when the re-measurement finishes, or nil when
+// none was started.
+func (n *Node) maybeReprobe(m Member, cached endpointEntry, candidates []dialCandidate) <-chan struct{} {
 	if len(candidates) < 2 || !cached.reprobeDue(candidatesKey(candidates), time.Now()) {
-		return
+		return nil
 	}
 	if !n.endpoints.startProbe(m.NodeID) {
-		return
+		return nil
 	}
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer n.endpoints.endProbe(m.NodeID)
 		ctx, cancel := context.WithTimeout(context.Background(), peerDialTimeout+peerPreferGrace)
 		defer cancel()
 		_, _ = n.probeEndpoints(ctx, m, candidates)
 	}()
+	return done
 }
 
 type probeResult struct {
@@ -211,7 +216,7 @@ func (n *Node) probeEndpoints(ctx context.Context, m Member, candidates []dialCa
 	results := make(chan probeResult, len(candidates))
 	for i, c := range candidates {
 		go func() {
-			rtt, err := n.probeEndpoint(ctx, m, c)
+			rtt, err := n.probe(ctx, m, c)
 			results <- probeResult{idx: i, rtt: rtt, err: err}
 		}()
 	}
@@ -245,18 +250,11 @@ collect:
 	if !answered {
 		return "", fmt.Errorf("member %s unreachable: %w", m.Name, errors.Join(errs...))
 	}
-	best := -1
-	for i := range candidates {
-		if ok[i] && (best < 0 || rtts[i] < rtts[best]) {
-			best = i
-		}
+	cached := ""
+	if e, found := n.endpoints.get(m.NodeID); found {
+		cached = e.addr
 	}
-	if cached, found := n.endpoints.get(m.NodeID); found {
-		i := slices.IndexFunc(candidates, func(c dialCandidate) bool { return c.addr == cached.addr })
-		if i >= 0 && ok[i] && !clearlyFaster(rtts[best], rtts[i]) {
-			best = i
-		}
-	}
+	best := pickEndpoint(candidates, ok, rtts, cached)
 	n.endpoints.set(m.NodeID, endpointEntry{
 		addr:     candidates[best].addr,
 		rtt:      rtts[best],
@@ -266,9 +264,41 @@ collect:
 	return candidates[best].addr, nil
 }
 
+// pickEndpoint returns the index of the candidate to use: the fastest
+// that answered, unless the cached address answered too and the fastest
+// is not clearly faster than it. At least one candidate must have
+// answered.
+func pickEndpoint(candidates []dialCandidate, ok []bool, rtts []time.Duration, cached string) int {
+	best := -1
+	for i := range candidates {
+		if ok[i] && (best < 0 || rtts[i] < rtts[best]) {
+			best = i
+		}
+	}
+	if cached != "" {
+		i := slices.IndexFunc(candidates, func(c dialCandidate) bool { return c.addr == cached })
+		if i >= 0 && ok[i] && !clearlyFaster(rtts[best], rtts[i]) {
+			best = i
+		}
+	}
+	return best
+}
+
 // clearlyFaster reports whether a beats b by enough to switch to it.
 func clearlyFaster(a, b time.Duration) bool {
 	return float64(a) < float64(b)*peerSwitchRatio && b-a > peerSwitchMargin
+}
+
+// probeFunc measures one dial candidate; see [Node.probeEndpoint].
+type probeFunc func(ctx context.Context, m Member, c dialCandidate) (time.Duration, error)
+
+// probe measures c with the test hook when one is set, otherwise over
+// the network.
+func (n *Node) probe(ctx context.Context, m Member, c dialCandidate) (time.Duration, error) {
+	if fn := n.probeHook.Load(); fn != nil {
+		return (*fn)(ctx, m, c)
+	}
+	return n.probeEndpoint(ctx, m, c)
 }
 
 // probeEndpoint measures how long c takes to complete a TLS handshake,

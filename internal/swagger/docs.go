@@ -905,6 +905,32 @@ const docTemplate = `{
                 "x-crush-scope": "sessions:read"
             }
         },
+        "/gitsync/send": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "gitsync"
+                ],
+                "summary": "Receive a branch update",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
+        "/gitsync/summary": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "gitsync"
+                ],
+                "summary": "Summarize synced branches",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
         "/health": {
             "get": {
                 "tags": [

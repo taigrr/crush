@@ -317,6 +317,57 @@ ownership only changes after the destination accepts the session, so a
 failed move never leaves it half-moved. Autobalance does not apply to
 `--session`, `--continue`, or `--isolated` runs, nor to the TUI.
 
+## Git branch sync
+
+Every node keeps every other node's branches for each git workspace, so a
+session can start on any node and see the others' work. Only refs and
+objects move; working trees, indexes, and local branches are never
+touched after a workspace is first created. Code lives in
+`internal/gitsync` and `internal/backend/gitsync.go`.
+
+- **What syncs**: registry workspaces whose root is the top level of a
+  full (non-shallow) main checkout. The home directory, plain folders,
+  subdirectories of a repo, and linked worktrees are skipped. Tags are not
+  synced; they come from `origin`.
+- **Paths**: roots travel relative to the sender's home and are mapped
+  under the receiver's, so `/Users/me/code/proj` on macOS is
+  `/home/me/code/proj` on Linux. A peer may only write under this node's
+  home or into a workspace already registered here, and only bootstraps
+  under home.
+- **Single writer per ref**: node A's `refs/heads/*` appear on every
+  other node as `refs/remotes/crush-<A>/*`. Combining work is an explicit
+  `git merge crush-<A>/main` on whichever node wants it.
+- **Signed snapshots**: each snapshot (origin, repository, version, and
+  every branch and object ID) is signed with the origin node's ed25519
+  key and checked against its member record, so a relaying node cannot
+  forge or freeze another node's branches. The relayer itself is
+  authenticated by its mTLS certificate (`cluster.CallerMember`). Branch
+  names follow `git check-ref-format`, object IDs must be hex, and refs
+  are written with `update-ref -z`, so no field can inject a ref command.
+- **Versions and relaying**: a node bumps its own version only when its
+  branches change. A receiver applies a snapshot only when it is newer
+  than what it holds and replaces the whole namespace atomically, so
+  deletions propagate and the result does not depend on relay order. If
+  a peer reports a newer version of this node's own snapshot (a lost
+  state file or a clock that went back), the node re-signs above it.
+  State lives in `.git/crush-sync.json`; an unreadable file is kept as
+  `crush-sync.json.corrupt`.
+- **Traffic**: every 30 seconds a node lists its branches locally and
+  contacts a peer only when something looks pending (or its cached
+  summary is over 30 minutes old). Peers are handled in parallel, and
+  bundles leave out commits the peer already holds. An idle cluster sends
+  nothing. One update is capped at 8 GiB.
+- **gc**: synced refs are real refs, so gc keeps what they point to. If an
+  incremental bundle assumes a commit the receiver no longer has, the
+  receiver rejects it before touching any ref and the sender retries with
+  a full bundle. Crush never runs gc itself.
+- **Bootstrap**: when a peer has nothing at the root (or only the empty
+  skeleton and data directory session replication creates), the owner
+  sends a full bundle; the peer verifies it, runs `git init`, records the
+  source's `origin` URL if it is an https, http, ssh, or git URL, and
+  checks out the source's current branch. Sessions and messages keep
+  flowing through replication, independent of git sync.
+
 ## Testing
 
 `task test:cluster` runs a two-container harness (`test/cluster/`) that

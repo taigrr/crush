@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/taigrr/crush/internal/backend"
 	"github.com/taigrr/crush/internal/cluster"
 	"github.com/taigrr/crush/internal/config"
+	"github.com/taigrr/crush/internal/gitsync"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/transfer"
 )
@@ -73,6 +75,9 @@ type meshBridge struct {
 	view    remoteView
 	repl    *replicator
 	creds   *credsSync
+	// stopGitSync ends the background branch sync started with the
+	// bridge.
+	stopGitSync func()
 
 	historyOnce sync.Once
 	historySem  chan struct{}
@@ -748,6 +753,9 @@ func (m *meshBridge) subscribe() error {
 }
 
 func (m *meshBridge) close() {
+	if m.stopGitSync != nil {
+		m.stopGitSync()
+	}
 	if m.creds != nil {
 		m.creds.stop()
 	}
@@ -802,6 +810,7 @@ func (s *Server) startMesh() error {
 	}
 	s.mesh, s.bridge = mesh, br
 	s.backend.SetClusterBridge(br)
+	br.stopGitSync = s.backend.StartGitSync()
 	if s.pairing != nil {
 		if err := s.pairing.startMesh(mesh); err != nil {
 			slog.Error("Mobile pairing failed to start", "error", err)
@@ -873,4 +882,58 @@ func (m *meshBridge) Dashboard(ctx context.Context) []cluster.NodeDashboard {
 		return nil
 	}
 	return m.tel.dashboard(ctx)
+}
+
+var _ backend.GitSyncBridge = (*meshBridge)(nil)
+
+func (m *meshBridge) GitSyncSummary(ctx context.Context, nodeID string, req proto.GitSyncSummaryRequest) (proto.GitSyncSummaryResponse, error) {
+	mem, err := m.node.MemberByID(nodeID)
+	if err != nil {
+		return proto.GitSyncSummaryResponse{}, err
+	}
+	var out proto.GitSyncSummaryResponse
+	err = m.node.CallAPIJSON(ctx, mem, http.MethodPost, "/v1/gitsync/summary", req, &out)
+	return out, err
+}
+
+func (m *meshBridge) SignGitSnapshot(payload []byte) []byte {
+	return ed25519.Sign(m.node.Identity().PrivateKey(), payload)
+}
+
+// VerifyGitSnapshot checks sig against origin's key in the cluster's
+// member list, so only a current member can author snapshots of itself.
+func (m *meshBridge) VerifyGitSnapshot(origin string, payload, sig []byte) bool {
+	if origin == m.NodeID() {
+		return ed25519.Verify(m.node.Identity().PublicKey(), payload, sig)
+	}
+	mem, err := m.node.MemberByID(origin)
+	if err != nil || len(mem.PublicKey) != ed25519.PublicKeySize {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(mem.PublicKey), payload, sig)
+}
+
+func (m *meshBridge) GitSyncSend(ctx context.Context, nodeID string, req backend.GitSyncSendRequest, body io.Reader) (proto.GitSyncSendResponse, error) {
+	mem, err := m.node.MemberByID(nodeID)
+	if err != nil {
+		return proto.GitSyncSendResponse{}, err
+	}
+	q := url.Values{"root": {req.Root}}
+	if req.HomeRel != "" {
+		q.Set("home_rel", req.HomeRel)
+	}
+	if req.Bootstrap {
+		q.Set("bootstrap", "1")
+		q.Set("branch", req.Branch)
+		q.Set("origin_url", req.OriginURL)
+	}
+	var out proto.GitSyncSendResponse
+	err = m.node.StreamAPI(ctx, mem, "/v1/gitsync/send?"+q.Encode(), "application/x-crush-gitsync", body, &out)
+	switch cluster.PeerStatusCode(err) {
+	case http.StatusUnprocessableEntity:
+		return out, fmt.Errorf("%w: %v", gitsync.ErrMissingObjects, err)
+	case http.StatusConflict:
+		return out, fmt.Errorf("%w: %v", backend.ErrGitSyncConflict, err)
+	}
+	return out, err
 }

@@ -116,6 +116,8 @@ var deviceRoutes = map[string]string{
 	"POST /v1/sessions/batch":                                           "never",
 	"POST /v1/sessions/move":                                            "sessions:move",
 	"POST /v1/sessions/{sid}/open":                                      "sessions:prompt",
+	"POST /v1/gitsync/send":                                             "never",
+	"POST /v1/gitsync/summary":                                          "never",
 	"POST /v1/transfer/import":                                          "never",
 	"POST /v1/transfer/preflight":                                       "never",
 	"POST /v1/voice/client-secret":                                      "sessions:prompt",

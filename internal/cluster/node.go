@@ -47,6 +47,8 @@ type Node struct {
 	api   http.Handler
 
 	endpoints endpointCache
+	// probeHook, when set (tests only), replaces network RTT probes.
+	probeHook atomic.Pointer[probeFunc]
 	proxyOnce sync.Once
 	proxyRT   http.RoundTripper
 
