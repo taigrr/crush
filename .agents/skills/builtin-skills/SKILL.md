@@ -41,3 +41,4 @@ These are always available without user configuration.
 | `crush-hooks`  | `builtin/crush-hooks/`  | Authoring, configuring and debugging hooks |
 | `jq`           | `builtin/jq/`           | jq JSON processor usage guide              |
 | `session-import` | `builtin/session-import/` | Importing external agent sessions via the CLI |
+| `tla-model-checking` | `builtin/tla-model-checking/` | Writing and checking TLA+ specs with the `tla` tool |

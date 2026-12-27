@@ -1006,6 +1006,7 @@ func allToolNames() []string {
 		"multi_view",
 		"sourcegraph",
 		"context7",
+		"tla",
 		"search_history",
 		"list_sessions",
 		"todos",

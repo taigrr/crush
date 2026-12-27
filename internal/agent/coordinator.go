@@ -1193,6 +1193,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		tools.NewLsTool(c.permissions, c.workingDir, c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(nil),
 		tools.NewContext7Tool(nil),
+		tools.NewTLATool(c.permissions, c.workingDir),
 		tools.NewSearchHistoryTool(c.messages, c.sessions, c.embeddings, historySearcher, swarmWorkspaceID),
 		tools.NewListSessionsTool(c.sessions, c.IsSessionBusy),
 		tools.NewTodosTool(c.sessions),
