@@ -11,6 +11,7 @@
 package gitsync
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -18,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -32,6 +34,10 @@ import (
 const RemotePrefix = "refs/remotes/crush-"
 
 const stateFile = "crush-sync.json"
+
+// ErrBadBundle is returned by [Apply] when a bundle is damaged or could
+// not be stored (for example, the disk is full).
+var ErrBadBundle = errors.New("bundle could not be applied")
 
 // ErrStateReset is returned once when a repository's sync state file
 // was unreadable; the file is set aside and the next call starts fresh.
@@ -459,8 +465,21 @@ func Apply(ctx context.Context, root, self, repo string, up Update, verify Verif
 		return false, nil
 	}
 	if up.BundlePath != "" {
+		// Only a missing prerequisite means "send a full bundle". It is
+		// decided from the bundle's own header, not git's (localized)
+		// messages; any other failure is a damaged bundle or a local
+		// problem, and is never answered with a full resend.
+		prereqs, err := bundlePrerequisites(up.BundlePath)
+		if err != nil {
+			return false, fmt.Errorf("%w: %v", ErrBadBundle, err)
+		}
+		for _, sha := range prereqs {
+			if _, err := run(ctx, root, nil, "cat-file", "-e", sha+"^{commit}"); err != nil {
+				return false, fmt.Errorf("%w: lacks %s", ErrMissingObjects, sha)
+			}
+		}
 		if _, err := run(ctx, root, nil, "bundle", "unbundle", "--", up.BundlePath); err != nil {
-			return false, fmt.Errorf("%w: %v", ErrMissingObjects, err)
+			return false, fmt.Errorf("%w: %v", ErrBadBundle, err)
 		}
 	}
 	for _, sha := range up.Snapshot.Heads {
@@ -512,6 +531,40 @@ func Apply(ctx context.Context, root, self, repo string, up Update, verify Verif
 func isRefConflict(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "exists; cannot create") || (strings.Contains(msg, "cannot process") && strings.Contains(msg, "at the same time"))
+}
+
+// bundlePrerequisites reads the prerequisite commits ("-<sha>" lines)
+// from the header of the git bundle at path, which ends at the first
+// empty line.
+func bundlePrerequisites(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(io.LimitReader(f, 64<<20), 64<<10)
+	first, err := br.ReadString('\n')
+	if err != nil || !strings.HasPrefix(first, "# v") || !strings.HasSuffix(first, " git bundle\n") {
+		return nil, errors.New("not a git bundle")
+	}
+	var prereqs []string
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return nil, errors.New("bundle header is truncated")
+		}
+		line = strings.TrimSuffix(line, "\n")
+		if line == "" {
+			return prereqs, nil
+		}
+		if rest, ok := strings.CutPrefix(line, "-"); ok {
+			sha, _, _ := strings.Cut(rest, " ")
+			if !validSHA(sha) {
+				return nil, fmt.Errorf("bad prerequisite %q", sha)
+			}
+			prereqs = append(prereqs, sha)
+		}
+	}
 }
 
 // listAllRefs lists every ref under prefix by its name after the

@@ -19,10 +19,19 @@ const maxHeader = 16 << 20
 // Encode writes up to w as a JSON header line followed by the raw
 // bundle, if any.
 func Encode(w io.Writer, up Update) error {
+	var size int64
+	if up.BundlePath != "" {
+		fi, err := os.Stat(up.BundlePath)
+		if err != nil {
+			return err
+		}
+		size = fi.Size()
+	}
 	hdr, err := json.Marshal(struct {
 		Update
-		HasBundle bool `json:"has_bundle"`
-	}{up, up.BundlePath != ""})
+		HasBundle  bool  `json:"has_bundle"`
+		BundleSize int64 `json:"bundle_size,omitempty"`
+	}{up, up.BundlePath != "", size})
 	if err != nil {
 		return err
 	}
@@ -40,6 +49,10 @@ func Encode(w io.Writer, up Update) error {
 	_, err = io.Copy(w, f)
 	return err
 }
+
+// ErrTruncated is returned by [Decode] when an update's bundle is shorter
+// than its header says.
+var ErrTruncated = errors.New("update truncated")
 
 // ErrTooLarge is returned by [Decode] when an update exceeds its limit.
 var ErrTooLarge = errors.New("update too large")
@@ -71,7 +84,8 @@ func Decode(r io.Reader, limit int64) (Update, error) {
 	}
 	var hdr struct {
 		Update
-		HasBundle bool `json:"has_bundle"`
+		HasBundle  bool  `json:"has_bundle"`
+		BundleSize int64 `json:"bundle_size"`
 	}
 	if err := json.Unmarshal(line, &hdr); err != nil {
 		return Update{}, fmt.Errorf("decode update header: %w", err)
@@ -81,14 +95,23 @@ func Decode(r io.Reader, limit int64) (Update, error) {
 	if !hdr.HasBundle {
 		return up, nil
 	}
+	if hdr.BundleSize <= 0 || hdr.BundleSize > limit {
+		return Update{}, fmt.Errorf("%w: bad bundle size %d", ErrTruncated, hdr.BundleSize)
+	}
 	f, err := os.CreateTemp("", "crush-sync-*.bundle")
 	if err != nil {
 		return Update{}, err
 	}
 	up.BundlePath = f.Name()
-	_, err = io.Copy(f, br)
+	n, err := io.Copy(f, io.LimitReader(br, hdr.BundleSize))
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && n != hdr.BundleSize {
+		// The stream ended early: the sender failed or the connection
+		// dropped. Report it as such, never as missing objects, so the
+		// sender does not answer a cut stream with a full bundle.
+		err = fmt.Errorf("%w: got %d of %d bundle bytes", ErrTruncated, n, hdr.BundleSize)
 	}
 	if err == nil && lr.N <= 0 {
 		err = fmt.Errorf("%w: over %d bytes", ErrTooLarge, limit)
@@ -134,31 +157,32 @@ func Bootstrap(ctx context.Context, root, self, repo string, up Update, verify V
 		verify == nil || !verify(up.Origin, payload(up.Origin, up.Snapshot), up.Snapshot.Sig) {
 		return ErrInvalidSnapshot
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	// Every check runs before anything is created, so a refused
+	// bootstrap leaves no trace.
+	if !CanBootstrap(ctx, root, keep...) {
+		return errors.New("destination is not empty or is inside a repository")
+	}
+	created, err := mkdirAllTracked(root)
+	if err != nil {
 		return err
 	}
-	if entries, err := os.ReadDir(root); err != nil {
-		return err
-	} else if len(entries) > 0 {
-		if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
-			return errors.New("destination is already a repository")
+	before := map[string]bool{}
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			before[e.Name()] = true
 		}
-		if !onlyEmptyDirs(root, keep) {
-			return errors.New("destination is not empty")
-		}
-	}
-	if insideRepo(ctx, root) {
-		return errors.New("destination is inside another repository")
 	}
 	if _, err := run(ctx, root, nil, "init", "-q"); err != nil {
+		removeNew(root, before, created)
 		return err
 	}
 	ok := false
 	defer func() {
-		// Never leave a half-built repository behind: the next attempt
-		// would see a repository and skip the checkout for good.
+		// Never leave a half-built repository or a partial checkout
+		// behind: the next attempt would see a repository, or a tree that
+		// is not empty, and could never bootstrap again.
 		if !ok {
-			_ = os.RemoveAll(filepath.Join(root, ".git"))
+			removeNew(root, before, created)
 		}
 	}()
 	if ValidRemoteURL(originURL) {
@@ -178,8 +202,42 @@ func Bootstrap(ctx context.Context, root, self, repo string, up Update, verify V
 		return err
 	}
 	ok = true
-	_, _ = run(ctx, root, nil, "branch", "-q", "--set-upstream-to="+RemotePrefix[len("refs/remotes/"):]+up.Origin+"/"+branch)
 	return nil
+}
+
+// mkdirAllTracked creates dir and its missing parents, returning the
+// directories it created, outermost first.
+func mkdirAllTracked(dir string) ([]string, error) {
+	var missing []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		}
+		missing = append(missing, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	slices.Reverse(missing)
+	return missing, nil
+}
+
+// removeNew undoes a failed bootstrap: it removes every entry of root
+// that was not there before, then the directories created for it.
+func removeNew(root string, before map[string]bool, created []string) {
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			if !before[e.Name()] {
+				_ = os.RemoveAll(filepath.Join(root, e.Name()))
+			}
+		}
+	}
+	for i := len(created) - 1; i >= 0; i-- {
+		_ = os.Remove(created[i])
+	}
 }
 
 // CanBootstrap reports whether [Bootstrap] may create a repository at

@@ -214,9 +214,10 @@ func (n *Node) probeEndpoints(ctx context.Context, m Member, candidates []dialCa
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan probeResult, len(candidates))
+	round := probeRound{id: n.probeRounds.Add(1), candidates: candidates}
 	for i, c := range candidates {
 		go func() {
-			rtt, err := n.probe(ctx, m, c)
+			rtt, err := n.probe(ctx, m, c, round)
 			results <- probeResult{idx: i, rtt: rtt, err: err}
 		}()
 	}
@@ -289,14 +290,21 @@ func clearlyFaster(a, b time.Duration) bool {
 	return float64(a) < float64(b)*peerSwitchRatio && b-a > peerSwitchMargin
 }
 
-// probeFunc measures one dial candidate; see [Node.probeEndpoint].
-type probeFunc func(ctx context.Context, m Member, c dialCandidate) (time.Duration, error)
+// probeRound identifies one call of [Node.probeEndpoints] to the test
+// hook: its own ID and every candidate it probes.
+type probeRound struct {
+	id         uint64
+	candidates []dialCandidate
+}
+
+// probeFunc measures candidate c of round; see [Node.probeEndpoint].
+type probeFunc func(ctx context.Context, m Member, c dialCandidate, round probeRound) (time.Duration, error)
 
 // probe measures c with the test hook when one is set, otherwise over
 // the network.
-func (n *Node) probe(ctx context.Context, m Member, c dialCandidate) (time.Duration, error) {
+func (n *Node) probe(ctx context.Context, m Member, c dialCandidate, round probeRound) (time.Duration, error) {
 	if fn := n.probeHook.Load(); fn != nil {
-		return (*fn)(ctx, m, c)
+		return (*fn)(ctx, m, c, round)
 	}
 	return n.probeEndpoint(ctx, m, c)
 }

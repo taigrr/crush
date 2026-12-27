@@ -929,11 +929,20 @@ func (m *meshBridge) GitSyncSend(ctx context.Context, nodeID string, req backend
 	}
 	var out proto.GitSyncSendResponse
 	err = m.node.StreamAPI(ctx, mem, "/v1/gitsync/send?"+q.Encode(), "application/x-crush-gitsync", body, &out)
+	// Map the receiver's answer back to typed errors, so the sender can
+	// tell "send a full bundle" and "never resend this version" apart
+	// from transient failures.
 	switch cluster.PeerStatusCode(err) {
 	case http.StatusUnprocessableEntity:
 		return out, fmt.Errorf("%w: %v", gitsync.ErrMissingObjects, err)
-	case http.StatusConflict:
+	case http.StatusConflict, http.StatusForbidden:
 		return out, fmt.Errorf("%w: %v", backend.ErrGitSyncConflict, err)
+	case http.StatusBadRequest:
+		return out, fmt.Errorf("%w: %v", gitsync.ErrInvalidSnapshot, err)
+	case http.StatusRequestEntityTooLarge:
+		return out, fmt.Errorf("%w: %v", gitsync.ErrTooLarge, err)
+	case http.StatusNotAcceptable:
+		return out, fmt.Errorf("%w: %v", gitsync.ErrBadBundle, err)
 	}
 	return out, err
 }

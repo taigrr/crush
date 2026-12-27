@@ -327,3 +327,86 @@ func mustRefresh(t *testing.T, ctx context.Context, b *Backend, gb GitSyncBridge
 	require.NoError(t, err)
 	return st
 }
+
+// countingBridge refuses every update as invalid and counts the sends.
+type countingBridge struct {
+	*gitPeerBridge
+	sends int
+}
+
+func (c *countingBridge) GitSyncSend(context.Context, string, GitSyncSendRequest, io.Reader) (proto.GitSyncSendResponse, error) {
+	c.sends++
+	return proto.GitSyncSendResponse{}, gitsync.ErrInvalidSnapshot
+}
+
+func (c *countingBridge) GitSyncSummary(context.Context, string, proto.GitSyncSummaryRequest) (proto.GitSyncSummaryResponse, error) {
+	return proto.GitSyncSummaryResponse{Repos: map[string]proto.GitSyncRepoState{}}, nil
+}
+
+func TestGitSyncDoesNotResendRefusedVersion(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	ctx := t.Context()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	orig := transferHome
+	transferHome = func() string { return home }
+	t.Cleanup(func() { transferHome = orig })
+
+	b, _ := newTestBackend(t)
+	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl"))
+	repo := filepath.Join(home, "code", "proj")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	gitOut(t, repo, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "f"), []byte("1"), 0o644))
+	gitOut(t, repo, "add", ".")
+	gitOut(t, repo, "commit", "-qm", "one")
+	require.NoError(t, b.registry.Add(registry.Entry{Root: repo, DataDir: filepath.Join(repo, ".crush")}))
+
+	cb := &countingBridge{gitPeerBridge: &gitPeerBridge{id: gitNodeA, peerID: gitNodeB}}
+	s := newGitSyncer()
+	// The peer reports the repository present but holding nothing, so
+	// this node's snapshot is pending; the peer refuses it every time.
+	resp := func() proto.GitSyncSummaryResponse {
+		return proto.GitSyncSummaryResponse{Repos: map[string]proto.GitSyncRepoState{repo: {Status: proto.GitSyncPresent}}}
+	}
+	present := &presentBridge{countingBridge: cb, resp: resp}
+	b.SetClusterBridge(present)
+	for range 5 {
+		b.gitSyncOnce(ctx, s)
+	}
+	require.Equal(t, 1, cb.sends, "a refused version is sent once")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "f"), []byte("2"), 0o644))
+	gitOut(t, repo, "commit", "-qam", "two")
+	b.gitSyncOnce(ctx, s)
+	require.Equal(t, 2, cb.sends, "a new version is offered again")
+}
+
+type presentBridge struct {
+	*countingBridge
+	resp func() proto.GitSyncSummaryResponse
+}
+
+func (p *presentBridge) GitSyncSummary(context.Context, string, proto.GitSyncSummaryRequest) (proto.GitSyncSummaryResponse, error) {
+	return p.resp(), nil
+}
+
+func TestGitSyncRepoKeyMatchesThroughSymlinkedHome(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	link := filepath.Join(t.TempDir(), "home")
+	require.NoError(t, os.Symlink(real, link))
+	orig := transferHome
+	t.Cleanup(func() { transferHome = orig })
+
+	proj := filepath.Join(real, "code", "proj")
+	require.NoError(t, os.MkdirAll(proj, 0o755))
+	// The sender's home is reached through a symlink; the receiver uses
+	// the resolved path. Both must name the repository the same way.
+	transferHome = func() string { return link }
+	senderKey := gitSyncRepoKey(filepath.Join(link, "code", "proj"), gitSyncHomeRel(filepath.Join(link, "code", "proj")))
+	transferHome = func() string { return real }
+	receiverKey := gitSyncRepoKey(proj, gitSyncHomeRel(proj))
+	require.Equal(t, "~/code/proj", senderKey)
+	require.Equal(t, senderKey, receiverKey)
+}

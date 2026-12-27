@@ -10882,12 +10882,14 @@ const docTemplate = `{
         "transfer.Plan": {
             "type": "string",
             "enum": [
+                "git",
                 "fresh",
                 "overlay",
                 "backup",
                 "db-only"
             ],
             "x-enum-varnames": [
+                "PlanGit",
                 "PlanFresh",
                 "PlanOverlay",
                 "PlanBackup",

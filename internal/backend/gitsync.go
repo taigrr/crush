@@ -66,12 +66,44 @@ const (
 	gitSyncTimeout = 10 * time.Minute
 	// GitSyncMaxUpdate bounds one received update (header and bundle).
 	GitSyncMaxUpdate = 8 << 30
+	// GitSyncMaxRoots bounds the roots one summary request may ask about.
+	GitSyncMaxRoots = 4096
 )
 
 // gitPeerView is this node's cached knowledge of one peer.
 type gitPeerView struct {
 	fetched time.Time
 	repos   map[string]proto.GitSyncRepoState
+	// refused records, per root and origin, the snapshot version a peer
+	// permanently rejected; it is not offered again until the local
+	// version changes.
+	refused map[gitRefusal]int64
+	// retryAt delays the next attempt after a transient failure, with
+	// failures counting the consecutive ones for the backoff.
+	retryAt  time.Time
+	failures int
+}
+
+type gitRefusal struct{ root, origin string }
+
+// gitSyncPermanent reports whether err means the peer will refuse this
+// exact update again, so resending it is pointless. A bundle the peer
+// could not store ([gitsync.ErrBadBundle]) is not permanent: it covers
+// local trouble on the peer such as a full disk, so it is retried with
+// backoff instead.
+func gitSyncPermanent(err error) bool {
+	return errors.Is(err, gitsync.ErrInvalidSnapshot) || errors.Is(err, gitsync.ErrTooLarge) ||
+		errors.Is(err, ErrGitSyncConflict)
+}
+
+// gitSyncBackoff is the wait after n consecutive transient failures:
+// one interval doubling per failure, capped at the recheck period.
+func gitSyncBackoff(n int) time.Duration {
+	d := gitSyncInterval
+	for range min(n, 8) {
+		d *= 2
+	}
+	return min(d, gitSyncRecheck)
 }
 
 // gitSyncer runs the background branch sync. Each peer's view is only
@@ -266,6 +298,9 @@ func (b *Backend) gitSyncOnce(ctx context.Context, s *gitSyncer) {
 // nothing. states is shared between peers and only read here.
 func (b *Backend) gitSyncPeer(ctx context.Context, gb GitSyncBridge, s *gitSyncer, self, node string, roots []string, states map[string]gitsync.State) {
 	view := s.peer(node)
+	if view != nil && time.Now().Before(view.retryAt) {
+		return
+	}
 	needs := func(v *gitPeerView) bool {
 		if v == nil || time.Since(v.fetched) > gitSyncRecheck {
 			return true
@@ -275,8 +310,18 @@ func (b *Backend) gitSyncPeer(ctx context.Context, gb GitSyncBridge, s *gitSynce
 			if !ok {
 				return true
 			}
-			if rs.Status == proto.GitSyncMissing || (rs.Status == proto.GitSyncPresent && len(gitsync.Pending(states[root], node, rs.Versions)) > 0) {
+			st := states[root]
+			_, mine := st.Origins[self]
+			if rs.Status == proto.GitSyncMissing && mine && v.refused[gitRefusal{root, self}] != st.Origins[self].Version {
 				return true
+			}
+			if rs.Status != proto.GitSyncPresent {
+				continue
+			}
+			for _, origin := range gitsync.Pending(st, node, rs.Versions) {
+				if v.refused[gitRefusal{root, origin}] != st.Origins[origin].Version {
+					return true
+				}
 			}
 		}
 		return false
@@ -284,19 +329,45 @@ func (b *Backend) gitSyncPeer(ctx context.Context, gb GitSyncBridge, s *gitSynce
 	if !needs(view) {
 		return
 	}
+	refused := map[gitRefusal]int64{}
+	failures := 0
+	if view != nil {
+		maps.Copy(refused, view.refused)
+		failures = view.failures
+	}
 	req := proto.GitSyncSummaryRequest{}
 	for _, root := range roots {
 		req.Roots = append(req.Roots, proto.GitSyncRoot{Root: root, HomeRel: gitSyncHomeRel(root)})
 	}
 	resp, err := gb.GitSyncSummary(ctx, node, req)
 	if err != nil {
-		s.setPeer(node, nil)
+		failures++
+		s.setPeer(node, &gitPeerView{refused: refused, failures: failures, retryAt: time.Now().Add(gitSyncBackoff(failures))})
 		slog.Debug("Git sync summary failed", "node", node, "error", err)
 		return
 	}
-	view = &gitPeerView{fetched: time.Now(), repos: map[string]proto.GitSyncRepoState{}}
+	view = &gitPeerView{fetched: time.Now(), repos: map[string]proto.GitSyncRepoState{}, refused: refused}
 	maps.Copy(view.repos, resp.Repos)
-	defer s.setPeer(node, view)
+	transient := false
+	defer func() {
+		if transient {
+			view.failures = failures + 1
+			view.retryAt = time.Now().Add(gitSyncBackoff(view.failures))
+			view.fetched = time.Time{}
+		}
+		s.setPeer(node, view)
+	}()
+	// fail records a send error: a permanent refusal is remembered for
+	// this exact version, anything else backs the peer off.
+	fail := func(root, origin string, version int64, err error) {
+		if gitSyncPermanent(err) {
+			view.refused[gitRefusal{root, origin}] = version
+			slog.Warn("Git sync update refused; not resending this version", "root", root, "node", node, "origin", origin, "error", err)
+			return
+		}
+		transient = true
+		slog.Debug("Git sync update failed", "root", root, "node", node, "origin", origin, "error", err)
+	}
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			return
@@ -319,48 +390,65 @@ func (b *Backend) gitSyncPeer(ctx context.Context, gb GitSyncBridge, s *gitSynce
 		}
 		switch rs.Status {
 		case proto.GitSyncMissing:
-			if _, mine := st.Origins[self]; !mine {
+			mine, ok := st.Origins[self]
+			if !ok || view.refused[gitRefusal{root, self}] == mine.Version {
 				continue
 			}
 			req := GitSyncSendRequest{Root: root, HomeRel: gitSyncHomeRel(root), Bootstrap: true, Branch: gitsync.Branch(ctx, root), OriginURL: gitsync.OriginURL(ctx, root)}
 			res, err := b.gitSyncSend(ctx, gb, node, req, st, self, nil)
 			if err != nil {
-				slog.Warn("Git sync could not bootstrap repository", "root", root, "node", node, "error", err)
-				if errors.Is(err, ErrGitSyncConflict) {
-					view.repos[root] = proto.GitSyncRepoState{Status: proto.GitSyncUnsupported}
-				} else {
-					// Possibly transient: ask again next pass.
-					view.fetched = time.Time{}
-				}
+				fail(root, self, mine.Version, err)
 				continue
 			}
 			if res.Applied {
 				slog.Info("Git sync bootstrapped repository", "root", root, "node", node)
 			}
-			rs = proto.GitSyncRepoState{Status: proto.GitSyncPresent, Versions: gitsync.Summary{self: st.Origins[self].Version}}
+			rs = proto.GitSyncRepoState{Status: proto.GitSyncPresent, Versions: gitsync.Summary{self: mine.Version}}
 			view.repos[root] = rs
 			fallthrough
 		case proto.GitSyncPresent:
 			versions := map[string]int64{}
 			maps.Copy(versions, rs.Versions)
 			for _, origin := range gitsync.Pending(st, node, versions) {
+				version := st.Origins[origin].Version
+				if view.refused[gitRefusal{root, origin}] == version {
+					continue
+				}
 				exclude := gitsync.Exclude(st, versions)
 				_, err := b.gitSyncSend(ctx, gb, node, GitSyncSendRequest{Root: root, HomeRel: gitSyncHomeRel(root)}, st, origin, exclude)
 				if err != nil {
-					slog.Debug("Git sync update failed", "root", root, "node", node, "origin", origin, "error", err)
-					view.fetched = time.Time{}
-					break
+					fail(root, origin, version, err)
+					if !gitSyncPermanent(err) {
+						break
+					}
+					continue
 				}
-				versions[origin] = st.Origins[origin].Version
+				versions[origin] = version
 			}
 			view.repos[root] = proto.GitSyncRepoState{Status: proto.GitSyncPresent, Versions: versions}
 		}
 	}
+	if !transient {
+		view.failures = 0
+	}
 }
 
-// gitSyncHomeRel returns root relative to this node's home, or "".
+// gitSyncHomeRel returns root relative to this node's home, comparing
+// paths with every symlink resolved on both sides, or "" when root is
+// not inside home. Sender and receiver both use it, so the repository
+// key they sign and check is the same even when a home directory is
+// reached through a symlink (/var -> /private/var on macOS, an
+// automounted /home).
 func gitSyncHomeRel(root string) string {
-	return transfer.HomeRel(transferHome(), root)
+	resolved, ok := resolveRoot(root)
+	if !ok {
+		return ""
+	}
+	rel, ok := homeRelOf(resolved)
+	if !ok {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 // gitSyncDestRoot maps a sender's root to this node's path for it.
@@ -524,7 +612,10 @@ func (b *Backend) gitSyncTargetFor(root, homeRel string) gitSyncTarget {
 // checkout that takes branch updates and which versions it has.
 func (b *Backend) GitSyncSummary(ctx context.Context, req proto.GitSyncSummaryRequest) proto.GitSyncSummaryResponse {
 	out := proto.GitSyncSummaryResponse{Repos: map[string]proto.GitSyncRepoState{}}
-	for _, r := range req.Roots {
+	for i, r := range req.Roots {
+		if i >= GitSyncMaxRoots {
+			break
+		}
 		target := b.gitSyncTargetFor(r.Root, r.HomeRel)
 		root := target.root
 		state := proto.GitSyncRepoState{Status: proto.GitSyncUnsupported}
@@ -573,7 +664,8 @@ func (b *Backend) GitSyncReceive(ctx context.Context, from string, req GitSyncSe
 	if req.Bootstrap && up.Origin != from {
 		return proto.GitSyncSendResponse{}, errors.New("a bootstrap must carry the sender's own branches")
 	}
-	// The repository key comes from this node's own mapping of root, so a
+	// The repository key comes from this node's own mapping of root, with
+	// symlinks resolved the same way the sender resolves its own, so a
 	// snapshot signed for another repository never matches.
 	repo := gitSyncRepoKey(root, gitSyncHomeRel(root))
 	defer lockGitRoot(root)()

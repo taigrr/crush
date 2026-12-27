@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"maps"
 	"net"
 	"slices"
 	"sync"
@@ -90,26 +89,26 @@ func slowProxy(t *testing.T, target string, delay time.Duration) string {
 }
 
 // fixedRTT makes n's endpoint probes report rtts[addr] after a real
-// handshake (which still verifies the peer's identity). Answers also
-// arrive in RTT order: a probe waits for every probe of a faster address
-// started alongside it to finish, so which candidates answer within the
-// grace never depends on how the scheduler orders the real handshakes.
-func fixedRTT(n *Node, rtts map[string]time.Duration) {
+// handshake (which still verifies the peer's identity); an address not
+// in rtts reports its real RTT. Within one probe round, answers arrive
+// in RTT order: a probe waits only for the faster candidates of its own
+// round, so which candidates answer within the grace never depends on
+// how the scheduler orders the real handshakes. The hook is removed when
+// the test ends.
+func fixedRTT(t *testing.T, n *Node, rtts map[string]time.Duration) {
 	var (
 		mu   sync.Mutex
 		cond = sync.NewCond(&mu)
-		done = map[string]int{}
+		// done tracks finished probes per round.
+		done = map[uint64]map[string]bool{}
 	)
-	fn := probeFunc(func(ctx context.Context, m Member, c dialCandidate) (time.Duration, error) {
-		mu.Lock()
-		want := map[string]int{}
-		for addr, rtt := range rtts {
-			if rtt < rtts[c.addr] {
-				want[addr] = done[addr] + 1
-			}
+	fn := probeFunc(func(ctx context.Context, m Member, c dialCandidate, round probeRound) (time.Duration, error) {
+		rtt, err := n.probeEndpoint(ctx, m, c)
+		fixed, ok := rtts[c.addr]
+		if !ok {
+			return rtt, err
 		}
-		mu.Unlock()
-		_, err := n.probeEndpoint(ctx, m, c)
+		id := round.id
 		stop := context.AfterFunc(ctx, func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -117,18 +116,25 @@ func fixedRTT(n *Node, rtts map[string]time.Duration) {
 		})
 		defer stop()
 		mu.Lock()
-		for ctx.Err() == nil && slices.ContainsFunc(slices.Collect(maps.Keys(want)), func(addr string) bool { return done[addr] < want[addr] }) {
+		if done[id] == nil {
+			done[id] = map[string]bool{}
+		}
+		for ctx.Err() == nil && slices.ContainsFunc(round.candidates, func(o dialCandidate) bool {
+			other, ok := rtts[o.addr]
+			return ok && other < fixed && !done[id][o.addr]
+		}) {
 			cond.Wait()
 		}
-		done[c.addr]++
+		done[id][c.addr] = true
 		cond.Broadcast()
 		mu.Unlock()
 		if err != nil {
 			return 0, err
 		}
-		return rtts[c.addr], nil
+		return fixed, nil
 	})
 	n.probeHook.Store(&fn)
+	t.Cleanup(func() { n.probeHook.Store(nil) })
 }
 
 func TestResolveEndpointPicksFastest(t *testing.T) {
@@ -152,7 +158,7 @@ func TestResolveEndpointPicksFastest(t *testing.T) {
 	// is still checked, but its RTT is fixed: comparing two real paths
 	// races on scheduler noise, especially under -race.
 	slow := slowProxy(t, direct, 0)
-	fixedRTT(a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
+	fixedRTT(t, a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
 
 	// Whatever order or kind, the faster path wins.
 	for _, order := range [][]dialCandidate{{{addr: slow}, {addr: direct}}, {{addr: direct}, {addr: slow}}} {
@@ -226,7 +232,7 @@ func TestResolveEndpointReprobesInBackground(t *testing.T) {
 	// Joined over a slow tunnel; a faster path to the same node becomes
 	// reachable later (back on the home network).
 	slow := slowProxy(t, direct, 0)
-	fixedRTT(a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
+	fixedRTT(t, a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
 	candidates := []dialCandidate{{addr: slow}, {addr: direct}}
 	fresh := endpointEntry{addr: slow, measured: time.Now(), key: candidatesKey(candidates)}
 	a.endpoints.set(bm.NodeID, fresh)

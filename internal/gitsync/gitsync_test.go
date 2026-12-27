@@ -472,3 +472,51 @@ func TestClampFloor(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, changed, "a lying floor never makes this node re-sign every pass")
 }
+
+func TestTruncatedBundleIsNotMissingObjects(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	ctx := context.Background()
+	a := node{idA, newRepo(t)}
+	commit(t, a.root, "a1")
+	up, err := Build(ctx, a.root, refresh(t, ctx, a), idA, nil)
+	require.NoError(t, err)
+	defer up.Close()
+	var buf bytes.Buffer
+	require.NoError(t, Encode(&buf, up))
+	cut := buf.Bytes()[:buf.Len()-10]
+	_, err = Decode(bytes.NewReader(cut), 1<<30)
+	require.ErrorIs(t, err, ErrTruncated)
+	require.NotErrorIs(t, err, ErrMissingObjects)
+}
+
+func TestDamagedBundleIsBadNotMissing(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	ctx := context.Background()
+	a, b := node{idA, newRepo(t)}, node{idB, newRepo(t)}
+	commit(t, a.root, "a1")
+	up := wire(t, ctx, a.root, refresh(t, ctx, a), idA, nil)
+	data, err := os.ReadFile(up.BundlePath)
+	require.NoError(t, err)
+	for i := len(data) / 2; i < len(data); i++ {
+		data[i] ^= 0xff
+	}
+	require.NoError(t, os.WriteFile(up.BundlePath, data, 0o644))
+	_, err = apply(ctx, b, up)
+	require.ErrorIs(t, err, ErrBadBundle)
+	require.NotErrorIs(t, err, ErrMissingObjects)
+}
+
+func TestFailedCheckoutLeavesRootBootstrappable(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	ctx := context.Background()
+	a := node{idA, newRepo(t)}
+	commit(t, a.root, "a1")
+	st := refresh(t, ctx, a)
+	dst := filepath.Join(t.TempDir(), "new", "proj")
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	require.Error(t, Bootstrap(cctx, dst, idB, testRepo, wire(t, ctx, a.root, st, idA, nil), verify, "main", ""))
+	require.NoDirExists(t, filepath.Dir(dst), "directories created for the bootstrap are removed")
+	require.NoError(t, Bootstrap(ctx, dst, idB, testRepo, wire(t, ctx, a.root, st, idA, nil), verify, "main", ""))
+	require.FileExists(t, filepath.Join(dst, "a1"))
+}

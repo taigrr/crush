@@ -23,6 +23,10 @@ func (s *Server) installGitSyncRoutes(mux *routeMux) {
 //	@x-crush-scope	"never"
 //	@Router			/gitsync/summary [post]
 func (s *Server) handleGitSyncSummary(w http.ResponseWriter, r *http.Request) {
+	if _, ok := cluster.CallerMember(r.Context()); !ok {
+		jsonError(w, http.StatusForbidden, backend.ErrGitSyncUnauthenticated.Error())
+		return
+	}
 	req, ok := decodeBody[proto.GitSyncSummaryRequest](w, r)
 	if !ok {
 		return
@@ -59,6 +63,11 @@ func (s *Server) handleGitSyncSend(w http.ResponseWriter, r *http.Request) {
 		jsonEncode(w, res)
 	case errors.Is(err, gitsync.ErrMissingObjects):
 		jsonError(w, http.StatusUnprocessableEntity, err.Error())
+	case errors.Is(err, gitsync.ErrTruncated):
+		// A cut stream is transient: the sender retries the same update.
+		jsonError(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, gitsync.ErrBadBundle):
+		jsonError(w, http.StatusNotAcceptable, err.Error())
 	case errors.Is(err, gitsync.ErrTooLarge), isMaxBytes(err):
 		jsonError(w, http.StatusRequestEntityTooLarge, err.Error())
 	case errors.Is(err, gitsync.ErrInvalidSnapshot):
