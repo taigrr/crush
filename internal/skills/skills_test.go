@@ -421,6 +421,17 @@ func TestDiscoverBuiltin(t *testing.T) {
 	}
 	require.True(t, found, "crush-config builtin skill not found")
 
+	var foundTLA bool
+	for _, s := range discovered {
+		if s.Name == "tla-model-checking" {
+			foundTLA = true
+			require.Equal(t, "crush://skills/tla-model-checking/SKILL.md", s.SkillFilePath)
+			require.NotEmpty(t, s.Description)
+			require.True(t, s.Builtin)
+		}
+	}
+	require.True(t, foundTLA, "tla-model-checking builtin skill not found")
+
 	var foundJQ bool
 	for _, s := range discovered {
 		if s.Name == "jq" {

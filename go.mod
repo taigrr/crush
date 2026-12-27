@@ -1,6 +1,6 @@
 module github.com/taigrr/crush
 
-go 1.27.3
+go 1.27.4
 
 require (
 	charm.land/bubbles/v2 v2.2.2
@@ -70,6 +70,7 @@ require (
 	github.com/taigrr/catwalk v0.55.0-fork
 	github.com/taigrr/colorhash v0.8.0
 	github.com/taigrr/fantasy v0.31.3-fork
+	github.com/taigrr/goat v0.0.1
 	github.com/taigrr/simplecolorpalettes v0.10.1
 	github.com/tidwall/gjson v1.21.3
 	github.com/tidwall/sjson v1.2.12

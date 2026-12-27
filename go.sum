@@ -457,6 +457,8 @@ github.com/taigrr/colorhash v0.8.0 h1:AlPmt+NXJTxOoLl+1J6xC4dslesBvHX5rR8Zoya6lo
 github.com/taigrr/colorhash v0.8.0/go.mod h1:35hegIvmQlkp+MLhVfoMZ2WQMVyn2hbxNU4LlsI/A4U=
 github.com/taigrr/fantasy v0.31.3-fork h1:0DhaTd1nJr/Eihg0ZdFvMmS/B6phQdDv4UPAHTZcHX4=
 github.com/taigrr/fantasy v0.31.3-fork/go.mod h1:ebBOnhTljFNX9c6cq9iYihO4ceGegiGCxRo0skadhVI=
+github.com/taigrr/goat v0.0.1 h1:gp5wNm2lwHHMyMbdOngIaKXAB0CWSMm3rZmYu8Tmy2U=
+github.com/taigrr/goat v0.0.1/go.mod h1:5uh0TE02TywXaBKo/yNp7KKelwnTDOZfA+F/mEvl/z4=
 github.com/taigrr/simplecolorpalettes v0.10.1 h1:RzMF1P6uWKZmdDAZFliFquzTrjj/JprXmqKAGVTunew=
 github.com/taigrr/simplecolorpalettes v0.10.1/go.mod h1:BY4QmT0/721SP4Ae/7dIh7S2+lTAiXKWJmGN9P+Ng2o=
 github.com/tidwall/gjson v1.21.3 h1:bYKfzcNCbYJyQCX44C/UlsyOWjKG4rg9hYh91T7ciyk=
