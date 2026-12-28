@@ -15,8 +15,8 @@
 (*                          SendMessage (backend.go:748,825-838,910-925,    *)
 (*                          agent.go:38) -- a non-ErrGone error             *)
 (*   UpdateAfter  fireOne Store.Update: Runs++, NextRun = next(now) or      *)
-(*                  delete when MaxRuns reached; Runs++ happens even when   *)
-(*                  fireErr != nil (schedule.go:492-504, next 85-106)       *)
+(*                  delete when MaxRuns reached. After the SCH-1 fix a      *)
+(*                  failed fire only reschedules NextRun = now+retryDelay   *)
 (*   Crash        process dies (kill/restart); the in-flight fireOne step   *)
 (*                  between s.fire and Store.Update is lost                 *)
 (*   Restart      Backend.StartScheduler -> Start -> first Tick; store is   *)
@@ -52,15 +52,23 @@ TickFire(ok) ==
             ELSE UNCHANGED <<deliveries, delivered>>)
   /\ UNCHANGED <<now, up, present, runs, nextRun, failedRuns>>
 
+\* Fixed (SCH-1): a failed delivery is not counted; the same run is
+\* retried after retryDelay (modelled as the next slot).
 UpdateAfter ==
-  /\ up /\ pc \in {"firedOk", "firedFail"}
+  /\ up /\ pc = "firedOk"
   /\ runs' = runs + 1
-  /\ failedRuns' = (IF pc = "firedFail" THEN failedRuns + 1 ELSE failedRuns)
   /\ (IF runs + 1 >= MaxRuns
         THEN present' = FALSE /\ UNCHANGED nextRun
         ELSE present' = TRUE /\ nextRun' = now + 1)
   /\ pc' = "idle"
-  /\ UNCHANGED <<now, up, fireSlot, delivered, deliveries>>
+  /\ UNCHANGED <<now, up, fireSlot, delivered, deliveries, failedRuns>>
+
+UpdateAfterFail ==
+  /\ up /\ pc = "firedFail"
+  /\ nextRun' = now + 1
+  /\ pc' = "idle"
+  /\ UNCHANGED <<now, up, present, runs, fireSlot, delivered, deliveries,
+                 failedRuns>>
 
 Crash == up /\ up' = FALSE /\ pc' = "idle"
          /\ UNCHANGED <<now, present, runs, nextRun, fireSlot,
@@ -71,6 +79,7 @@ Restart == ~up /\ up' = TRUE
                           delivered, deliveries, failedRuns>>
 
 Next == Advance \/ TickFire(TRUE) \/ TickFire(FALSE) \/ UpdateAfter
+        \/ UpdateAfterFail
         \/ Crash \/ Restart
 
 Spec == Init /\ [][Next]_vars
@@ -89,9 +98,9 @@ FireAtMostOncePerSlot ==
 MaxRunsRespected == deliveries <= MaxRuns
 
 \* A counted run corresponds to a delivered wake-up (no lost fire).
-NoLostFire == failedRuns = 0
+NoLostFire == runs <= deliveries
 
 \* Missed slots fire once, not as a burst: after a fire is recorded the
 \* next run is strictly in the future.
-NoBurst == [][UpdateAfter /\ present' => nextRun' > now]_vars
+NoBurst == [][(UpdateAfter \/ UpdateAfterFail) /\ present' => nextRun' > now]_vars
 ====
