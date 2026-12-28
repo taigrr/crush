@@ -47,3 +47,26 @@ func TestPermissionService_GrantPersistentUsesStoredRequest(t *testing.T) {
 	})
 	require.True(t, trusted, "grant must be keyed on the stored request")
 }
+
+// TestPermissionService_GrantRacingCancelIsHonoured reproduces PERM-2:
+// Grant wins the pending entry while the turn's ctx is also done. Go's
+// select may then pick ctx.Done, so the tool was denied even though
+// clients were told it was granted.
+func TestPermissionService_GrantRacingCancelIsHonoured(t *testing.T) {
+	t.Parallel()
+	for range 64 {
+		svc := NewPermissionService("/tmp", false, nil).(*permissionService)
+		ctx, cancel := context.WithCancel(t.Context())
+		var won bool
+		svc.beforeWait = func(req PermissionRequest) {
+			won = svc.Grant(req)
+			cancel()
+		}
+		granted, err := svc.Request(ctx, CreatePermissionRequest{
+			SessionID: "s", ToolCallID: "c", ToolName: "view", Action: "read", Path: "/tmp",
+		})
+		require.True(t, won)
+		require.NoError(t, err)
+		require.True(t, granted, "announced grant must reach the tool")
+	}
+}

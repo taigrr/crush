@@ -230,6 +230,10 @@ type permissionService struct {
 	// the serialization. It guards only the tiny create-if-absent step,
 	// never held across a request wait.
 	perSessionMuCreate sync.Mutex
+
+	// beforeWait, if set, runs just before Request blocks on its select.
+	// Test seam only.
+	beforeWait func(req PermissionRequest)
 }
 
 // pendingPermission is the in-flight state for a published request.
@@ -447,6 +451,10 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// Publish the request
 	s.Publish(pubsub.CreatedEvent, permission)
 
+	if s.beforeWait != nil {
+		s.beforeWait(permission)
+	}
+
 	select {
 	case <-ctx.Done():
 		// The run was cancelled (or otherwise torn down) while the
@@ -455,7 +463,12 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		// is dismissed; without this the dialog would hang open until
 		// manually closed, making the cancel appear to do nothing.
 		// resolve is a no-op if a concurrent Grant/Deny already won.
-		s.resolve(permission, false, true, nil)
+		if !s.resolve(permission, false, true, nil) {
+			// A concurrent Grant/Deny won the race and already told
+			// clients the outcome; honour it so the tool result
+			// matches what was announced.
+			return <-respCh, nil
+		}
 		return false, ctx.Err()
 	case granted := <-respCh:
 		return granted, nil

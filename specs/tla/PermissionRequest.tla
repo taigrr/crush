@@ -98,11 +98,14 @@ WaitRecv(r) ==
 
 WaitCtx(r) ==
   /\ pc[r] = "pending" /\ cancelled[r]
+  \* PERM-2 fix: if a concurrent answer already won resolve, return its
+  \* outcome (<-respCh) instead of ctx.Err().
   /\ IF resolved[r] = "none"
        THEN /\ resolved' = [resolved EXCEPT ![r] = "deny"]
             /\ ch' = [ch EXCEPT ![r] = "false"]
-       ELSE UNCHANGED <<resolved, ch>>
-  /\ result' = [result EXCEPT ![r] = "err"]
+            /\ result' = [result EXCEPT ![r] = "err"]
+       ELSE /\ result' = [result EXCEPT ![r] = ch[r]]
+            /\ UNCHANGED <<resolved, ch>>
   /\ Finish(r)
   /\ UNCHANGED <<cancelled, grants>>
 

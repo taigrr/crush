@@ -45,7 +45,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 |---|---|---|---|---|---|
 | TURN-1 | TurnAdmission | SingleTurn, RunningIsRegistered | In-process Run checks busy under dispatchMu but registers activeRequests later without lock; two turns stream, cancel misses one | agent/queue.go:133, agent/run.go:390-396 | real (unreproduced) |
 | PERM-1 | PermissionRequest | GrantsTrusted | GrantPersistent stores grant using client-supplied SessionID/Tool/Path, not server request | permission/permission.go:328-335, backend/permission.go:21-36 | by design: hardening only (any client that can grant can also enable yolo) |
-| PERM-2 | PermissionRequestHonest | OutcomeMatchesResolution | Grant wins Take but waiter picks ctx.Done; client told granted, persistent grant stored, tool not run | permission.go:448-459, question/question.go:163-171 | real, low |
+| PERM-2 | PermissionRequestHonest | OutcomeMatchesResolution | Grant wins Take but waiter picks ctx.Done; client told granted, persistent grant stored, tool not run | permission.go:448-459, question/question.go:163-171 | real, low; fixed in PR #158 (also question.Service) |
 | PERM-3 | PermissionRequestLive | CancelUnblocks | per-session mu.Lock not ctx-aware; cancelled request blocks forever behind pending sibling | permission.go:384-386 | real |
 | JOB-1 | ShellJobs | ReportedAtMostOnce | natural exit then job_kill: kill reports "terminated" and watcher also sends finished notice | shell/background.go:166,197-209; tools/bash.go:228-232 | real |
 | JOB-2 | ShellJobs | SuppressOnlyIfKilled | kill between ExecStream return and killed computation marks natural exit as killed, notice dropped | shell/background.go:163-166 | real, narrow |
