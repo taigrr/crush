@@ -204,7 +204,7 @@ func (b *Backend) runGitSync(ctx context.Context) {
 
 // gitSyncRoots lists the local repositories that take part in sync.
 func (b *Backend) gitSyncRoots(ctx context.Context) []string {
-	reg := b.registry
+	reg := b.reg()
 	if reg == nil {
 		return nil
 	}
@@ -482,7 +482,7 @@ func (b *Backend) gitSyncSend(ctx context.Context, gb GitSyncBridge, node string
 // the Crush data directory session replication creates.
 func (b *Backend) gitSyncKeep(root string) []string {
 	keep := []string{".crush"}
-	if reg := b.registry; reg != nil {
+	if reg := b.reg(); reg != nil {
 		if entries, err := reg.List(); err == nil {
 			for _, e := range entries {
 				if filepath.Clean(e.Root) != root {
@@ -552,10 +552,10 @@ func visibleProject(rel string) bool {
 
 // registered reports whether root is a workspace this node knows.
 func (b *Backend) registered(roots ...string) bool {
-	if b.registry == nil {
+	if b.reg() == nil {
 		return false
 	}
-	entries, err := b.registry.List()
+	entries, err := b.reg().List()
 	if err != nil {
 		return false
 	}
@@ -680,7 +680,7 @@ func (b *Backend) GitSyncReceive(ctx context.Context, from string, req GitSyncSe
 	if err := gitsync.Bootstrap(ctx, root, self, repo, up, gb.VerifyGitSnapshot, req.Branch, req.OriginURL, keep...); err != nil {
 		return proto.GitSyncSendResponse{}, fmt.Errorf("bootstrap %s: %w", root, err)
 	}
-	if reg := b.registry; reg != nil {
+	if reg := b.reg(); reg != nil {
 		dataDir := filepath.Join(root, ".crush")
 		if err := os.MkdirAll(dataDir, 0o755); err != nil {
 			slog.Warn("Failed to create data directory for synced repository", "root", root, "error", err)
