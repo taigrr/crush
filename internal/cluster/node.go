@@ -76,6 +76,9 @@ type Node struct {
 	// gossipSynced is set once a gossip round reached a peer (or there
 	// was no peer to reach).
 	gossipSynced atomic.Bool
+	// rotateHook, when set (tests only), runs in RotateKey after the new
+	// key is distributed and before this node switches to it.
+	rotateHook func()
 
 	// OnUpgrade is invoked when a member asks this node to upgrade. It
 	// should install that release (empty means latest) and restart

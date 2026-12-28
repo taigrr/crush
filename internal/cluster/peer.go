@@ -92,10 +92,14 @@ func putRespBuf(buf *bytes.Buffer) {
 
 // callMember tries each of a member's endpoints until one answers.
 func (n *Node) callMember(ctx context.Context, m Member, method, path string, in, out any) error {
+	return n.callMemberWith(ctx, n.httpClient(), m, method, path, in, out)
+}
+
+// callMemberWith is [Node.callMember] over the given client.
+func (n *Node) callMemberWith(ctx context.Context, hc *http.Client, m Member, method, path string, in, out any) error {
 	if len(m.Endpoints) == 0 {
 		return fmt.Errorf("member %s has no known endpoints", m.Name)
 	}
-	hc := n.httpClient()
 	var errs []error
 	for _, ep := range m.Endpoints {
 		if ep.Kind != EndpointDirect {

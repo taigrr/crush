@@ -2,9 +2,11 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"time"
@@ -98,6 +100,9 @@ func (n *Node) gossipRound(ctx context.Context) {
 			// Older members do not serve gossip; unreachable ones are
 			// covered by the others.
 			slog.Debug("Cluster gossip failed", "member", m.Name, "error", err)
+			if peerRejectedCert(err) {
+				n.pushKey(ctx, m)
+			}
 			continue
 		}
 		if err := n.mergeGossip(m, body); err != nil {
@@ -184,4 +189,52 @@ func memberEqual(a, b Member) bool {
 		slices.Equal(a.Endpoints, b.Endpoints) && a.Version == b.Version &&
 		a.JoinedAt.Equal(b.JoinedAt) && a.LastSeen.Equal(b.LastSeen) &&
 		a.Device.SameListeners(b.Device) && (a.Device == nil || a.Device.Seq == b.Device.Seq)
+}
+
+// pushKey hands the current cluster key to a member that may have missed
+// a rotation (it was offline, or joined while the rotation was being
+// broadcast) and so no longer trusts this node's certificate. It calls
+// the member presenting a certificate for the previous key, which that
+// member still holds, and sends the current key over that connection.
+func (n *Node) pushKey(ctx context.Context, m Member) {
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, gossipTimeout)
+	defer cancel()
+	body := rotateBody{Key: st.Key, KeyVersion: st.KeyVersion}
+	if err := n.callMemberPrevKey(cctx, m, http.MethodPost, rotatePath, body, nil); err != nil {
+		slog.Debug("Cluster key push failed", "member", m.Name, "error", err)
+		return
+	}
+	slog.Info("Cluster key pushed to lagging member", "member", m.Name, "key_version", st.KeyVersion)
+}
+
+// callMemberPrevKey is [Node.callMember] presenting a certificate for
+// the previous cluster key, which a member that missed the last rotation
+// still trusts.
+func (n *Node) callMemberPrevKey(ctx context.Context, m Member, method, path string, in, out any) error {
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	if len(st.PrevKey) == 0 {
+		return errors.New("no previous cluster key")
+	}
+	cert, err := IssueNodeCert(st.ClusterID, st.PrevKey, n.id)
+	if err != nil {
+		return err
+	}
+	_, clientTLS := tlsConfigs(func() (*tls.Certificate, error) { return &cert, nil }, n.trustedKeys)
+	hc := newPeerHTTPClient(clientTLS)
+	defer hc.CloseIdleConnections()
+	return n.callMemberWith(ctx, hc, m, method, path, in, out)
+}
+
+// peerRejectedCert reports whether err is a TLS alert from the peer, as
+// sent when it does not trust this node's certificate.
+func peerRejectedCert(err error) bool {
+	var oe *net.OpError
+	return errors.As(err, &oe) && oe.Op == "remote error"
 }

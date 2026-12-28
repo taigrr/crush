@@ -58,6 +58,9 @@ type membersBody struct {
 	Departed []Departure `json:"departed,omitempty"`
 }
 
+// rotatePath is the RPC that distributes a new cluster key.
+const rotatePath = "/cluster/v1/rotate"
+
 type rotateBody struct {
 	Key        []byte `json:"key"`
 	KeyVersion int    `json:"key_version"`
@@ -76,7 +79,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("POST /cluster/v1/join", n.versioned(n.handleJoin))
 	mux.HandleFunc("POST /cluster/v1/members", n.versioned(n.memberOnly(n.handleMembers)))
 	mux.HandleFunc("GET /cluster/v1/members", n.versioned(n.memberOnly(n.handleGossip)))
-	mux.HandleFunc("POST /cluster/v1/rotate", n.versioned(n.memberOnly(n.handleRotate)))
+	mux.HandleFunc("POST "+rotatePath, n.versioned(n.memberOnly(n.handleRotate)))
 	mux.HandleFunc("POST /cluster/v1/leave", n.versioned(n.memberOnly(n.handleLeave)))
 	mux.HandleFunc("POST /cluster/v1/upgrade", n.memberOnly(n.handleUpgrade))
 	mux.HandleFunc(apiPrefix+"/", n.versioned(n.memberOnly(n.handleAPI)))
@@ -385,12 +388,7 @@ func (n *Node) handleRotate(w http.ResponseWriter, r *http.Request, from Member)
 		return
 	}
 	err := n.store.Update(func(st *State) error {
-		if body.KeyVersion <= st.KeyVersion {
-			return nil
-		}
-		st.PrevKey = st.Key
-		st.Key = body.Key
-		st.KeyVersion = body.KeyVersion
+		st.adoptKey(body.Key, body.KeyVersion)
 		return nil
 	})
 	if err != nil {

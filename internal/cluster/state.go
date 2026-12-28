@@ -146,6 +146,19 @@ func (s *State) upsertMember(m Member) {
 	s.Members = append(s.Members, m)
 }
 
+// adoptKey switches to key when version is newer than the current key,
+// keeping the current key trusted as PrevKey. It reports whether the
+// state changed.
+func (s *State) adoptKey(key []byte, version int) bool {
+	if version <= s.KeyVersion {
+		return false
+	}
+	s.PrevKey = s.Key
+	s.Key = slices.Clone(key)
+	s.KeyVersion = version
+	return true
+}
+
 // trustedKeys returns the keys accepted for certificate verification.
 func (s *State) trustedKeys() [][]byte {
 	keys := [][]byte{s.Key}

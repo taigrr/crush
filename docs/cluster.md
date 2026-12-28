@@ -156,8 +156,13 @@ addresses (useful to pin the WireGuard IP).
 - The TUI approval prompt only appears for requests that arrive while a
   TUI is attached; older requests show in `crush cluster status`.
 - Denials are remembered until the server restarts.
-- Members unreachable during `rotate-key` keep the old key (still trusted
-  as `prev_key`) until the next rotation reaches them.
+- A member that misses one rotation (offline, or approved while the
+  rotation was being broadcast) keeps the old key. Peers that hold it as
+  `prev_key` notice when that member rejects their certificate, reach it
+  presenting a certificate for the old key, and push the current key
+  (during gossip, and when a later `rotate-key` is broadcast). A member
+  that misses two rotations in a row shares no key with the others and
+  must rejoin.
 - `crush cluster upgrade` restarts remote nodes by exiting; nodes not
   running under `install-service` stay down until started again.
 
