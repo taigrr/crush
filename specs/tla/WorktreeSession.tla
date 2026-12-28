@@ -17,7 +17,7 @@
 \*                                              is not an error) -> returns nil
 \*   DeleteGet     worktree/service.go:297      Get
 \*   DeleteDir     worktree/service.go:305      removeGitWorktree (no busy check)
-\*   DeleteRow     worktree/service.go:308      DeleteWorktree
+\*   DeleteRow     worktree/service.go          DeleteWorktree under activeMu
 \*   ToolResolve   agent/coordinator.go:491-497 workingDir: GetActive (LIMIT 1,
 \*                                              any active row) else root
 \*   ToolExec      tool runs in the resolved cwd
@@ -79,9 +79,11 @@ SwitchGet(w) == spc[w] = "idle"
   /\ spc' = [spc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
   /\ UNCHANGED <<lock, row, active, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
-SwitchDeact(w) == spc[w] = "got" /\ lock = "none" /\ lock' = w
-  /\ active' = NoAct
-  /\ spc' = [spc EXCEPT ![w] = "deact"]
+\* WT-3 fix: re-read the row under the lock; a deleted row fails Switch.
+SwitchDeact(w) == spc[w] = "got" /\ lock = "none"
+  /\ (IF row[w]
+       THEN lock' = w /\ active' = NoAct /\ spc' = [spc EXCEPT ![w] = "deact"]
+       ELSE spc' = [spc EXCEPT ![w] = "failed"] /\ UNCHANGED <<lock, active>>)
   /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
 \* UPDATE ... WHERE id = ? affects 0 rows if the row is gone; Switch still
@@ -101,7 +103,7 @@ DeleteDir(w) == dpc[w] = "got" /\ dir' = [dir EXCEPT ![w] = FALSE]
   /\ dpc' = [dpc EXCEPT ![w] = "removed"]
   /\ UNCHANGED <<lock, row, active, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
-DeleteRow(w) == dpc[w] = "removed"
+DeleteRow(w) == dpc[w] = "removed" /\ lock = "none"
   /\ row' = [row EXCEPT ![w] = FALSE] /\ active' = [active EXCEPT ![w] = FALSE]
   /\ dpc' = [dpc EXCEPT ![w] = "done"]
   /\ UNCHANGED <<lock, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>

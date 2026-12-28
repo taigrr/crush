@@ -132,6 +132,7 @@ type service struct {
 	// Create's activation section between deactivate and insert.
 	testHookActivationContended func()
 	testHookAfterDeactivate     func()
+	testHookSwitchAfterGet      func()
 }
 
 // ServiceConfig holds configuration for the worktree service.
@@ -300,9 +301,21 @@ func (s *service) Switch(ctx context.Context, sessionID string, worktreeID strin
 	if worktree.SessionID != sessionID {
 		return ErrWorktreeNotFound
 	}
+	if s.testHookSwitchAfterGet != nil {
+		s.testHookSwitchAfterGet()
+	}
 
 	s.lockActivation()
 	defer s.activeMu.Unlock()
+
+	// A Delete may have removed the row since the Get above; activating
+	// it would be a 0-row UPDATE that silently leaves nothing active.
+	if _, err := s.queries.GetWorktree(ctx, worktreeID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrWorktreeNotFound
+		}
+		return err
+	}
 
 	// Deactivate all worktrees for session.
 	if err := s.queries.DeactivateSessionWorktrees(ctx, sessionID); err != nil {
@@ -338,8 +351,12 @@ func (s *service) Delete(ctx context.Context, worktreeID string) error {
 	// git can't manage it (e.g. a legacy copy-based worktree).
 	s.removeGitWorktree(ctx, worktree.Path)
 
-	// Delete database record.
-	if err := s.queries.DeleteWorktree(ctx, worktreeID); err != nil {
+	// Delete database record. Holding activeMu keeps the delete from
+	// landing inside a Switch's check-and-activate section.
+	s.lockActivation()
+	err = s.queries.DeleteWorktree(ctx, worktreeID)
+	s.activeMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("delete worktree record: %w", err)
 	}
 
