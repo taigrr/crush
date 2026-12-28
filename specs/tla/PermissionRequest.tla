@@ -7,7 +7,7 @@
 (* Action -> Go code                                                       *)
 (*   Start(r)      Request entry, policy/skip/allowlist/hook/deny fast     *)
 (*                 paths not taken (policy = prompt)  permission.go:346-379 *)
-(*   Lock(r)       sessionLock + mu.Lock (NOT ctx-aware), session-grant    *)
+(*   Lock(r)       sessionLock semaphore (ctx-aware, LockCtx), session-grant    *)
 (*                 lookup, pendingRequests.Set + Publish  permission.go:384-446 *)
 (*   Answer(r,k,s) Grant / GrantPersistent / Deny via backend              *)
 (*                 GrantPermission (backend/permission.go:15-42) -> resolve *)
@@ -75,6 +75,14 @@ Lock(r) ==
             /\ UNCHANGED result
   /\ UNCHANGED <<resolved, ch, cancelled, grants>>
 
+\* PERM-3 fix: the per-session lock is a ctx-aware semaphore, so a
+\* cancelled request waiting for it returns ctx.Err().
+LockCtx(r) ==
+  /\ pc[r] = "lock" /\ cancelled[r]
+  /\ pc' = [pc EXCEPT ![r] = "done"]
+  /\ result' = [result EXCEPT ![r] = "err"]
+  /\ UNCHANGED <<resolved, ch, cancelled, holder, grants>>
+
 \* Pending map entry exists iff pc = "pending" /\ resolved = "none".
 Answer(r, k, s) ==
   /\ pc[r] = "pending" /\ resolved[r] = "none"
@@ -110,20 +118,20 @@ WaitCtx(r) ==
   /\ UNCHANGED <<cancelled, grants>>
 
 Next == \E r \in Reqs :
-          \/ Start(r) \/ Lock(r) \/ Cancel(r) \/ WaitRecv(r) \/ WaitCtx(r)
+          \/ Start(r) \/ Lock(r) \/ LockCtx(r) \/ Cancel(r) \/ WaitRecv(r) \/ WaitCtx(r)
           \/ \E k \in Kinds, s \in Sessions : Answer(r, k, s)
 
 \* Clients are not assumed to answer; the agent goroutine steps are fair.
 Spec == Init /\ [][Next]_vars
-        /\ \A r \in Reqs : WF_vars(Start(r)) /\ WF_vars(Lock(r))
+        /\ \A r \in Reqs : WF_vars(Start(r)) /\ WF_vars(Lock(r)) /\ WF_vars(LockCtx(r))
                            /\ WF_vars(WaitRecv(r)) /\ WF_vars(WaitCtx(r))
 
 \* Honest-client variant: the client echoes the server-minted SessionID.
 HonestNext == \E r \in Reqs :
-          \/ Start(r) \/ Lock(r) \/ Cancel(r) \/ WaitRecv(r) \/ WaitCtx(r)
+          \/ Start(r) \/ Lock(r) \/ LockCtx(r) \/ Cancel(r) \/ WaitRecv(r) \/ WaitCtx(r)
           \/ \E k \in Kinds : Answer(r, k, Sess[r])
 HonestSpec == Init /\ [][HonestNext]_vars
-        /\ \A r \in Reqs : WF_vars(Start(r)) /\ WF_vars(Lock(r))
+        /\ \A r \in Reqs : WF_vars(Start(r)) /\ WF_vars(Lock(r)) /\ WF_vars(LockCtx(r))
                            /\ WF_vars(WaitRecv(r)) /\ WF_vars(WaitCtx(r))
 
 ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ package permission
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -68,5 +69,40 @@ func TestPermissionService_GrantRacingCancelIsHonoured(t *testing.T) {
 		require.True(t, won)
 		require.NoError(t, err)
 		require.True(t, granted, "announced grant must reach the tool")
+	}
+}
+
+// TestPermissionService_CancelUnblocksQueuedRequest reproduces PERM-3:
+// a request queued behind a pending sibling in the same session must
+// return when its ctx is cancelled, not block on the session lock.
+func TestPermissionService_CancelUnblocksQueuedRequest(t *testing.T) {
+	t.Parallel()
+	svc := NewPermissionService("/tmp", false, nil)
+	requests := svc.Subscribe(t.Context())
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	defer cancelA()
+	go func() {
+		_, _ = svc.Request(ctxA, CreatePermissionRequest{
+			SessionID: "s", ToolCallID: "call-a", ToolName: "view", Action: "read", Path: "/tmp",
+		})
+	}()
+	waitForRequest(t, requests, "call-a")
+
+	ctxB, cancelB := context.WithCancel(t.Context())
+	cancelB()
+	done := make(chan error, 1)
+	go func() {
+		granted, err := svc.Request(ctxB, CreatePermissionRequest{
+			SessionID: "s", ToolCallID: "call-b", ToolName: "view", Action: "read", Path: "/tmp",
+		})
+		require.False(t, granted)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled request stayed blocked behind its pending sibling")
 	}
 }
