@@ -45,60 +45,72 @@ VARIABLES
   killReports,\* "terminated successfully" responses
   opc,        \* job_output wait=true: "idle" | "waiting" | "returned"
   outDone,    \* done flag returned by job_output
-  natural     \* history: ExecStream returned before any cancel
+  natural,    \* history: ExecStream returned before any cancel
+  abandoned   \* bgShell.abandoned, set by KillGiveUp (JOB-1 fix)
 
 vars == <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, wpc, ws,
-          notices, lostNotices, killReports, opc, outDone, natural>>
+          notices, lostNotices, killReports, opc, outDone, natural, abandoned>>
 
 Init ==
   /\ gpc = "exec" /\ exitErr = "none" /\ ctxCancel = FALSE
   /\ killedFlag = FALSE /\ inMgr = TRUE /\ kpc = "idle" /\ wpc = "wait"
   /\ ws = "up" /\ notices = 0 /\ lostNotices = 0 /\ killReports = 0
-  /\ opc = "idle" /\ outDone = FALSE /\ natural = FALSE
+  /\ opc = "idle" /\ outDone = FALSE /\ natural = FALSE /\ abandoned = FALSE
 
 ExecReturns ==
   /\ gpc = "exec"
   /\ gpc' = "post" /\ natural' = ~ctxCancel
   /\ exitErr' \in (IF ctxCancel THEN {"intr", "fail", "ok"} ELSE {"ok", "fail"})
   /\ UNCHANGED <<ctxCancel, killedFlag, inMgr, kpc, wpc, ws, notices,
-                 lostNotices, killReports, opc, outDone>>
+                 lostNotices, killReports, opc, outDone, abandoned>>
 
 RecordAndClose ==
   /\ gpc = "post"
   /\ killedFlag' = (exitErr # "ok" /\ ctxCancel)
   /\ gpc' = "closed"
   /\ UNCHANGED <<exitErr, ctxCancel, inMgr, kpc, wpc, ws, notices,
-                 lostNotices, killReports, opc, outDone, natural>>
+                 lostNotices, killReports, opc, outDone, natural, abandoned>>
 
 KillTake ==
   /\ kpc = "idle" /\ inMgr
   /\ inMgr' = FALSE /\ kpc' = "taken"
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, wpc, ws, notices,
-                 lostNotices, killReports, opc, outDone, natural>>
+                 lostNotices, killReports, opc, outDone, natural, abandoned>>
+
+\* KillJob (JOB-1 fix): a job that already closed is not cancelled and
+\* job_kill reports "already finished" instead of "terminated".
+KillAlreadyDone ==
+  /\ kpc = "taken" /\ gpc = "closed"
+  /\ kpc' = "returned"
+  /\ killReports' = IF killedFlag THEN killReports + 1 ELSE killReports
+  /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, wpc, ws,
+                 notices, lostNotices, opc, outDone, natural, abandoned>>
 
 KillCancel ==
-  /\ kpc = "taken"
+  /\ kpc = "taken" /\ gpc # "closed"
   /\ ctxCancel' = TRUE /\ kpc' = "cancelled"
   /\ UNCHANGED <<gpc, exitErr, killedFlag, inMgr, wpc, ws, notices,
-                 lostNotices, killReports, opc, outDone, natural>>
+                 lostNotices, killReports, opc, outDone, natural, abandoned>>
 
+\* KillJob returns Killed(); job_kill reports termination only then.
 KillReturn ==
   /\ kpc = "cancelled" /\ gpc = "closed"
-  /\ kpc' = "returned" /\ killReports' = killReports + 1
+  /\ kpc' = "returned"
+  /\ killReports' = IF killedFlag THEN killReports + 1 ELSE killReports
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, wpc, ws,
-                 notices, lostNotices, opc, outDone, natural>>
+                 notices, lostNotices, opc, outDone, natural, abandoned>>
 
 KillGiveUp ==
   /\ kpc = "cancelled" /\ gpc # "closed"
-  /\ kpc' = "returned" /\ killReports' = killReports + 1
+  /\ kpc' = "returned" /\ killReports' = killReports + 1 /\ abandoned' = TRUE
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, wpc, ws,
                  notices, lostNotices, opc, outDone, natural>>
 
 WatchWake ==
   /\ wpc = "wait" /\ gpc = "closed"
-  /\ wpc' = IF killedFlag \/ exitErr = "intr" THEN "end" ELSE "woke"
+  /\ wpc' = IF killedFlag \/ abandoned \/ exitErr = "intr" THEN "end" ELSE "woke"
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, ws,
-                 notices, lostNotices, killReports, opc, outDone, natural>>
+                 notices, lostNotices, killReports, opc, outDone, natural, abandoned>>
 
 WatchNotify ==
   /\ wpc = "woke"
@@ -107,13 +119,13 @@ WatchNotify ==
        THEN notices' = notices + 1 /\ UNCHANGED lostNotices
        ELSE lostNotices' = lostNotices + 1 /\ UNCHANGED notices
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, ws,
-                 killReports, opc, outDone, natural>>
+                 killReports, opc, outDone, natural, abandoned>>
 
 OutputStart ==
   /\ opc = "idle" /\ inMgr
   /\ opc' = "waiting"
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, wpc, ws,
-                 notices, lostNotices, killReports, outDone, natural>>
+                 notices, lostNotices, killReports, outDone, natural, abandoned>>
 
 \* WaitContext returns on done or on the tool ctx being cancelled.
 OutputReturn ==
@@ -122,14 +134,14 @@ OutputReturn ==
      \/ outDone' = FALSE   \* ctx.Done() of the calling turn
   /\ opc' = "returned"
   /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, wpc, ws,
-                 notices, lostNotices, killReports, natural>>
+                 notices, lostNotices, killReports, natural, abandoned>>
 
 WsDown == ws = "up" /\ ws' = "down" /\ UNCHANGED <<gpc, exitErr, ctxCancel,
-  killedFlag, inMgr, kpc, wpc, notices, lostNotices, killReports, opc, outDone, natural>>
+  killedFlag, inMgr, kpc, wpc, notices, lostNotices, killReports, opc, outDone, natural, abandoned>>
 WsUp == ws = "down" /\ ws' = "up" /\ UNCHANGED <<gpc, exitErr, ctxCancel,
-  killedFlag, inMgr, kpc, wpc, notices, lostNotices, killReports, opc, outDone, natural>>
+  killedFlag, inMgr, kpc, wpc, notices, lostNotices, killReports, opc, outDone, natural, abandoned>>
 
-Next == ExecReturns \/ RecordAndClose \/ KillTake \/ KillCancel \/ KillReturn
+Next == ExecReturns \/ RecordAndClose \/ KillTake \/ KillAlreadyDone \/ KillCancel \/ KillReturn
         \/ KillGiveUp \/ WatchWake \/ WatchNotify \/ OutputStart
         \/ OutputReturn \/ WsDown \/ WsUp
 

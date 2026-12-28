@@ -48,9 +48,13 @@ func NewJobKillTool() fantasy.AgentTool {
 				Description: bgShell.Description,
 			}
 
-			err := bgManager.Kill(params.ShellID)
+			killed, err := bgManager.KillJob(params.ShellID)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
+			}
+			if !killed {
+				result := fmt.Sprintf("Background shell %s had already finished; its completion is reported separately", params.ShellID)
+				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(result), metadata), nil
 			}
 
 			result := fmt.Sprintf("Background shell %s terminated successfully", params.ShellID)
