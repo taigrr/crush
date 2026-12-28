@@ -116,9 +116,9 @@ func TestGitSyncBootstrapsAndUpdatesPeer(t *testing.T) {
 	dstBase := filepath.Join(dstHome, "code")
 
 	src, _ := newTestBackend(t)
-	src.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "src.jsonl"))
+	src.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "src.jsonl")))
 	dst, _ := newTestBackend(t)
-	dst.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "dst.jsonl"))
+	dst.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "dst.jsonl")))
 	dst.SetClusterBridge(&gitPeerBridge{id: gitNodeB, peerID: gitNodeA})
 
 	repo := filepath.Join(srcBase, "proj")
@@ -130,7 +130,7 @@ func TestGitSyncBootstrapsAndUpdatesPeer(t *testing.T) {
 	gitOut(t, repo, "add", ".")
 	gitOut(t, repo, "commit", "-qm", "init")
 	for _, r := range []string{repo, plain} {
-		require.NoError(t, src.registry.Add(registry.Entry{Root: r, DataDir: filepath.Join(r, ".crush")}))
+		require.NoError(t, src.reg().Add(registry.Entry{Root: r, DataDir: filepath.Join(r, ".crush")}))
 	}
 
 	// Session replication may already have created the skeleton.
@@ -148,7 +148,7 @@ func TestGitSyncBootstrapsAndUpdatesPeer(t *testing.T) {
 	require.Equal(t, gitOut(t, repo, "rev-parse", "main"), gitOut(t, mirror, "rev-parse", "main"))
 	require.Equal(t, gitOut(t, repo, "rev-parse", "main"), gitOut(t, mirror, "rev-parse", "refs/remotes/crush-"+gitNodeA+"/main"))
 	require.NoDirExists(t, filepath.Join(dstBase, "notes"), "plain folders are never synced")
-	entries, err = dst.registry.List()
+	entries, err = dst.reg().List()
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 
@@ -172,7 +172,7 @@ func TestGitSyncBootstrapsAndUpdatesPeer(t *testing.T) {
 func TestGitSyncReceiveRefusesNonRepo(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl")))
 	b.SetClusterBridge(&gitPeerBridge{id: gitNodeB})
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "file"), []byte("x"), 0o644))
@@ -193,9 +193,9 @@ func TestGitSyncDestRootMapsHome(t *testing.T) {
 	orig := transferHome
 	t.Cleanup(func() { transferHome = orig })
 	transferHome = func() string { return "/home/me" }
-	require.Equal(t, "/home/me/code/proj", gitSyncDestRoot("/Users/me/code/proj", "code/proj"))
-	require.Equal(t, "/srv/proj", gitSyncDestRoot("/srv/proj", ""))
-	require.Equal(t, "/srv/proj", gitSyncDestRoot("/srv/proj", "../../etc"), "escaping home falls back to the absolute root")
+	require.Equal(t, filepath.FromSlash("/home/me/code/proj"), gitSyncDestRoot("/Users/me/code/proj", "code/proj"))
+	require.Equal(t, filepath.FromSlash("/srv/proj"), gitSyncDestRoot("/srv/proj", ""))
+	require.Equal(t, filepath.FromSlash("/srv/proj"), gitSyncDestRoot("/srv/proj", "../../etc"), "escaping home falls back to the absolute root")
 }
 
 func TestGitSyncRefusesRootsOutsideHome(t *testing.T) {
@@ -207,7 +207,7 @@ func TestGitSyncRefusesRootsOutsideHome(t *testing.T) {
 	t.Cleanup(func() { transferHome = orig })
 
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl")))
 	b.SetClusterBridge(&gitPeerBridge{id: gitNodeB})
 
 	outside, err := filepath.EvalSymlinks(t.TempDir())
@@ -266,9 +266,9 @@ func TestGitSyncRecoversFromLostState(t *testing.T) {
 	t.Cleanup(func() { transferHome = orig })
 
 	src, _ := newTestBackend(t)
-	src.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "src.jsonl"))
+	src.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "src.jsonl")))
 	dst, _ := newTestBackend(t)
-	dst.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "dst.jsonl"))
+	dst.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "dst.jsonl")))
 	dst.SetClusterBridge(&gitPeerBridge{id: gitNodeB, peerID: gitNodeA})
 	bridge := &gitPeerBridge{id: gitNodeA, peerID: gitNodeB, peer: dst, srcHome: srcHome, dstHome: dstHome}
 	src.SetClusterBridge(bridge)
@@ -279,7 +279,7 @@ func TestGitSyncRecoversFromLostState(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "f"), []byte("1"), 0o644))
 	gitOut(t, repo, "add", ".")
 	gitOut(t, repo, "commit", "-qm", "one")
-	require.NoError(t, src.registry.Add(registry.Entry{Root: repo, DataDir: filepath.Join(repo, ".crush")}))
+	require.NoError(t, src.reg().Add(registry.Entry{Root: repo, DataDir: filepath.Join(repo, ".crush")}))
 	mirror := filepath.Join(dstHome, "code", "proj")
 	// Session replication mirrors the workspace skeleton first.
 	require.NoError(t, os.MkdirAll(filepath.Join(mirror, ".crush"), 0o755))
@@ -353,14 +353,14 @@ func TestGitSyncDoesNotResendRefusedVersion(t *testing.T) {
 	t.Cleanup(func() { transferHome = orig })
 
 	b, _ := newTestBackend(t)
-	b.registry = registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl"))
+	b.registryPtr.Store(registry.NewWithPath(filepath.Join(t.TempDir(), "r.jsonl")))
 	repo := filepath.Join(home, "code", "proj")
 	require.NoError(t, os.MkdirAll(repo, 0o755))
 	gitOut(t, repo, "init", "-q", "-b", "main")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "f"), []byte("1"), 0o644))
 	gitOut(t, repo, "add", ".")
 	gitOut(t, repo, "commit", "-qm", "one")
-	require.NoError(t, b.registry.Add(registry.Entry{Root: repo, DataDir: filepath.Join(repo, ".crush")}))
+	require.NoError(t, b.reg().Add(registry.Entry{Root: repo, DataDir: filepath.Join(repo, ".crush")}))
 
 	cb := &countingBridge{gitPeerBridge: &gitPeerBridge{id: gitNodeA, peerID: gitNodeB}}
 	s := newGitSyncer()
