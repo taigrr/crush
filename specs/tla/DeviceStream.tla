@@ -48,8 +48,11 @@ Keep(r) == IF Cardinality(r) > Ring
 EndWith(r) == /\ reason' = IF reason = "" THEN r ELSE reason
               /\ ctxDone' = TRUE
 
+\* waitCredit window: credit capped at the ring size (DEV-1 fix).
+Window == IF credit < Ring THEN credit ELSE Ring
+
 Emit == /\ phase = "loop" /\ reason = "" /\ ~ctxDone
-        /\ sent < MaxSeq /\ sent - acked < credit
+        /\ sent < MaxSeq /\ sent - acked < Window
         /\ ring' = Keep(ring \cup {sent})
         /\ pub' = Append(pub, <<"ev", sent>>)
         /\ sent' = sent + 1
@@ -79,7 +82,7 @@ Heartbeat == /\ ~ctxDone
 WatchEnd == /\ ~ctxDone /\ EndWith("idle")
             /\ UNCHANGED <<sent, acked, credit, ring, phase, pub, replay>>
 
-CreditTimeout == /\ phase = "loop" /\ sent - acked >= credit /\ reason = ""
+CreditTimeout == /\ phase = "loop" /\ sent - acked >= Window /\ reason = ""
                  /\ EndWith("credit")
                  /\ UNCHANGED <<sent, acked, credit, ring, phase, pub, replay>>
 

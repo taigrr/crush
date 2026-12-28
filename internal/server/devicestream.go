@@ -602,6 +602,16 @@ func (s *deviceStream) finish(w *streamWriter) {
 	_ = s.b.nc.Flush()
 }
 
+// windowLocked is how many frames may be unacknowledged: the credit,
+// but never more than the resume buffer holds, so a device can always
+// resume from its last ack. Callers hold s.mu.
+func (s *deviceStream) windowLocked() int64 {
+	if s.tune.ring > 0 {
+		return min(s.credit, int64(s.tune.ring))
+	}
+	return s.credit
+}
+
 // waitCredit blocks while the device has too many unacknowledged frames,
 // ending the stream after tune.blocked.
 func (s *deviceStream) waitCredit(ctx context.Context) bool {
@@ -614,7 +624,7 @@ func (s *deviceStream) waitCredit(ctx context.Context) bool {
 	})
 	defer timer.Stop()
 	s.mu.Lock()
-	for s.sent-s.acked >= s.credit && s.reason == "" {
+	for s.sent-s.acked >= s.windowLocked() && s.reason == "" {
 		if ctx.Err() != nil {
 			s.mu.Unlock()
 			return false
