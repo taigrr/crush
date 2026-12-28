@@ -73,3 +73,39 @@ func TestRefreshOAuthToken_ConcurrentRotatingRefresh(t *testing.T) {
 	got, _ := store.Config().Providers.Get("openai")
 	require.Equal(t, "fresh", got.APIKey)
 }
+
+// TestRefreshOAuthToken_KeepsConcurrentProviderEdit reproduces CFG-2:
+// applyToken used to write back the provider config snapshot taken when
+// the refresh started, discarding edits made while the exchange ran.
+func TestRefreshOAuthToken_KeepsConcurrentProviderEdit(t *testing.T) {
+	t.Parallel()
+
+	started, resume := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-resume
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"fresh","refresh_token":"refresh-2","expires_in":3600}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	old := chatGPTToken("old")
+	old.ExpiresAt = time.Now().Add(-time.Minute).Unix()
+	old.Client.TokenURL = srv.URL
+	store, _ := chatGPTStore(t,
+		`{"providers":{"openai":{"oauth":{"access_token":"old","refresh_token":"refresh-1"}}}}`,
+		ProviderConfig{APIKey: "old", OAuthToken: old, Name: "before"})
+
+	done := make(chan error, 1)
+	go func() { done <- store.RefreshOAuthToken(t.Context(), ScopeGlobal, "openai") }()
+	<-started
+	edited, _ := store.Config().Providers.Get("openai")
+	edited.Name = "edited"
+	store.Config().Providers.Set("openai", edited)
+	close(resume)
+	require.NoError(t, <-done)
+
+	got, _ := store.Config().Providers.Get("openai")
+	require.Equal(t, "fresh", got.APIKey)
+	require.Equal(t, "edited", got.Name, "the refresh must not revert a concurrent provider edit")
+}

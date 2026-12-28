@@ -585,19 +585,26 @@ func oauthTokenFields(providerID string, token *oauth.Token) map[string]any {
 }
 
 // applyToken updates the in-memory provider config with the given token.
-func (s *ConfigStore) applyToken(providerConfig ProviderConfig, token *oauth.Token, providerID string) error {
-	providerConfig.OAuthToken = token
-	providerConfig.APIKey = token.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
-		providerConfig.SetupGitHubCopilot()
-	}
-	if providerID == string(catwalk.InferenceProviderGrok) {
-		providerConfig.SetupGrok()
-	}
-	if providerID == string(catwalk.InferenceProviderOpenAI) {
-		providerConfig.SetupChatGPT()
-	}
-	s.Config().Providers.Set(providerID, providerConfig)
+// It applies the token to the provider's current config, not the snapshot
+// the refresh started from, so edits made during the exchange survive.
+// The snapshot is used only if the provider has since disappeared.
+func (s *ConfigStore) applyToken(snapshot ProviderConfig, token *oauth.Token, providerID string) error {
+	s.Config().Providers.Update(providerID, func(current ProviderConfig, present bool) (ProviderConfig, bool) {
+		if !present {
+			current = snapshot
+		}
+		current.OAuthToken = token
+		current.APIKey = token.AccessToken
+		switch providerID {
+		case string(catwalk.InferenceProviderCopilot):
+			current.SetupGitHubCopilot()
+		case string(catwalk.InferenceProviderGrok):
+			current.SetupGrok()
+		case string(catwalk.InferenceProviderOpenAI):
+			current.SetupChatGPT()
+		}
+		return current, true
+	})
 	return nil
 }
 
