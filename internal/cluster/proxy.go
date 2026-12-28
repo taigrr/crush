@@ -24,7 +24,27 @@ func (n *Node) SetAPIHandler(h http.Handler) {
 	n.api = h
 }
 
-func (n *Node) handleAPI(w http.ResponseWriter, r *http.Request, _ Member) {
+// callerKey carries the verified calling member on a proxied request.
+type callerKey struct{}
+
+// CallerMember returns the cluster member whose mutual-TLS certificate
+// authenticated the proxied request carrying ctx. It is only set for
+// requests that arrived through the cluster API proxy, after the
+// certificate was verified against the cluster CA and its public key
+// matched the stored member row for its node ID; local requests have
+// none.
+func CallerMember(ctx context.Context) (Member, bool) {
+	m, ok := ctx.Value(callerKey{}).(Member)
+	return m, ok && m.NodeID != ""
+}
+
+// WithCallerMember returns ctx marked as proxied from m. It exists for
+// tests; production requests get it from the API proxy.
+func WithCallerMember(ctx context.Context, m Member) context.Context {
+	return context.WithValue(ctx, callerKey{}, m)
+}
+
+func (n *Node) handleAPI(w http.ResponseWriter, r *http.Request, from Member) {
 	n.apiMu.Lock()
 	h := n.api
 	n.apiMu.Unlock()
@@ -32,6 +52,7 @@ func (n *Node) handleAPI(w http.ResponseWriter, r *http.Request, _ Member) {
 		writeErr(w, http.StatusNotImplemented, errors.New("this node does not expose its API"))
 		return
 	}
+	r = r.WithContext(WithCallerMember(r.Context(), from))
 	http.StripPrefix(apiPrefix, h).ServeHTTP(w, r)
 }
 
@@ -42,7 +63,7 @@ func (n *Node) handleAPI(w http.ResponseWriter, r *http.Request, _ Member) {
 func (n *Node) ResolveEndpoint(ctx context.Context, m Member) (string, error) {
 	candidates := memberDialCandidates(m)
 	if cached, ok := n.endpoints.get(m.NodeID); ok {
-		n.maybeReprobe(m, cached, candidates)
+		_ = n.maybeReprobe(m, cached, candidates)
 		return cached.addr, nil
 	}
 	return n.probeEndpoints(ctx, m, candidates)

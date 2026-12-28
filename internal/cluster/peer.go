@@ -136,3 +136,13 @@ func IsPeerStatus(err error) bool {
 	var se *statusError
 	return errors.As(err, &se)
 }
+
+// PeerStatusCode returns the HTTP status of a peer's non-2xx response,
+// or 0 when err is not one.
+func PeerStatusCode(err error) int {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.Status
+	}
+	return 0
+}

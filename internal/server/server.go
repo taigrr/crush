@@ -286,6 +286,7 @@ func (s *Server) installHandler() {
 	s.installTransferRoutes(mux)
 	s.installDebugRoutes(mux)
 	s.installReplicationRoutes(mux)
+	s.installGitSyncRoutes(mux)
 	mux.Handle("/v1/docs/", swaggerui.Handler("/v1/docs/"))
 	s.mux = mux.ServeMux
 	s.routes = mux.patterns

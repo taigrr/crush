@@ -47,8 +47,12 @@ type Node struct {
 	api   http.Handler
 
 	endpoints endpointCache
-	proxyOnce sync.Once
-	proxyRT   http.RoundTripper
+	// probeHook, when set (tests only), replaces network RTT probes;
+	// probeRounds numbers the probe rounds it sees.
+	probeHook   atomic.Pointer[probeFunc]
+	probeRounds atomic.Uint64
+	proxyOnce   sync.Once
+	proxyRT     http.RoundTripper
 
 	// peerClient is the shared client for cluster RPCs, rebuilt when the
 	// trust generation (cluster and key version) changes.

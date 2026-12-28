@@ -3,6 +3,8 @@ package cluster
 import (
 	"context"
 	"net"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,6 +88,55 @@ func slowProxy(t *testing.T, target string, delay time.Duration) string {
 	return ln.Addr().String()
 }
 
+// fixedRTT makes n's endpoint probes report rtts[addr] after a real
+// handshake (which still verifies the peer's identity); an address not
+// in rtts reports its real RTT. Within one probe round, answers arrive
+// in RTT order: a probe waits only for the faster candidates of its own
+// round, so which candidates answer within the grace never depends on
+// how the scheduler orders the real handshakes. The hook is removed when
+// the test ends.
+func fixedRTT(t *testing.T, n *Node, rtts map[string]time.Duration) {
+	var (
+		mu   sync.Mutex
+		cond = sync.NewCond(&mu)
+		// done tracks finished probes per round.
+		done = map[uint64]map[string]bool{}
+	)
+	fn := probeFunc(func(ctx context.Context, m Member, c dialCandidate, round probeRound) (time.Duration, error) {
+		rtt, err := n.probeEndpoint(ctx, m, c)
+		fixed, ok := rtts[c.addr]
+		if !ok {
+			return rtt, err
+		}
+		id := round.id
+		stop := context.AfterFunc(ctx, func() {
+			mu.Lock()
+			defer mu.Unlock()
+			cond.Broadcast()
+		})
+		defer stop()
+		mu.Lock()
+		if done[id] == nil {
+			done[id] = map[string]bool{}
+		}
+		for ctx.Err() == nil && slices.ContainsFunc(round.candidates, func(o dialCandidate) bool {
+			other, ok := rtts[o.addr]
+			return ok && other < fixed && !done[id][o.addr]
+		}) {
+			cond.Wait()
+		}
+		done[id][c.addr] = true
+		cond.Broadcast()
+		mu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		return fixed, nil
+	})
+	n.probeHook.Store(&fn)
+	t.Cleanup(func() { n.probeHook.Store(nil) })
+}
+
 func TestResolveEndpointPicksFastest(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -103,7 +154,11 @@ func TestResolveEndpointPicksFastest(t *testing.T) {
 	bm, ok := mustSnapshot(t, a).Member(b.Identity().ID)
 	require.True(t, ok)
 	direct := bm.Endpoints[0].Addr
-	slow := slowProxy(t, direct, 40*time.Millisecond)
+	// A second path to the same node. Its handshake is real, so identity
+	// is still checked, but its RTT is fixed: comparing two real paths
+	// races on scheduler noise, especially under -race.
+	slow := slowProxy(t, direct, 0)
+	fixedRTT(t, a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
 
 	// Whatever order or kind, the faster path wins.
 	for _, order := range [][]dialCandidate{{{addr: slow}, {addr: direct}}, {{addr: direct}, {addr: slow}}} {
@@ -113,11 +168,9 @@ func TestResolveEndpointPicksFastest(t *testing.T) {
 		require.Equal(t, direct, got)
 	}
 
-	// A working endpoint is kept over an equally fast one.
-	a.endpoints.set(bm.NodeID, endpointEntry{addr: slow, measured: time.Now()})
-	got, err := a.probeEndpoints(ctx, bm, []dialCandidate{{addr: slowProxy(t, direct, 40*time.Millisecond)}, {addr: slow}})
-	require.NoError(t, err)
-	require.Equal(t, slow, got)
+	// Keeping a working endpoint over an equally fast one is a pure
+	// decision on measured RTTs; see TestPickEndpoint. Measuring two
+	// equally slow real paths here would race on scheduler noise.
 
 	// Every candidate must prove it is the member: an address reaching
 	// another node (B, while dialing C) is rejected.
@@ -126,7 +179,7 @@ func TestResolveEndpointPicksFastest(t *testing.T) {
 	_, err = a.probeEndpoint(ctx, cm, dialCandidate{addr: direct})
 	require.ErrorIs(t, err, errWrongPeer)
 	a.forgetEndpoint(cm.NodeID)
-	got, err = a.probeEndpoints(ctx, cm, []dialCandidate{{addr: direct}, {addr: cm.Endpoints[0].Addr}})
+	got, err := a.probeEndpoints(ctx, cm, []dialCandidate{{addr: direct}, {addr: cm.Endpoints[0].Addr}})
 	require.NoError(t, err)
 	require.Equal(t, cm.Endpoints[0].Addr, got)
 
@@ -178,14 +231,14 @@ func TestResolveEndpointReprobesInBackground(t *testing.T) {
 
 	// Joined over a slow tunnel; a faster path to the same node becomes
 	// reachable later (back on the home network).
-	slow := slowProxy(t, direct, 40*time.Millisecond)
+	slow := slowProxy(t, direct, 0)
+	fixedRTT(t, a, map[string]time.Duration{slow: 40 * time.Millisecond, direct: time.Millisecond})
 	candidates := []dialCandidate{{addr: slow}, {addr: direct}}
 	fresh := endpointEntry{addr: slow, measured: time.Now(), key: candidatesKey(candidates)}
 	a.endpoints.set(bm.NodeID, fresh)
 
 	// Recently measured over the same candidates: nothing to do.
-	a.maybeReprobe(bm, fresh, candidates)
-	time.Sleep(100 * time.Millisecond)
+	require.Nil(t, a.maybeReprobe(bm, fresh, candidates))
 	e, _ := a.endpoints.get(bm.NodeID)
 	require.Equal(t, slow, e.addr)
 
@@ -194,11 +247,16 @@ func TestResolveEndpointReprobesInBackground(t *testing.T) {
 	stale := fresh
 	stale.measured = time.Now().Add(-2 * peerReprobeInterval)
 	a.endpoints.set(bm.NodeID, stale)
-	a.maybeReprobe(bm, stale, candidates)
-	require.Eventually(t, func() bool {
-		e, ok := a.endpoints.get(bm.NodeID)
-		return ok && e.addr == direct
-	}, 5*time.Second, 10*time.Millisecond)
+	done := a.maybeReprobe(bm, stale, candidates)
+	require.NotNil(t, done)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("re-measurement did not finish")
+	}
+	e, ok = a.endpoints.get(bm.NodeID)
+	require.True(t, ok)
+	require.Equal(t, direct, e.addr)
 
 	// A changed candidate set is due right away.
 	require.True(t, fresh.reprobeDue(candidatesKey([]dialCandidate{{addr: slow}}), time.Now()))
@@ -215,4 +273,27 @@ func TestPeerHTTPClientSharedPerTrustGeneration(t *testing.T) {
 	_, _, err = a.RotateKey(t.Context())
 	require.NoError(t, err)
 	require.NotSame(t, first, a.httpClient(), "a key rotation rebuilds the client")
+}
+
+func TestPickEndpoint(t *testing.T) {
+	t.Parallel()
+	ms := time.Millisecond
+	cands := []dialCandidate{{addr: "a"}, {addr: "b"}, {addr: "c"}}
+	all := []bool{true, true, true}
+	for _, tc := range []struct {
+		name   string
+		ok     []bool
+		rtts   []time.Duration
+		cached string
+		want   int
+	}{
+		{"fastest wins without a cache", all, []time.Duration{90 * ms, 10 * ms, 50 * ms}, "", 1},
+		{"cached kept when similar", all, []time.Duration{40 * ms, 42 * ms, 90 * ms}, "b", 1},
+		{"cached left when clearly slower", all, []time.Duration{5 * ms, 200 * ms, 90 * ms}, "b", 0},
+		{"cached ignored when it did not answer", []bool{true, false, true}, []time.Duration{40 * ms, 0, 90 * ms}, "b", 0},
+		{"unknown cached address ignored", all, []time.Duration{40 * ms, 30 * ms, 90 * ms}, "z", 1},
+		{"unanswered candidates never win", []bool{false, true, false}, []time.Duration{0, 70 * ms, 0}, "", 1},
+	} {
+		require.Equal(t, tc.want, pickEndpoint(cands, tc.ok, tc.rtts, tc.cached), tc.name)
+	}
 }

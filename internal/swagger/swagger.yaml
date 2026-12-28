@@ -3493,6 +3493,24 @@ paths:
       tags:
       - events
       x-crush-scope: sessions:read
+  /gitsync/send:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Receive a branch update
+      tags:
+      - gitsync
+      x-crush-scope: never
+  /gitsync/summary:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Summarize synced branches
+      tags:
+      - gitsync
+      x-crush-scope: never
   /health:
     get:
       responses:
