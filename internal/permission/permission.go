@@ -272,14 +272,14 @@ func (s *permissionService) sessionLock(sessionID string) *sync.Mutex {
 // All three public resolution methods (Grant, GrantPersistent, Deny)
 // route through this helper so multi-subscriber UIs can race safely:
 // the first caller wins, the rest become no-ops.
-func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func()) bool {
+func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func(stored PermissionRequest)) bool {
 	p, ok := s.pendingRequests.Take(permission.ID)
 	if !ok {
 		return false
 	}
 
 	if onResolve != nil {
-		onResolve()
+		onResolve(p.req)
 	}
 
 	// Build the notification from the STORED request so routing
@@ -325,12 +325,14 @@ func (s *permissionService) GrantPersistent(permission PermissionRequest) bool {
 	// pending-request race. Otherwise a losing GrantPersistent that
 	// lost to a Deny would still leave an auto-approve entry behind,
 	// silently flipping later denied calls to allowed.
-	return s.resolve(permission, true, false, func() {
+	// The key is built from the stored, server-minted request so a client
+	// cannot widen the grant by supplying different routing fields.
+	return s.resolve(permission, true, false, func(stored PermissionRequest) {
 		s.sessionPermissions.Set(PermissionKey{
-			SessionID: permission.SessionID,
-			ToolName:  permission.ToolName,
-			Action:    permission.Action,
-			Path:      permission.Path,
+			SessionID: stored.SessionID,
+			ToolName:  stored.ToolName,
+			Action:    stored.Action,
+			Path:      stored.Path,
 		}, true)
 	})
 }

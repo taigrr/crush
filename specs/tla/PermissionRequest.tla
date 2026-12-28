@@ -13,7 +13,7 @@
 (*                 GrantPermission (backend/permission.go:15-42) -> resolve *)
 (*                 (permission.go:275-300). s = SessionID field supplied by *)
 (*                 the client; GrantPersistent keys the session grant on   *)
-(*                 the CALLER's fields (permission.go:329-334), not p.req. *)
+(*                 the STORED p.req (PERM-1 fix), not caller fields.   *)
 (*   Cancel(r)     the turn's ctx is cancelled (any time).                 *)
 (*   WaitRecv(r)   select case granted := <-respCh  permission.go:458-459   *)
 (*   WaitCtx(r)    select case <-ctx.Done(): resolve(deny), return err     *)
@@ -80,7 +80,7 @@ Answer(r, k, s) ==
   /\ pc[r] = "pending" /\ resolved[r] = "none"
   /\ resolved' = [resolved EXCEPT ![r] = k]
   /\ ch' = [ch EXCEPT ![r] = IF k = "deny" THEN "false" ELSE "true"]
-  /\ grants' = IF k = "persist" THEN grants \cup {s} ELSE grants
+  /\ grants' = IF k = "persist" THEN grants \cup {Sess[r]} ELSE grants
   /\ UNCHANGED <<pc, cancelled, result, holder>>
 
 Cancel(r) == pc[r] # "done" /\ ~cancelled[r]
