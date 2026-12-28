@@ -2879,14 +2879,12 @@ definitions:
     type: object
   transfer.Plan:
     enum:
-    - git
     - fresh
     - overlay
     - backup
     - db-only
     type: string
     x-enum-varnames:
-    - PlanGit
     - PlanFresh
     - PlanOverlay
     - PlanBackup
