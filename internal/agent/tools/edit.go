@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/taigrr/crush/internal/checkpoint"
 	"github.com/taigrr/crush/internal/diff"
 	"github.com/taigrr/crush/internal/filepathext"
 	"github.com/taigrr/crush/internal/filetracker"
@@ -165,7 +166,7 @@ func createNewFile(edit editContext, filePath, content string, call fantasy.Tool
 		return resp, nil
 	}
 
-	err = os.WriteFile(filePath, []byte(content), 0o644)
+	err = checkpoint.WriteFile(filePath, []byte(content), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}
@@ -270,7 +271,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		newContent, _ = fsext.ToWindowsLineEndings(newContent)
 	}
 
-	err = os.WriteFile(filePath, []byte(newContent), 0o644)
+	err = checkpoint.WriteFile(filePath, []byte(newContent), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}
@@ -404,7 +405,7 @@ func replaceWith(edit editContext, filePath string, call fantasy.ToolCall, apply
 		newContent, _ = fsext.ToWindowsLineEndings(newContent)
 	}
 
-	err = os.WriteFile(filePath, []byte(newContent), 0o644)
+	err = checkpoint.WriteFile(filePath, []byte(newContent), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}
