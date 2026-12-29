@@ -80,17 +80,13 @@ EndTurn ==
             /\ staleRan' = (staleRan \/ Head(queue).preCancel)
   /\ UNCHANGED <<folded, sent, canceled>>
 
-\* session tool cancel: stops the active turn only.
+\* session tool cancel. SW-5 fix: HandleSessionControl calls ClearQueue
+\* before Cancel, so queued prompts are dropped with the active turn.
 Cancel ==
   /\ turn # "none" /\ ~canceled
   /\ canceled' = TRUE
-  /\ LET marked == [i \in 1..Len(queue) |-> [queue[i] EXCEPT !.preCancel = TRUE]]
-     IN IF queue = << >>
-          THEN /\ turn' = "none" /\ queue' = queue /\ UNCHANGED staleRan
-          ELSE /\ turn' = Head(queue).pol
-               /\ queue' = Tail(marked)
-               /\ staleRan' = TRUE
-  /\ UNCHANGED <<folded, sent>>
+  /\ turn' = "none" /\ queue' = << >>
+  /\ UNCHANGED <<folded, sent, staleRan>>
 
 Next ==
   \/ \E p \in TurnPols : StartTurn(p)

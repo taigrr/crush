@@ -132,6 +132,10 @@ func (b *Backend) HandleSessionControl(ctx context.Context, req SessionControlRe
 	canceled := false
 	if cancel && ws.AgentCoordinator != nil {
 		canceled = ws.AgentCoordinator.IsSessionBusy(sess.ID) || ws.AgentCoordinator.QueuedPrompts(sess.ID) > 0
+		// Drop queued prompts first so the cancel cannot hand the
+		// session straight to a stale follow-up, as documented for the
+		// session tool's cancel action.
+		ws.AgentCoordinator.ClearQueue(sess.ID)
 		ws.AgentCoordinator.Cancel(sess.ID)
 		if canceled {
 			_ = waitIdle(ctx, ws, sess.ID, 3*time.Second)
