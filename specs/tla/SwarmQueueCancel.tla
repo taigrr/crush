@@ -62,7 +62,8 @@ Arrive(m, pol) ==
 
 Step ==
   /\ turn # "none"
-  /\ LET match(q) == q.pol = turn
+  \* SW-4 fix: isQueueModeSwarm keeps queue-mode swarm calls queued.
+  /\ LET match(q) == q.pol = turn /\ q.mode = "btw"
          idx == {i \in 1..Len(queue) : match(queue[i])}
      IN /\ idx # {}
         /\ folded' = folded \cup
