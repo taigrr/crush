@@ -221,9 +221,9 @@ type permissionService struct {
 	// race a concurrent Request about to lock it. This matches the
 	// existing per-session maps here (sessionPermissions,
 	// sessionPolicies), is bounded by the total number of sessions,
-	// and each entry is a tiny *sync.Mutex, so the footprint is
+	// and each entry is a tiny channel, so the footprint is
 	// negligible.
-	perSessionMu *csync.Map[string, *sync.Mutex]
+	perSessionMu *csync.Map[string, chan struct{}]
 	// perSessionMuCreate serializes creation of per-session mutexes so
 	// two concurrent Request calls for the same session cannot create
 	// (and then lock) two different mutex instances — which would defeat
@@ -246,16 +246,18 @@ type pendingPermission struct {
 	respCh chan bool
 }
 
-// sessionLock returns the mutex guarding requests for a session,
-// creating it on first use. Creation is serialized by perSessionMuCreate
-// so every caller for a given session observes the same mutex instance.
-func (s *permissionService) sessionLock(sessionID string) *sync.Mutex {
+// sessionLock returns the 1-slot semaphore guarding requests for a
+// session; a channel rather than a sync.Mutex so acquisition can be
+// abandoned when the turn's ctx is cancelled (PERM-3). It is created on first use; creation is serialized by
+// perSessionMuCreate so every caller for a session observes the same
+// instance.
+func (s *permissionService) sessionLock(sessionID string) chan struct{} {
 	s.perSessionMuCreate.Lock()
 	defer s.perSessionMuCreate.Unlock()
 	if mu, ok := s.perSessionMu.Get(sessionID); ok {
 		return mu
 	}
-	mu := &sync.Mutex{}
+	mu := make(chan struct{}, 1)
 	s.perSessionMu.Set(sessionID, mu)
 	return mu
 }
@@ -388,8 +390,12 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// proceed concurrently so a background session's prompt never blocks
 	// behind another session's in-flight request.
 	mu := s.sessionLock(opts.SessionID)
-	mu.Lock()
-	defer mu.Unlock()
+	select {
+	case mu <- struct{}{}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	defer func() { <-mu }()
 
 	// tell the UI that a permission was requested
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
@@ -540,7 +546,7 @@ func NewPermissionService(workingDir string, skip bool, allowedTools []string) S
 		sessionPolicies:    make(map[string]SessionPolicy),
 		allowedTools:       allowedTools,
 		pendingRequests:    csync.NewMap[string, pendingPermission](),
-		perSessionMu:       csync.NewMap[string, *sync.Mutex](),
+		perSessionMu:       csync.NewMap[string, chan struct{}](),
 	}
 	svc.skip.Store(skip)
 	return svc
