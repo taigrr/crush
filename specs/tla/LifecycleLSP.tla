@@ -64,20 +64,20 @@ NewClient(p) == pc[p] = "new" /\ next <= MaxClients
   /\ pc' = [pc EXCEPT ![p] = "check3"]
   /\ UNCHANGED <<mapc, rpc, rc>>
 
-Check3(p) == pc[p] = "check3"
-  /\ alive' = (IF InMapAccepted THEN [alive EXCEPT ![mine[p]] = FALSE] ELSE alive)
-  /\ pc' = [pc EXCEPT ![p] = IF InMapAccepted THEN "done" ELSE "set"]
+\* Fixed (LSP-1): the check, StateStarting, and the map store happen in one
+\* csync.Map.Update (manager.go launch), so Check3/SetMap/MarkStart are atomic.
+Check3Lose(p) == pc[p] = "check3" /\ InMapAccepted
+  /\ alive' = [alive EXCEPT ![mine[p]] = FALSE]
+  /\ pc' = [pc EXCEPT ![p] = "done"]
   /\ UNCHANGED <<mapc, cstate, next, mine, rpc, rc>>
 
-SetMap(p) == pc[p] = "set"
+Check3Win(p) == pc[p] = "check3" /\ ~InMapAccepted
   /\ mapc' = mine[p]
-  /\ pc' = [pc EXCEPT ![p] = "mark"]
-  /\ UNCHANGED <<cstate, alive, next, mine, rpc, rc>>
-
-MarkStart(p) == pc[p] = "mark"
   /\ cstate' = [cstate EXCEPT ![mine[p]] = "Starting"]
   /\ pc' = [pc EXCEPT ![p] = "init"]
-  /\ UNCHANGED <<mapc, alive, next, mine, rpc, rc>>
+  /\ UNCHANGED <<alive, next, mine, rpc, rc>>
+
+Check3(p) == Check3Lose(p) \/ Check3Win(p)
 
 InitOk(p) == pc[p] = "init"
   /\ pc' = [pc EXCEPT ![p] = "ready"]
@@ -114,8 +114,8 @@ RInit == rpc = "init"
   /\ UNCHANGED <<mapc, alive, next, pc, mine, rc>>
 
 Next ==
-  \/ \E p \in Procs : Check2(p) \/ NewClient(p) \/ Check3(p) \/ SetMap(p)
-        \/ MarkStart(p) \/ InitOk(p) \/ InitFail(p) \/ Ready(p)
+  \/ \E p \in Procs : Check2(p) \/ NewClient(p) \/ Check3(p)
+        \/ InitOk(p) \/ InitFail(p) \/ Ready(p)
   \/ RStart \/ RClose \/ RCreate \/ RInit
   \/ ((\A p \in Procs : pc[p] = "done") /\ rpc \in {"idle", "done"} /\ UNCHANGED vars)
 
@@ -133,7 +133,7 @@ AtMostOneLive ==
 NoLeakedClient ==
   \A c \in Clients : alive[c] =>
      \/ c = mapc
-     \/ \E p \in Procs : mine[p] = c /\ pc[p] \in {"check3", "set"}
+     \/ \E p \in Procs : mine[p] = c /\ pc[p] = "check3"
 
 (* A client in the map that a Starting/Ready state claims is running.     *)
 MapClientAlive == (mapc # NoClient /\ cstate[mapc] = "Ready") => alive[mapc]
