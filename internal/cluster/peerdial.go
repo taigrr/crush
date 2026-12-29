@@ -257,6 +257,12 @@ collect:
 		}
 	}
 	if !answered {
+		if err := ctx.Err(); err != nil {
+			// Probes still in flight when the deadline hit left no error
+			// of their own; report the timeout so callers can tell a hung
+			// member from an offline one.
+			errs = append(errs, err)
+		}
 		return "", fmt.Errorf("member %s unreachable: %w", m.Name, errors.Join(errs...))
 	}
 	cached := ""

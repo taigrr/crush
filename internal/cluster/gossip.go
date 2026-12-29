@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -252,8 +253,16 @@ func (n *Node) adoptPeerKey(reply rotateBody) {
 }
 
 // peerRejectedCert reports whether err is a TLS alert from the peer, as
-// sent when it does not trust this node's certificate.
+// sent when it does not trust this node's certificate. Under TLS 1.3 the
+// client finishes its handshake before the server rejects the
+// certificate, so the alert surfaces on the first HTTP/2 read, where the
+// transport replaces it with an unwrapped "client conn could not be
+// established" error; that is matched too. A false positive only costs
+// an idempotent key push.
 func peerRejectedCert(err error) bool {
 	var oe *net.OpError
-	return errors.As(err, &oe) && oe.Op == "remote error"
+	if errors.As(err, &oe) && oe.Op == "remote error" {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "http2: client conn could not be established")
 }

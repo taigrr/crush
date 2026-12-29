@@ -147,13 +147,40 @@ const peerCallTimeout = 8 * time.Second
 // never re-sent. Attempts that can be followed by another get their own
 // timeout.
 func (n *Node) callMember(ctx context.Context, m Member, method, path string, in, out any) error {
-	return n.callMemberWith(ctx, n.httpClient(), m, method, path, in, out)
+	_, err := n.callMemberAt(ctx, m, method, path, in, out)
+	return err
 }
 
-// callMemberWith is [Node.callMember] over the given client.
+// callMemberWith is [Node.callMember] over the given client. The probe
+// and endpoint cache dial with this node's current certificate, which a
+// member that missed a key rotation rejects; a caller-supplied client
+// (e.g. one presenting a previous-key certificate) therefore tries each
+// candidate directly, still verifying the answering node's identity.
 func (n *Node) callMemberWith(ctx context.Context, hc *http.Client, m Member, method, path string, in, out any) error {
-	_, err := n.callMemberAtWith(ctx, hc, m, method, path, in, out)
-	return err
+	candidates := memberDialCandidates(m)
+	if len(candidates) == 0 {
+		return fmt.Errorf("member %s has no known endpoints", m.Name)
+	}
+	var errs []error
+	for i, c := range candidates {
+		actx, cancel := ctx, context.CancelFunc(func() {})
+		if i < len(candidates)-1 {
+			actx, cancel = context.WithTimeout(ctx, peerCallTimeout)
+		}
+		_, err := n.callAs(actx, hc, c.addr, m.NodeID, method, path, in, out)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if IsPeerStatus(err) {
+			return fmt.Errorf("%s: %w", m.Name, err)
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", c.addr, err))
+		if ctx.Err() != nil || !notSent(err) {
+			break
+		}
+	}
+	return fmt.Errorf("member %s unreachable: %w", m.Name, errors.Join(errs...))
 }
 
 // callMemberAt is callMember that also returns the endpoint used for
