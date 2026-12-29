@@ -115,7 +115,7 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 		select {
 		case <-pollTick:
 			if !busy() {
-				return reconcileDenial(ctx, c, req, *held)
+				return settleHeld(ctx, c, req, *held)
 			}
 
 		case ev, ok := <-req.Events:
@@ -156,15 +156,18 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 			if out == nil {
 				continue
 			}
-			if followSession && busy() {
-				held, pollTick = out, poll.C
-				continue
+			if followSession {
+				if busy() {
+					held, pollTick = out, poll.C
+					continue
+				}
+				return settleHeld(ctx, c, req, *out)
 			}
 			return reconcileDenial(ctx, c, req, *out)
 
 		case <-deadline:
 			if held != nil && !busy() {
-				return reconcileDenial(ctx, c, req, *held)
+				return settleHeld(ctx, c, req, *held)
 			}
 			return Outcome{Status: StatusTimeout, Error: "timed out waiting for the run to finish"}
 
@@ -192,6 +195,34 @@ const idlePollInterval = 200 * time.Millisecond
 // history. The denial notification that marks a run as denied can be
 // missed when the watcher subscribed after it was sent, but the denied
 // tool result is always persisted.
+// settleHeld resolves a turn's outcome once the followed session is idle.
+// A later queued turn can end, and the session go idle, before that turn's
+// own RunComplete arrives: a turn releases its slot before it publishes.
+// Its assistant message is already final then, so when history holds an
+// assistant message after the held one, that later turn is the one to
+// report. A held message missing from history is not older than it
+// (history can lag the event), so it stands.
+func settleHeld(ctx context.Context, c WatchClient, req WatchRequest, held Outcome) Outcome {
+	if held.MessageID != "" && supersededInHistory(ctx, c, req, held.MessageID) {
+		return LastOutcome(ctx, c, req.WorkspaceID, req.SessionID)
+	}
+	return reconcileDenial(ctx, c, req, held)
+}
+
+// supersededInHistory reports whether the session history has an assistant
+// message after messageID.
+func supersededInHistory(ctx context.Context, c WatchClient, req WatchRequest, messageID string) bool {
+	msgs, err := c.ListMessages(ctx, req.WorkspaceID, req.SessionID)
+	if err != nil {
+		return false
+	}
+	idx := slices.IndexFunc(msgs, func(m proto.Message) bool { return m.ID == messageID })
+	if idx < 0 {
+		return false
+	}
+	return slices.ContainsFunc(msgs[idx+1:], func(m proto.Message) bool { return m.Role == proto.Assistant })
+}
+
 func reconcileDenial(ctx context.Context, c WatchClient, req WatchRequest, out Outcome) Outcome {
 	if out.Status != StatusCompleted {
 		return out
