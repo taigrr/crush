@@ -353,6 +353,10 @@ func (b *Backend) detachedScheduledJobs(ctx context.Context, active, done map[st
 // cluster node owns.
 var ErrSessionNotOwned = errors.New("session is owned by another cluster node")
 
+// ErrSessionMoving is returned for writes to a session while it is being
+// moved away from this node.
+var ErrSessionMoving = errors.New("session is being moved to another cluster node")
+
 // selfNodeID returns this node's cluster ID ("" when not clustered).
 func (b *Backend) selfNodeID() string {
 	if cb := b.clusterBridge(); cb != nil {

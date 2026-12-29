@@ -1954,7 +1954,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrVoiceBadRequest):
 		status = http.StatusBadRequest
-	case errors.Is(err, backend.ErrSessionNotOwned):
+	case errors.Is(err, backend.ErrSessionNotOwned), errors.Is(err, backend.ErrSessionMoving):
 		status = http.StatusConflict
 	case errors.Is(err, sql.ErrNoRows):
 		status = http.StatusNotFound
