@@ -53,3 +53,43 @@ func TestSnapshotNotTornByToolWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(a), string(b), "torn snapshot: a=%s b=%s", a, b)
 }
+
+// TestRestoreNotInterleavedWithToolWrite forces CKPT-3: a tool writes
+// a.txt after restore has written it but before restore returns. A restore
+// that reports success must leave the tree equal to the snapshot, so the
+// tool write has to wait until the restore is finished.
+// Not parallel: it sets the package-level afterRestoreHook.
+func TestRestoreNotInterleavedWithToolWrite(t *testing.T) {
+	dir := newProjectDir(t)
+	path := filepath.Join(dir, "a.txt")
+	require.NoError(t, os.WriteFile(path, []byte("snap"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("snap"), 0o644))
+	repo, err := InitRepo(dir, nil)
+	require.NoError(t, err)
+	hash, err := repo.CreateSnapshot("s")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte("later"), 0o644))
+
+	toolDone := make(chan struct{})
+	var wroteDuringRestore bool
+	afterRestoreHook = func(relPath string) {
+		if relPath != "a.txt" {
+			return
+		}
+		afterRestoreHook = nil
+		go func() {
+			defer close(toolDone)
+			require.NoError(t, WriteFile(path, []byte("tool"), 0o644))
+		}()
+		select {
+		case <-toolDone:
+			wroteDuringRestore = true
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() { afterRestoreHook = nil })
+
+	require.NoError(t, repo.RestoreSnapshot(hash, dir))
+	require.False(t, wroteDuringRestore, "tool write interleaved with a restore that reported success")
+	<-toolDone
+}

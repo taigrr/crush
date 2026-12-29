@@ -10,6 +10,10 @@ import (
 // ErrSnapshotsDisabled is returned when snapshots are not enabled.
 var ErrSnapshotsDisabled = errors.New("snapshots not enabled")
 
+// ErrWorkspaceBusy is returned when a restore is requested while an agent
+// turn is running in the workspace.
+var ErrWorkspaceBusy = errors.New("workspace has a running agent turn")
+
 // SnapshotsEnabled returns whether snapshots are enabled for a workspace.
 func (b *Backend) SnapshotsEnabled(workspaceID string) (bool, error) {
 	ws, err := b.GetWorkspace(workspaceID)
@@ -63,6 +67,9 @@ func (b *Backend) RestoreSnapshot(ctx context.Context, workspaceID, snapshotID s
 	}
 	if ws.Checkpoints == nil || !ws.Checkpoints.IsEnabled() {
 		return ErrSnapshotsDisabled
+	}
+	if ws.agentBusy() {
+		return ErrWorkspaceBusy
 	}
 	return ws.Checkpoints.RestoreSnapshot(ctx, snapshotID, ws.Path)
 }
