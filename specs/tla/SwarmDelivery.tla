@@ -49,7 +49,7 @@ vars == <<owner, arch, tool, tgt, attempts, net, replies,
 TypeOK ==
   /\ owner \in Nodes
   /\ arch \in [Nodes -> BOOLEAN]
-  /\ tool \in {"start", "resolved", "unarched", "waiting", "done", "failed"}
+  /\ tool \in {"start", "resolved", "unarched", "waiting", "done", "failed", "unknown"}
   /\ tgt \in Nodes \cup {"none"}
   /\ attempts \in 1..MaxAttempts
   /\ net \subseteq [id : 1..MaxAttempts, st : {"new", "unarched"}]
@@ -134,9 +134,12 @@ RecvReply ==
   /\ UNCHANGED <<owner, arch, tgt, attempts, net, delivered,
                  replicaWrite, senderStamp, phase>>
 
+\* SW-1 fix: a send deadline reports ErrSwarmDeliveryUnknown (mesh.go
+\* requestSwarmSend); the tool tells the LLM not to resend and keeps a
+\* new session. "unknown" is terminal: no Retry, no archive.
 Timeout ==
   /\ tool = "waiting"
-  /\ tool' = "failed"
+  /\ tool' = "unknown"
   /\ UNCHANGED <<owner, arch, tgt, attempts, net, replies, delivered,
                  replicaWrite, senderStamp, phase>>
 
