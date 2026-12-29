@@ -9,7 +9,8 @@
 (* Action -> Go code                                                       *)
 (*   Write(n)       backend/cluster.go:366-379 checkOwned/ownedHere: any   *)
 (*                  node whose owner_node is NULL/self may write (moved    *)
-(*                  flag is NOT consulted). No move lock blocks prompts.   *)
+(*                  flag is NOT consulted). SendMessage refuses a session  *)
+(*                  with an outgoing move (transfers.has, REP-3 fix).      *)
 (*   Serve(p,r)     replica/replica.go:125-192 Serve + ownedIDs (:97-112), *)
 (*                  ownerCheck (:200-225): served only if owner NULL/self  *)
 (*                  AND moved_to_node IS NULL; stampOwner sets owner=p.    *)
@@ -62,6 +63,7 @@ Init ==
 
 Write(n) ==
   /\ Owns(n) /\ gver < MaxVer
+  /\ ~\E mv \in mvs : mv.src = n
   /\ gver' = gver + 1
   /\ ver' = [ver EXCEPT ![n] = gver + 1]
   /\ UNCHANGED <<own, moved, msgs, mvs, nmoves, badApply, regress, lostWrite>>
@@ -91,6 +93,8 @@ NotOwnedAt(d) == ~(Owns(d) /\ ~moved[d])
 
 MoveStart(s, d) ==
   /\ s # d /\ Owns(s) /\ nmoves < MaxMoves
+  \* transfers.begin refuses a second move of the same session.
+  /\ ~\E mv \in mvs : mv.src = s
   /\ NotOwnedAt(d)
   /\ mvs' = mvs \cup {[src |-> s, dst |-> d, ph |-> "pre", v |-> 0]}
   /\ nmoves' = nmoves + 1

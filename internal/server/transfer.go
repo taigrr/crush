@@ -45,7 +45,7 @@ func (s *Server) handleGetIncomingTransfers(w http.ResponseWriter, _ *http.Reque
 func transferStatus(err error) int {
 	var ce *transfer.ConflictError
 	switch {
-	case errors.As(err, &ce), errors.Is(err, transfer.ErrSessionOwned), errors.Is(err, transfer.ErrDestinationBusy):
+	case errors.As(err, &ce), errors.Is(err, transfer.ErrSessionOwned), errors.Is(err, transfer.ErrDestinationBusy), errors.Is(err, backend.ErrSessionMoving):
 		return http.StatusConflict
 	case errors.Is(err, transfer.ErrSchemaMismatch), errors.Is(err, transfer.ErrFormat):
 		return http.StatusPreconditionFailed

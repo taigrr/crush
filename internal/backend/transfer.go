@@ -76,7 +76,11 @@ func (b *Backend) MoveSession(ctx context.Context, req proto.MoveSessionRequest)
 		return proto.MoveSessionResponse{}, fmt.Errorf("%w: %s; ask that node to move it", ErrSessionNotOwned, b.nodeName(sess.OwnerNode))
 	}
 
-	b.transfers.begin(proto.TransferStatus{SessionID: sess.ID, Title: sess.Title, Root: ws.resolvedPath, Stage: "preparing"})
+	// Marking the move refuses new prompts (see [Backend.SendMessage])
+	// before the busy check below, so nothing writes after the export.
+	if !b.transfers.begin(proto.TransferStatus{SessionID: sess.ID, Title: sess.Title, Root: ws.resolvedPath, Stage: "preparing"}) {
+		return proto.MoveSessionResponse{}, ErrSessionMoving
+	}
 	defer b.transfers.end(sess.ID)
 	stage := func(st string) {
 		b.transfers.update(sess.ID, func(s *proto.TransferStatus) { s.Stage = st })
@@ -441,14 +445,26 @@ type transferTracker struct {
 	active map[string]*proto.TransferStatus
 }
 
-func (t *transferTracker) begin(s proto.TransferStatus) {
+// begin records s and reports false when s.SessionID is already tracked.
+func (t *transferTracker) begin(s proto.TransferStatus) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.active == nil {
 		t.active = map[string]*proto.TransferStatus{}
 	}
+	if _, ok := t.active[s.SessionID]; ok {
+		return false
+	}
 	s.StartedAt = time.Now().UnixMilli()
 	t.active[s.SessionID] = &s
+	return true
+}
+
+func (t *transferTracker) has(sessionID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, ok := t.active[sessionID]
+	return ok
 }
 
 func (t *transferTracker) update(sessionID string, fn func(*proto.TransferStatus)) {

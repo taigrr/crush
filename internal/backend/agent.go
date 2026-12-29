@@ -61,6 +61,12 @@ func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error 
 	}
 
 	accept := ws.AgentCoordinator.BeginAccepted(msg.SessionID)
+	// Checked after accepting: a move marks itself before checking
+	// busy, so one of the two always sees the other.
+	if b.transfers.has(msg.SessionID) {
+		accept.Close()
+		return ErrSessionMoving
+	}
 
 	ws.runMu.Lock()
 	if ws.closing {
