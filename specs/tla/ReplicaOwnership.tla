@@ -100,10 +100,12 @@ MoveStart(s, d) ==
   /\ nmoves' = nmoves + 1
   /\ UNCHANGED <<own, moved, ver, gver, msgs, badApply, regress, lostWrite>>
 
+\* REP-1/2 fix: the destination imports the copy still owned by the
+\* source (owner_node = SourceNodeID), a read-only replica until Claim.
 Import(mv) ==
   /\ mv \in mvs /\ mv.ph = "pre"
   /\ NotOwnedAt(mv.dst)
-  /\ own' = [own EXCEPT ![mv.dst] = mv.dst]
+  /\ own' = [own EXCEPT ![mv.dst] = mv.src]
   /\ moved' = [moved EXCEPT ![mv.dst] = FALSE]
   /\ ver' = [ver EXCEPT ![mv.dst] = ver[mv.src]]
   /\ mvs' = (mvs \ {mv}) \cup {[mv EXCEPT !.ph = "imported", !.v = ver[mv.src]]}
@@ -114,11 +116,22 @@ Release(mv) ==
   /\ own' = [own EXCEPT ![mv.src] = mv.dst]
   /\ moved' = [moved EXCEPT ![mv.src] = TRUE]
   /\ lostWrite' = (lostWrite \/ ver[mv.src] > mv.v)
-  /\ mvs' = mvs \ {mv}
+  /\ mvs' = (mvs \ {mv}) \cup {[mv EXCEPT !.ph = "released"]}
   /\ UNCHANGED <<ver, gver, msgs, nmoves, badApply, regress>>
 
+\* backend/transfer.go ClaimTransfer: flips the copy only while it is
+\* still owned by the claiming source. claimWithRetry retries it; a claim
+\* that never lands (destination gone for good) is not modelled and
+\* leaves the session with no owner, never two.
+Claim(mv) ==
+  /\ mv \in mvs /\ mv.ph = "released"
+  /\ own' = IF own[mv.dst] = mv.src THEN [own EXCEPT ![mv.dst] = mv.dst] ELSE own
+  /\ mvs' = mvs \ {mv}
+  /\ UNCHANGED <<moved, ver, gver, msgs, nmoves, badApply, regress, lostWrite>>
+
+\* TransferSend fails before the source released anything.
 SendFail(mv) ==
-  /\ mv \in mvs
+  /\ mv \in mvs /\ mv.ph \in {"pre", "imported"}
   /\ mvs' = mvs \ {mv}
   /\ UNCHANGED <<own, moved, ver, gver, msgs, nmoves, badApply, regress, lostWrite>>
 
@@ -127,7 +140,7 @@ Next ==
   \/ \E p, r \in Nodes : Serve(p, r)
   \/ \E m \in msgs : Apply(m)
   \/ \E s, d \in Nodes : MoveStart(s, d)
-  \/ \E mv \in mvs : Import(mv) \/ Release(mv) \/ SendFail(mv)
+  \/ \E mv \in mvs : Import(mv) \/ Release(mv) \/ Claim(mv) \/ SendFail(mv)
 
 Spec == Init /\ [][Next]_vars
 
@@ -136,8 +149,9 @@ AtMostOneOwner == Cardinality(Owners) <= 1
 \* Weaker: no two owners once no move is in flight (dual ownership is
 \* not just the Import..Release window).
 QuiescentOneOwner == mvs = {} => AtMostOneOwner
-\* A move never loses the session: someone always owns it.
-SomeOwner == Cardinality(Owners) >= 1
+\* A move never loses the session: once no move is in flight someone owns
+\* it. During Release..Claim nobody does (read-only everywhere).
+SomeOwner == mvs = {} => Cardinality(Owners) >= 1
 \* replica.go:246-248 "A row is applied only when ... owned by peer".
 ReplicaOnlyFromOwner == ~badApply
 \* Replicas only move forward (eventual convergence to the owner's row).

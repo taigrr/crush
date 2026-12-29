@@ -66,6 +66,23 @@ type TransferImportResponse struct {
 	Installs   []transfer.Install `json:"installs,omitempty"`
 }
 
+// TransferClaimRequest tells a destination that the source released a
+// session it imported, so the destination may take ownership of it.
+type TransferClaimRequest struct {
+	SessionID      string `json:"session_id"`
+	Root           string `json:"root"`
+	DataDirRel     string `json:"data_dir_rel"`
+	SourceNodeID   string `json:"source_node_id"`
+	SourceNodeName string `json:"source_node_name,omitempty"`
+	// Resume continues a turn that was paused to move the session.
+	Resume bool `json:"resume,omitempty"`
+}
+
+// TransferClaimResponse reports a completed claim.
+type TransferClaimResponse struct {
+	Resumed bool `json:"resumed,omitempty"`
+}
+
 // MigrateRequest asks for a migration plan.
 type MigrateRequest struct {
 	// Targets limits destinations to these node IDs (empty = all online).

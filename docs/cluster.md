@@ -207,7 +207,8 @@ missed beats.
 `m` on a sidebar row, `Move Session to Another Machine` in the palette,
 or `crush session move <session> <node>`:
 
-1. A running turn is paused (cancelled at a step boundary).
+1. A running turn is paused (cancelled at a step boundary). New prompts
+   to the session are refused on the source until the move ends.
 2. The destination runs a **preflight**: same schema version, not
    already the owner, and a plan for the files:
    - `fresh` — nothing there (or only the mirrored skeleton/replica DB):
@@ -223,9 +224,14 @@ or `crush session move <session> <node>`:
    It is staged beside the destination and moved into place only after
    it fully arrives. Paths are traversal-checked, symlinks are created
    last and writes never follow symlinks.
-4. Ownership flips: the destination clears `owner_node`; the source
-   sets it to the destination and keeps its copy as a replica. The
-   paused turn resumes on the destination. The TUI follows the session.
+4. Ownership flips in two steps so two nodes never own the session at
+   once. The destination imports it still owned by the source (a
+   read-only replica). The source then sets `owner_node` to the
+   destination, keeps its copy as a replica, and sends a **claim**
+   (`POST /v1/transfer/claim`, retried). Only then does the destination
+   clear `owner_node` and resume the paused turn. The TUI follows the
+   session. If the claim never lands, the session stays read-only
+   everywhere (no owner) instead of having two.
 
 Skipped directories: `node_modules`, `.venv`, `venv`, `__pycache__`,
 `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.next`, `.turbo`,
@@ -323,7 +329,8 @@ volume), the job runs locally and the error is reported. The transfer
 preflight now probes that the project path can be created and written
 on the destination, so such moves are refused before anything is sent;
 ownership only changes after the destination accepts the session, so a
-failed move never leaves it half-moved. Autobalance does not apply to
+failed send leaves the source the only owner (the destination keeps a
+read-only replica). Autobalance does not apply to
 `--session`, `--continue`, or `--isolated` runs, nor to the TUI.
 
 ## Git branch sync

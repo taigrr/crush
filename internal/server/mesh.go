@@ -881,6 +881,16 @@ func (m *meshBridge) TransferSend(ctx context.Context, nodeID string, plan trans
 	return out, err
 }
 
+func (m *meshBridge) TransferClaim(ctx context.Context, nodeID string, req proto.TransferClaimRequest) (proto.TransferClaimResponse, error) {
+	mem, err := m.node.MemberByID(nodeID)
+	if err != nil {
+		return proto.TransferClaimResponse{}, err
+	}
+	var out proto.TransferClaimResponse
+	err = m.node.CallAPIJSON(ctx, mem, http.MethodPost, "/v1/transfer/claim", req, &out)
+	return out, err
+}
+
 // MemberName returns a member's display name.
 func (m *meshBridge) MemberName(id string) string {
 	if mem, err := m.node.MemberByID(id); err == nil {
