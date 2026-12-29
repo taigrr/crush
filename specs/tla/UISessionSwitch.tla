@@ -83,8 +83,14 @@ Apply(r) ==
        THEN /\ shown' = r.s
             /\ chat' = 1..r.snap
             /\ cache' = IF r.put /\ r.g = inv[r.s] THEN [cache EXCEPT ![r.s] = r.snap] ELSE cache
-       ELSE UNCHANGED <<shown, chat, cache>>
-  /\ UNCHANGED <<cnt, lastSel, nsel, fetches, events, inv>>
+            \* UI-2 fix: a snapshot invalidated in flight triggers a refetch
+            \* (applySessionLoad -> loadSession), a new latest load.
+            /\ IF r.g # inv[r.s]
+                 THEN fetches' = fetches \cup {[id |-> nsel, s |-> r.s, g |-> inv[r.s]]}
+                      /\ nsel' = nsel + 1
+                 ELSE UNCHANGED <<fetches, nsel>>
+       ELSE UNCHANGED <<shown, chat, cache, fetches, nsel>>
+  /\ UNCHANGED <<cnt, lastSel, events, inv>>
 
 TotalMsgs == LET F[S \in SUBSET Sessions] ==
                    IF S = {} THEN 0
