@@ -906,3 +906,29 @@ func toString(v any) string {
 	s, _ := v.(string)
 	return s
 }
+
+// DEV-1: a credit larger than the resume buffer must not let unacked
+// frames fall out of it.
+func TestDeviceStreamCreditBoundedByRing(t *testing.T) {
+	t.Parallel()
+	srv, _ := initPhoneNode(t)
+	b := srv.pairing.bridge.Load()
+	s := &deviceStream{
+		b: b, id: "n_1", subject: "crush.client.v1.dev.ev.n_1", cancel: func() {}, credit: 10,
+		tune: streamTuning{ring: 4, blocked: 50 * time.Millisecond},
+	}
+	s.cond = newCond(s)
+	for {
+		if !s.waitCredit(t.Context()) {
+			break
+		}
+		s.mu.Lock()
+		s.remember(ringFrame{seq: s.sent, data: []byte("x")})
+		s.sent++
+		s.mu.Unlock()
+		require.LessOrEqual(t, s.sent, int64(10))
+	}
+	require.Equal(t, endCreditTimeout, s.reason)
+	s.reason = ""
+	require.True(t, s.resume(-1, 10), "every unacked frame stays resumable")
+}
