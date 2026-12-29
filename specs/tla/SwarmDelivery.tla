@@ -80,10 +80,12 @@ Move ==
   /\ UNCHANGED <<arch, tool, tgt, attempts, net, replies, delivered,
                  replicaWrite, senderStamp>>
 
-\* resurrectTargetSession on node n: unarchive with no ownership check.
+\* resurrectTargetSession on node n. SW-2 fix: swarmSendLocal calls
+\* checkOwned first, so a replica row is left untouched (the following
+\* send then fails on the ownership check).
 Unarch(n) ==
-  /\ arch' = [arch EXCEPT ![n] = FALSE]
-  /\ replicaWrite' = (replicaWrite \/ (arch[n] /\ owner # n))
+  /\ arch' = IF owner = n THEN [arch EXCEPT ![n] = FALSE] ELSE arch
+  /\ UNCHANGED replicaWrite
 
 LocalUnarch ==
   /\ tool = "resolved" /\ tgt = "A"

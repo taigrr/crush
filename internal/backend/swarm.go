@@ -336,6 +336,11 @@ func (b *Backend) swarmSendLocal(ctx context.Context, senderSessionID string, ta
 	// and cache its title for the outgoing notification below. An
 	// archived target is resurrected (unarchived) so a swarm message
 	// can revive a dormant conversation.
+	// The session may have moved off this node since lookup; a replica
+	// row must not be unarchived here.
+	if err := b.checkOwned(ctx, ws, target.SessionID); err != nil {
+		return SwarmSendResult{}, err
+	}
 	targetSess, err := resurrectTargetSession(ctx, ws.Sessions, target.SessionID)
 	if err != nil {
 		return SwarmSendResult{}, err
