@@ -7,7 +7,6 @@ import (
 
 	"github.com/taigrr/crush/internal/agent/tools"
 	"github.com/taigrr/crush/internal/message"
-	"github.com/taigrr/crush/internal/permission"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/schedule"
 	"github.com/taigrr/crush/internal/session"
@@ -68,11 +67,7 @@ func (s *swarmShim) Send(ctx context.Context, senderSessionID string, target too
 // folds the message behind any in-flight run, so a completion notice
 // never interrupts the turn that launched the job.
 func (s *swarmShim) NotifySession(ctx context.Context, workspaceID, sessionID, text string) error {
-	return s.b.SendMessage(workspaceID, proto.AgentMessage{
-		SessionID:        sessionID,
-		Prompt:           text,
-		PermissionPolicy: proto.PermissionPolicy(permission.PolicyFromContext(ctx)),
-	})
+	return s.b.NotifySession(ctx, workspaceID, sessionID, text)
 }
 
 func (s *swarmShim) CreateSessionInWorkspace(ctx context.Context, senderWorkspaceID, workspaceID, title, modelRef string) (session.Session, error) {
