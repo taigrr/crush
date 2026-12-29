@@ -117,14 +117,7 @@ type App struct {
 func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, workingDir string) (*App, error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
-	// No turn can be running yet, so any leftover "running" marker means
-	// the previous server stopped mid-turn. Interrupted sessions are not
-	// restarted; callers find them via the session tool.
-	if ids, err := sessions.MarkInterrupted(ctx); err != nil {
-		slog.Warn("Failed to mark interrupted sessions", "error", err)
-	} else if len(ids) > 0 {
-		slog.Info("Marked interrupted sessions", "count", len(ids))
-	}
+	sweepInterrupted(ctx, conn, sessions)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
@@ -774,4 +767,19 @@ func (app *App) checkForUpdates(ctx context.Context) {
 // DB returns the workspace database connection.
 func (app *App) DB() *sql.DB {
 	return app.dbConn
+}
+
+// sweepInterrupted turns leftover "running" markers into "interrupted".
+// Only the first app on a freshly opened database sweeps: later apps share
+// the pooled connection with apps whose turns may be live. Interrupted
+// sessions are not restarted; callers find them via the session tool.
+func sweepInterrupted(ctx context.Context, conn *sql.DB, sessions session.Service) {
+	if !db.ClaimStartupSweep(conn) {
+		return
+	}
+	if ids, err := sessions.MarkInterrupted(ctx); err != nil {
+		slog.Warn("Failed to mark interrupted sessions", "error", err)
+	} else if len(ids) > 0 {
+		slog.Info("Marked interrupted sessions", "count", len(ids))
+	}
 }

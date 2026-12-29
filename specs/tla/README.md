@@ -69,7 +69,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | HOOK-1 | LifecycleHooksFailOpen | TimedOutDenyBlocks | timed-out deny hook fails open | hooks/runner.go:225-248 | intended (document) |
 | SCH-1 | ScheduleFire | NoLostFire | failed fire still Runs++ and advances NextRun; wake-up silently lost, counts toward max_runs | schedule/schedule.go:488-504; backend/schedule.go:161-179 | real |
 | SCH-2 | ScheduleFireCrash | FireAtMostOncePerSlot, MaxRunsRespected | fire before persist; crash re-fires same slot, can exceed max_runs | schedule/schedule.go:424,487-504 | likely |
-| SCH-3 | ScheduleWake | LiveTurnNotInterrupted | two concurrent wakes: loser's app.New MarkInterrupted flips winner's live turn to interrupted | backend/backend.go:476-512,604; app/app.go:120-127; db/connect.go:105-110 | real |
+| SCH-3 | ScheduleWake | LiveTurnNotInterrupted | two concurrent wakes: loser's app.New MarkInterrupted flips winner's live turn to interrupted | backend/backend.go:476-512,604; app/app.go:120-127; db/connect.go:105-110 | fixed (reproduced: TestSweepInterruptedSkipsLiveSharedConnection) |
 | AQ-1 | AgentQueueErrStrand | NoStrandedQueue | early error return in Run skips dispatchNextQueued; queued prompt stranded in idle session | agent/run.go:227-360,801-915 | real |
 | AQ-2 | AgentQueueErrNoRC | RunCompleteAtRest | dequeued prompt failing before RunComplete defer never publishes RunComplete; crush run hangs | agent/run.go:227-422; coordinator.go:743 | real |
 | AQ-3 | AgentQueueSumOverlap | OneTurn | active cleared before Summarize registers; second turn goes active; summarize overwrites/deletes its cancel | agent/run.go:928,951; summarize.go:51 | real |
