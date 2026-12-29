@@ -35,7 +35,8 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Subs, Cap, NONE
+CONSTANTS Subs, Cap, NONE,
+          OrderedFanIn  \* TRUE: fix for PS-1, one goroutine for fm+fr
 
 Fans == {"fm", "fr"}
 Mode == [f \in Fans |-> IF f = "fm" THEN "lossy" ELSE "must"]
@@ -124,8 +125,15 @@ AgentRC ==
 \* ---------------- fan-in goroutines / publishers ----------------
 FUnch == <<subs, open, recv, sctx, cpc, joinStage, agent, appCtx, spc, done, writer>>
 
+\* With OrderedFanIn (app.go subscribeOrderedRunCompletions) both fans are
+\* one goroutine: neither receives while the other is mid-publish, and an
+\* rc is only forwarded after every msg already upstream was drained.
+OtherFan(f) == CHOOSE g \in Fans : g # f
+
 FRecv(f) ==
   /\ fpc[f] = "idle" /\ up[f] # <<>>
+  /\ OrderedFanIn => fpc[OtherFan(f)] \in {"idle", "exit"}
+  /\ (OrderedFanIn /\ f = "fr") => up["fm"] = <<>>
   /\ fev' = [fev EXCEPT ![f] = Head(up[f])]
   /\ up' = [up EXCEPT ![f] = Tail(@)]
   /\ fpc' = [fpc EXCEPT ![f] = "lock"]
