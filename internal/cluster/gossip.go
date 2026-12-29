@@ -127,8 +127,8 @@ func (n *Node) handleGossip(w http.ResponseWriter, _ *http.Request, _ Member) {
 // pinned key is never replaced, departed members stay departed, and
 // device records are accepted only from their own member. Unlike an
 // announcement, a conflicting entry is skipped rather than failing the
-// whole list, and the endpoints of members already known are kept
-// (they are this node's own view of how to reach them).
+// whole list, and the endpoints of members already known change only
+// when the member itself re-advertised them (see [mergeEndpoints]).
 func (n *Node) mergeGossip(from Member, body membersBody) error {
 	var conflicts []error
 	err := n.store.Update(func(st *State) error {
@@ -149,11 +149,13 @@ func (n *Node) mergeGossip(from Member, body membersBody) error {
 				continue
 			}
 			if known {
+				existing.Endpoints, existing.EndpointsVersion = mergeEndpoints(m.NodeID, from.NodeID, existing, m)
 				existing.Device = mergeDevice(m.NodeID, from.NodeID, existing.Device, m.Device)
 				existing.Version = gossipVersion(existing.Version, m.Version)
 				st.upsertMember(existing)
 			} else {
 				m.Device = mergeDevice(m.NodeID, from.NodeID, nil, m.Device)
+				m.EndpointsVersion = introducedVersion(m.NodeID, from.NodeID, m.EndpointsVersion)
 				m.LastSeen = time.Time{}
 				st.upsertMember(m)
 				slog.Info("Cluster member learned via gossip", "node", m.Name, "node_id", m.NodeID, "from", from.Name)
@@ -181,7 +183,7 @@ func stateEqual(a, b State) bool {
 
 func memberEqual(a, b Member) bool {
 	return a.NodeID == b.NodeID && a.Name == b.Name && samePublicKey(a.PublicKey, b.PublicKey) &&
-		slices.Equal(a.Endpoints, b.Endpoints) && a.Version == b.Version &&
+		slices.Equal(a.Endpoints, b.Endpoints) && a.EndpointsVersion == b.EndpointsVersion && a.Version == b.Version &&
 		a.JoinedAt.Equal(b.JoinedAt) && a.LastSeen.Equal(b.LastSeen) &&
 		a.Device.SameListeners(b.Device) && (a.Device == nil || a.Device.Seq == b.Device.Seq)
 }

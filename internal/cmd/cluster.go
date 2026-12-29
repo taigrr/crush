@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +63,7 @@ func init() {
 		clusterLeaveCmd,
 		clusterNameCmd,
 		clusterPingCmd,
+		clusterRefreshEndpointsCmd,
 		clusterUpgradeCmd,
 		clusterInstallServiceCmd,
 		clusterUninstallServiceCmd,
@@ -374,20 +376,69 @@ var clusterPingCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			if res == nil {
+				res = []proto.ClusterPingResult{}
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(res)
+		}
 		if len(res) == 0 {
 			fmt.Fprintln(cmd.OutOrStdout(), "No other members.")
 			return nil
 		}
-		tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "NAME\tRTT\tVERSION\tSTATUS")
-		for _, r := range res {
-			status := "ok"
-			if r.Error != "" {
-				status = r.Error
-			}
-			fmt.Fprintf(tw, "%s\t%dms\t%s\t%s\n", r.Name, r.RTTMillis, r.Version, status)
+		printPing(cmd.OutOrStdout(), res)
+		return nil
+	},
+}
+
+// printPing renders ping results as a table. An identity mismatch (a
+// member's stale address answered by another node) is called out.
+func printPing(w io.Writer, res []proto.ClusterPingResult) {
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tRTT\tVERSION\tENDPOINT\tSTATUS")
+	for _, r := range res {
+		status := "ok"
+		switch {
+		case r.WrongPeer != "":
+			status = fmt.Sprintf("IDENTITY MISMATCH: %s answered as %s (%s)", r.Endpoint, r.WrongPeer, r.Error)
+		case r.Error != "":
+			status = r.Error
 		}
-		return tw.Flush()
+		fmt.Fprintf(tw, "%s\t%dms\t%s\t%s\t%s\n", r.Name, r.RTTMillis, r.Version, cmp.Or(r.Endpoint, "-"), status)
+	}
+	_ = tw.Flush()
+}
+
+var clusterRefreshEndpointsCmd = &cobra.Command{
+	Use:   "refresh-endpoints",
+	Short: "Re-detect this machine's addresses and advertise them to every member",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		c, err := localServerClient(cmd)
+		if err != nil {
+			return err
+		}
+		res, err := c.ClusterRefreshEndpoints(cmd.Context())
+		if err != nil {
+			return err
+		}
+		printBroadcastErrors(cmd.ErrOrStderr(), res.Errors)
+		out := cmd.OutOrStdout()
+		switch {
+		case res.Pinned:
+			fmt.Fprintln(out, "Endpoints are set explicitly (--advertise); re-advertised unchanged:")
+		case res.Changed:
+			fmt.Fprintln(out, "Endpoints changed; advertised:")
+		default:
+			fmt.Fprintln(out, "Endpoints unchanged; re-advertised:")
+		}
+		for _, e := range res.Endpoints {
+			fmt.Fprintf(out, "  %s\n", e)
+		}
+		fmt.Fprintf(out, "Endpoint version %d\n", res.Version)
+		return nil
 	},
 }
 
@@ -714,6 +765,7 @@ A running turn is paused first and resumed on the destination unless
 func init() {
 	sessionMoveCmd.Flags().String("on-conflict", "", "When the destination has different files: backup (move them aside) or keep (move only the conversation)")
 	sessionMoveCmd.Flags().Bool("no-resume", false, "Do not resume a paused turn on the destination")
+	clusterPingCmd.Flags().Bool("json", false, "Print results as JSON")
 	clusterUpgradeCmd.Flags().Bool("no-wait", false, "Do not wait for members to report the new version")
 	clusterUpgradeCmd.Flags().Duration("timeout", 12*time.Minute, "How long to wait for members to upgrade")
 	sessionMoveCmd.Flags().Bool("gc", false, "Garbage-collect Crush snapshots before sending")

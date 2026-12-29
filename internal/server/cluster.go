@@ -64,6 +64,7 @@ func (s *Server) installClusterRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /v1/cluster/upgrade", s.handleClusterUpgrade)
 	mux.HandleFunc("POST /v1/cluster/name", s.handleClusterName)
 	mux.HandleFunc("GET /v1/cluster/ping", s.handleClusterPing)
+	mux.HandleFunc("POST /v1/cluster/refresh-endpoints", s.handleClusterRefreshEndpoints)
 	mux.HandleFunc("GET /v1/cluster/dashboard", s.handleClusterDashboard)
 	mux.HandleFunc("/v1/nodes/{node}/{rest...}", s.handleNodeProxy)
 }
@@ -118,6 +119,14 @@ func (s *Server) advertised(eps []cluster.Endpoint) []cluster.Endpoint {
 	return cluster.WithMeshEndpoints(eps, portOf(s.meshAddr, cluster.DefaultRoutePort))
 }
 
+// pinEndpoints records whether this node's endpoints were given
+// explicitly (--advertise), which keeps them from being re-detected.
+func (s *Server) pinEndpoints(n *cluster.Node, explicit []cluster.Endpoint) {
+	if err := n.SetEndpointsPinned(len(explicit) > 0); err != nil {
+		slog.Warn("Failed to record cluster endpoint pinning", "error", err)
+	}
+}
+
 func portOf(addr string, def int) int {
 	_, p, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -151,6 +160,7 @@ func (s *Server) handleClusterInit(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusConflict, err.Error())
 		return
 	}
+	s.pinEndpoints(n, req.Endpoints)
 	s.backend.SetPersistent(true)
 	if err := n.Start(s.clusterAddr); err != nil {
 		jsonError(w, http.StatusInternalServerError, fmt.Sprintf("cluster created but listener failed: %v", err))
@@ -210,6 +220,7 @@ func (s *Server) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, status, err.Error())
 		return
 	}
+	s.pinEndpoints(n, req.Endpoints)
 	s.backend.SetPersistent(true)
 	if err := n.Start(s.clusterAddr); err != nil {
 		slog.Error("Cluster listener failed after join", "error", err)
@@ -399,15 +410,46 @@ func (s *Server) handleClusterPing(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		info, rtt, err := n.Ping(ctx, m)
+		pr := n.PingMember(ctx, m)
 		cancel()
-		res := proto.ClusterPingResult{NodeID: m.NodeID, Name: m.Name, RTTMillis: rtt.Milliseconds(), Version: info.Version}
-		if err != nil {
-			res.Error = err.Error()
+		res := proto.ClusterPingResult{
+			NodeID: m.NodeID, Name: m.Name, RTTMillis: pr.RTT.Milliseconds(), Version: pr.Info.Version,
+			Endpoint: pr.Endpoint, WrongPeer: pr.WrongPeer,
+		}
+		if pr.Err != nil {
+			res.Error = pr.Err.Error()
 		}
 		out = append(out, res)
 	}
 	jsonEncode(w, out)
+}
+
+// handleClusterRefreshEndpoints handles "re-detect and re-advertise
+// this node's endpoints".
+//
+//	@Summary		Re-advertise this node's endpoints
+//	@Tags			cluster
+//	@Produce		json
+//	@x-crush-scope	"never"
+//	@Router			/cluster/refresh-endpoints [post]
+func (s *Server) handleClusterRefreshEndpoints(w http.ResponseWriter, r *http.Request) {
+	n, ok := s.requireCluster(w)
+	if !ok {
+		return
+	}
+	res, err := n.RefreshEndpoints(r.Context(), true)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, cluster.ErrNotInCluster) {
+			status = http.StatusConflict
+		}
+		jsonError(w, status, err.Error())
+		return
+	}
+	jsonEncode(w, proto.ClusterRefreshEndpointsResponse{
+		Endpoints: cluster.EndpointAddrsOf(res.Endpoints), Version: res.Version,
+		Changed: res.Changed, Pinned: res.Pinned, Errors: errStrings(res.Errors),
+	})
 }
 
 // handleNodeProxy forwards /v1/nodes/{node}/<rest> to the same API path

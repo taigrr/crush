@@ -126,6 +126,7 @@ func (n *Node) proxyTransport() http.RoundTripper {
 		tr.TLSClientConfig = clientTLS
 		tr.ForceAttemptHTTP2 = true
 		tr.ResponseHeaderTimeout = 0
+		tr.DialTLSContext = n.peerDialTLS(clientTLS)
 		n.proxyRT = tr
 	})
 	return n.proxyRT
@@ -140,7 +141,7 @@ func (n *Node) CallAPI(ctx context.Context, m Member, method, path string, out a
 		return err
 	}
 	hc := &http.Client{Transport: n.proxyTransport()}
-	_, err = n.call(ctx, hc, addr, method, apiPrefix+path, nil, out)
+	_, err = n.callAs(ctx, hc, addr, m.NodeID, method, apiPrefix+path, nil, out)
 	n.forgetOnTransportError(m.NodeID, err)
 	return err
 }
@@ -155,7 +156,7 @@ func (n *Node) CallAPIJSON(ctx context.Context, m Member, method, path string, i
 		return err
 	}
 	hc := &http.Client{Transport: n.proxyTransport()}
-	_, err = n.call(ctx, hc, addr, method, apiPrefix+path, in, out)
+	_, err = n.callAs(ctx, hc, addr, m.NodeID, method, apiPrefix+path, in, out)
 	n.forgetOnTransportError(m.NodeID, err)
 	return err
 }

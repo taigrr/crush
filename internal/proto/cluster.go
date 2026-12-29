@@ -44,4 +44,19 @@ type ClusterPingResult struct {
 	RTTMillis int64  `json:"rtt_ms"`
 	Version   string `json:"version,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// Endpoint is the address that answered (or was tried last).
+	Endpoint string `json:"endpoint,omitempty"`
+	// WrongPeer names the node that answered at one of the member's
+	// addresses in its place: a stale address now held by another node.
+	WrongPeer string `json:"wrong_peer,omitempty"`
+}
+
+// ClusterRefreshEndpointsResponse is the outcome of re-detecting and
+// re-advertising this node's endpoints.
+type ClusterRefreshEndpointsResponse struct {
+	Endpoints []string `json:"endpoints"`
+	Version   int64    `json:"version"`
+	Changed   bool     `json:"changed"`
+	Pinned    bool     `json:"pinned,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
 }

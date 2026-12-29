@@ -208,6 +208,14 @@ type probeResult struct {
 // this node left) thus costs the grace at most, not the dial timeout.
 // A working cached endpoint is kept unless another is clearly faster.
 func (n *Node) probeEndpoints(ctx context.Context, m Member, candidates []dialCandidate) (string, error) {
+	return n.probeEndpointsWithin(ctx, m, candidates, peerPreferGrace)
+}
+
+// probeEndpointsWithin is probeEndpoints with preferGrace as the time the
+// other candidates get after the first answer. Member RPCs pass 0: they
+// take the first endpoint that proves to be the member, and the
+// background re-probe picks a faster one later.
+func (n *Node) probeEndpointsWithin(ctx context.Context, m Member, candidates []dialCandidate, preferGrace time.Duration) (string, error) {
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("member %s has no direct endpoints", m.Name)
 	}
@@ -238,7 +246,7 @@ collect:
 			ok[r.idx], rtts[r.idx] = true, r.rtt
 			if !answered {
 				answered = true
-				timer := time.NewTimer(peerPreferGrace)
+				timer := time.NewTimer(preferGrace)
 				defer timer.Stop()
 				grace = timer.C
 			}
@@ -317,6 +325,7 @@ func (n *Node) probe(ctx context.Context, m Member, c dialCandidate, round probe
 func (n *Node) probeEndpoint(ctx context.Context, m Member, c dialCandidate) (time.Duration, error) {
 	dialer := net.Dialer{Timeout: peerDialTimeout}
 	_, clientTLS := tlsConfigs(n.currentCert, n.trustedKeys)
+	clientTLS.NextProtos = peerNextProtos
 	td := tls.Dialer{NetDialer: &dialer, Config: clientTLS}
 	start := time.Now()
 	conn, err := td.DialContext(ctx, "tcp", c.addr)
@@ -324,14 +333,60 @@ func (n *Node) probeEndpoint(ctx context.Context, m Member, c dialCandidate) (ti
 		return 0, err
 	}
 	rtt := time.Since(start)
-	defer conn.Close()
 	state := conn.(*tls.Conn).ConnectionState()
 	peer, err := peerFromState(&state, n.trustedKeys())
 	if err != nil {
+		_ = conn.Close()
 		return 0, err
 	}
 	if peer.NodeID != m.NodeID {
-		return 0, fmt.Errorf("%s: %w (%s)", c.addr, errWrongPeer, peer.Name)
+		_ = conn.Close()
+		return 0, &wrongPeerError{Addr: c.addr, Got: peer}
 	}
+	// The verified connection is handed to the next request to this
+	// address, so choosing an endpoint costs no extra handshake.
+	n.predialed.put(c.addr, conn.(*tls.Conn))
 	return rtt, nil
+}
+
+// peerNextProtos are the ALPN protocols peer connections offer.
+var peerNextProtos = []string{"h2", "http/1.1"}
+
+// predialTTL is how long a probe's verified connection waits to be
+// picked up by a request before it is closed.
+const predialTTL = 5 * time.Second
+
+// predialPool holds connections a probe verified, one per address, until
+// the peer transport's dialer takes them.
+type predialPool struct {
+	mu    sync.Mutex
+	conns map[string]*tls.Conn
+}
+
+func (p *predialPool) put(addr string, conn *tls.Conn) {
+	p.mu.Lock()
+	if p.conns == nil {
+		p.conns = map[string]*tls.Conn{}
+	}
+	if old := p.conns[addr]; old != nil {
+		_ = old.Close()
+	}
+	p.conns[addr] = conn
+	p.mu.Unlock()
+	time.AfterFunc(predialTTL, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.conns[addr] == conn {
+			delete(p.conns, addr)
+			_ = conn.Close()
+		}
+	})
+}
+
+func (p *predialPool) take(addr string) *tls.Conn {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	conn := p.conns[addr]
+	delete(p.conns, addr)
+	return conn
 }
