@@ -79,6 +79,10 @@ type ConfigStore struct {
 	// revokes a refresh token once used, so a second concurrent exchange
 	// would fail.
 	refreshMu sync.Map
+
+	// afterReloadRead, if set, runs in reloads after the config files are
+	// read and before the result is stored. Tests use it to interleave.
+	afterReloadRead func()
 }
 
 // Config returns the pure-data config struct (read-only after load).
@@ -477,7 +481,11 @@ func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, provid
 		return nil
 	}
 
+	// Hold reloadMu while touching memory so a reload that already read the
+	// config files cannot store them over the token applied here.
+	s.reloadMu.Lock()
 	onDisk, done, err := s.precheckRefresh(scope, providerID, &providerConfig)
+	s.reloadMu.Unlock()
 	if done || err != nil {
 		return err
 	}
@@ -497,10 +505,16 @@ func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, provid
 	default:
 		return fmt.Errorf("OAuth refresh not supported for provider %s", providerID)
 	}
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	if err := s.finishRefresh(scope, providerID, providerConfig, onDisk, refreshedToken, refreshErr); err != nil {
 		return err
 	}
-	s.reloadAfterWrite()
+	if s.workingDir != "" {
+		if err := s.reloadFromDiskLocked(ctx); err != nil {
+			slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
+		}
+	}
 	return nil
 }
 
@@ -883,6 +897,9 @@ func (s *ConfigStore) reloadFromDiskLocked(_ context.Context) error {
 	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
+	}
+	if s.afterReloadRead != nil {
+		s.afterReloadRead()
 	}
 
 	// Apply defaults (using existing data directory if set)
