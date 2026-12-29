@@ -130,6 +130,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// have registered its own activeRequests entry for this
 		// session — and delete it out from under it.
 		activeReleased bool
+		// handedOff is set once this frame has passed the turn to
+		// dispatchNextQueued; rcInstalled once the RunComplete defer is
+		// in place. The fallback defer below uses them so every return
+		// path hands off to queued prompts exactly once.
+		handedOff   bool
+		rcInstalled bool
 	)
 
 	if call.Accepted != nil {
@@ -216,6 +222,21 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 		defer a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
 	}
+
+	// Any return that does not hand off itself (an early validation or
+	// DB error, or a late cleanup/summarize error) still releases the
+	// session and dispatches the next queued prompt; otherwise it sits
+	// in an idle session's queue until some unrelated prompt arrives.
+	// Installed before the stop-reason and RunComplete defers so both
+	// have run when the next turn starts.
+	defer func() {
+		if handedOff {
+			return
+		}
+		a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
+		var skip bool
+		result, retErr = a.dispatchNextQueued(ctx, call, nil, result, retErr, &skip, rcInstalled)
+	}()
 
 	a.setStopReason(ctx, call.SessionID, session.StopReasonRunning)
 	defer func() {
@@ -418,6 +439,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// reconciles for clients that observe the events out of order
 	// (the pubsub broker fan-in does not serialize publishes from
 	// different upstream brokers).
+	rcInstalled = true
 	defer func() {
 		// Use a context detached from the run context: workspace
 		// shutdown cancels ctx before this goroutine returns, but the
@@ -802,13 +824,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				// prompt queued while this turn was streaming, instead
 				// of returning and leaving it stuck in the queue.
 				a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
-				return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete)
+				handedOff = true
+				return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete, false)
 			}
 			// A provider error before the assistant message existed
 			// must still hand off to queued prompts; otherwise they sit
 			// in the queue forever once this session goes idle.
 			a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
-			return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete)
+			handedOff = true
+			return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete, false)
 		}
 		// Persist final state with a context detached from the run
 		// context. The run context (ctx) is derived from the
@@ -920,7 +944,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// once per turn in its own error finish rather than silently
 		// stranding the queue.
 		a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
-		return a.dispatchNextQueued(ctx, call, currentAssistant, nil, err, &skipRunComplete)
+		handedOff = true
+		return a.dispatchNextQueued(ctx, call, currentAssistant, nil, err, &skipRunComplete, false)
 	}
 
 	if shouldSummarize {
@@ -974,7 +999,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		})
 	}
 
-	return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete)
+	handedOff = true
+	return a.dispatchNextQueued(ctx, call, currentAssistant, result, err, &skipRunComplete, false)
 }
 
 // dispatchNextQueued hands the finished (or canceled) turn off to the next
@@ -994,7 +1020,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 // is what lets a canceled turn's early-return sites fall through here
 // instead of dropping (or racing with a Cancel that clears) any follow-up
 // prompts queued while it was streaming.
-func (a *sessionAgent) dispatchNextQueued(ctx context.Context, call SessionAgentCall, currentAssistant *message.Message, result *fantasy.AgentResult, err error, skipRunComplete *bool) (*fantasy.AgentResult, error) {
+func (a *sessionAgent) dispatchNextQueued(ctx context.Context, call SessionAgentCall, currentAssistant *message.Message, result *fantasy.AgentResult, err error, skipRunComplete *bool, outerPublished bool) (*fantasy.AgentResult, error) {
 	mu := a.sessionMu(call.SessionID)
 	mu.Lock()
 	queuedMessages, _ := a.messageQueue.Get(call.SessionID)
@@ -1067,7 +1093,7 @@ func (a *sessionAgent) dispatchNextQueued(ctx context.Context, call SessionAgent
 	// which re-queues this same call (same RunID) to resume after a
 	// summary; in that case the eventual terminal turn for this RunID
 	// publishes, so publishing now would double-emit.
-	outerOwesRunComplete := call.RunID != ""
+	outerOwesRunComplete := call.RunID != "" && !outerPublished
 	if outerOwesRunComplete {
 		for _, q := range queuedMessages {
 			if q.RunID == call.RunID {

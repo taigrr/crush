@@ -24,6 +24,8 @@
 (*  InstallRC   run.go:422 (RunComplete defer installed).                  *)
 (*  DrainStep   run.go:520 drainQueueForStep (queue.go:174-197) drops      *)
 (*              mark-covered queued calls and publishes their RunComplete. *)
+(*  ErrEarly/ErrLate/SumFail now hand off too (AQ-1): Run's fallback defer *)
+(*              releases and calls dispatchNextQueued (edisp/ldisp).       *)
 (*  Finish      run.go:806/812/924/951 releaseActiveOnce then              *)
 (*              dispatchNextQueued (normal, cancel, provider error).       *)
 (*  ErrLate     `return nil, err` after the RunComplete defer and before a *)
@@ -189,10 +191,8 @@ ErrEarly(x) ==
   /\ LET r == RelActive(x) IN
        active' = r[1] /\ released' = r[2] /\ epoch' = r[3]
   /\ stop' = "done"
-  /\ rc' = IF direct[x] /\ RID(x) \notin hp THEN [rc EXCEPT ![RID(x)] = @ + 1] ELSE rc
-  /\ UNCHANGED hp
-  /\ pc' = [pc EXCEPT ![x] = "done"]
-  /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark,
+  /\ pc' = [pc EXCEPT ![x] = "edisp"]
+  /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark, rc, hp,
                  sumDone, waitFor, cancels, subClk, inQAtCancel, badPoison,
                  badQDrop, wpc, wep, badIdle, child>>
 
@@ -229,7 +229,7 @@ ErrLate(x) ==
   /\ LET r == RelActive(x) IN
        active' = r[1] /\ released' = r[2] /\ epoch' = r[3]
   /\ rc' = PubRC(x) /\ hp' = PubHP(x) /\ stop' = "done"
-  /\ pc' = [pc EXCEPT ![x] = "done"]
+  /\ pc' = [pc EXCEPT ![x] = "ldisp"]
   /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark,
                  sumDone, waitFor, cancels, subClk, inQAtCancel, badPoison,
                  badQDrop, wpc, wep, badIdle, child>>
@@ -256,7 +256,7 @@ SumFail(x) ==
   /\ active' = None /\ released' = [released EXCEPT ![x] = TRUE]
   /\ epoch' = epoch + 1
   /\ rc' = PubRC(x) /\ hp' = PubHP(x) /\ stop' = "done"
-  /\ pc' = [pc EXCEPT ![x] = "done"]
+  /\ pc' = [pc EXCEPT ![x] = "ldisp"]
   /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark,
                  sumDone, waitFor, cancels, subClk, inQAtCancel, badPoison,
                  badQDrop, wpc, wep, badIdle, child>>
@@ -298,7 +298,7 @@ SumRel(x) ==
                  badPoison, badQDrop, wpc, wep, badIdle, child, hp>>
 
 Dispatch(x) ==
-  /\ pc[x] = "disp"
+  /\ pc[x] \in {"disp", "edisp", "ldisp"}
   /\ LET dropIdx == {i \in 1..Len(queue) : Covered(queue[i].qs)}
          fq == SelectSeq(queue, LAMBDA e : ~Covered(e.qs))
          rc1 == DropRC(rc, dropIdx)
@@ -309,14 +309,18 @@ Dispatch(x) ==
      /\ IF fq = <<>> THEN
           /\ queue' = <<>>
           /\ mark' = IF cnt = 0 THEN 0 ELSE mark
-          /\ rc' = IF Hooked(x) THEN rc1 ELSE [rc1 EXCEPT ![RID(x)] = @ + 1]
-          /\ hp' = IF Hooked(x) THEN hp1 \cup {RID(x)} ELSE hp1
+          \* disp: the RunComplete defer; edisp: the backend fallback for a
+          \* direct call (no RunComplete defer yet); ldisp: already published.
+          /\ rc' = CASE pc[x] = "disp" -> (IF Hooked(x) THEN rc1 ELSE [rc1 EXCEPT ![RID(x)] = @ + 1])
+                    [] pc[x] = "edisp" -> (IF direct[x] /\ RID(x) \notin hp1 THEN [rc1 EXCEPT ![RID(x)] = @ + 1] ELSE rc1)
+                    [] OTHER -> rc1
+          /\ hp' = IF pc[x] = "disp" /\ Hooked(x) THEN hp1 \cup {RID(x)} ELSE hp1
           /\ pc' = [y \in Procs |-> IF y = x THEN "exit"
                                     ELSE IF y \in dropIds THEN "done" ELSE pc[y]]
           /\ UNCHANGED <<seq, seqGen, cnt, origQ, direct, child, inQAtCancel>>
         ELSE
           LET h == Head(fq).id
-              owes == ~\E i \in 1..Len(fq) : RID(fq[i].id) = RID(x)
+              owes == pc[x] # "ldisp" /\ ~\E i \in 1..Len(fq) : RID(fq[i].id) = RID(x)
           IN
           /\ queue' = Tail(fq)
           /\ seqGen' = seqGen + 1 /\ seq' = [seq EXCEPT ![h] = seqGen + 1]
