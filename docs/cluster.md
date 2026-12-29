@@ -124,7 +124,11 @@ it). The local client socket is unchanged.
 
 `proto.VersionInfo` carries a `protocol` number. Nodes compare
 `version` + `protocol` on join and on every cluster RPC; mismatches are
-rejected with an upgrade hint.
+rejected with an upgrade hint. Each rejection is logged and the most
+recent one per peer is listed under "Rejected for version mismatch" in
+`crush cluster status` (and `version_rejects` in its JSON) until that
+peer talks to the node on a matching release, so an upgrade straggler is
+visible instead of silently cut off.
 
 ## Commands
 
@@ -136,11 +140,11 @@ rejected with an upgrade hint.
 | `crush cluster approve <request\|name>` / `deny` | Decide a pending request (the TUI also prompts). |
 | `crush cluster token` | Print the current join token. |
 | `crush cluster rotate-key` | New key; old tokens stop working. |
-| `crush cluster ping` | Reachability, RTT, version, and answering endpoint of each member; flags identity mismatches (`--json`). |
+| `crush cluster ping` | Reachability, RTT, version, and answering endpoint of each member (`--json`). Status is `ok`, `error` (the member answered with an error), `reachable but unresponsive` (TCP connects but the request times out, e.g. a memory-starved node), `offline` (nothing accepts the connection), or `IDENTITY MISMATCH` (one of the member's addresses answered as another node). |
 | `crush cluster refresh-endpoints` | Re-detect this node's addresses now and push them to every member. |
 | `crush cluster name <name>` | Rename this node. |
 | `crush cluster leave` | Leave the cluster. |
-| `crush cluster upgrade [version]` | Upgrade this node, then every member, to one release, and wait until each reports it (`--no-wait`, `--timeout`). |
+| `crush cluster upgrade [version]` | Upgrade this node, then ask every member to upgrade to one release. Each member must acknowledge; transport failures are retried with backoff (4 attempts, 10s each). The command prints each member's result (`acked`, `failed`, `unresponsive`, `offline`), waits until members report the release (`--no-wait`, `--timeout`), and exits non-zero naming any member that did not ack. `--only a,b` re-targets just those members (the command prints the exact invocation for stragglers); `--json` prints per-member results. |
 | `crush cluster install-service` / `uninstall-service` | Manage the launchd/systemd daemon. |
 | `crush upgrade [version]` | `go install` a release over the running binary (same directory) and restart the local daemon. |
 | `crush debug goroutines\|logs\|transfers [--node name]` | Inspect this server or another member: full goroutine dump, log tail (`-n`, `--level`, `--grep`), and moves being sent or received with their current step. |

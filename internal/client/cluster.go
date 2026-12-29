@@ -94,8 +94,8 @@ func (c *Client) ClusterLeave(ctx context.Context) (proto.ClusterTokenResponse, 
 }
 
 // ClusterUpgrade asks every other member to install version.
-func (c *Client) ClusterUpgrade(ctx context.Context, version string) (proto.ClusterTokenResponse, error) {
-	return clusterCall[proto.ClusterTokenResponse](ctx, c, http.MethodPost, "/cluster/upgrade", proto.ClusterUpgradeRequest{Version: version})
+func (c *Client) ClusterUpgrade(ctx context.Context, version string, only []string) (proto.ClusterUpgradeResponse, error) {
+	return clusterCall[proto.ClusterUpgradeResponse](ctx, c, http.MethodPost, "/cluster/upgrade", proto.ClusterUpgradeRequest{Version: version, Only: only})
 }
 
 // ClusterSetName renames this node.

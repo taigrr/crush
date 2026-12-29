@@ -21,11 +21,14 @@ type Status struct {
 	KeyVersion int           `json:"key_version,omitempty"`
 	Members    []Member      `json:"members,omitempty"`
 	Pending    []JoinRequest `json:"pending,omitempty"`
+	// VersionRejects lists peers this node refused for running another
+	// release, typically upgrade stragglers.
+	VersionRejects []VersionReject `json:"version_rejects,omitempty"`
 }
 
 // Status returns this node's cluster status.
 func (n *Node) Status() Status {
-	s := Status{Self: n.info(), Listening: n.Listening()}
+	s := Status{Self: n.info(), Listening: n.Listening(), VersionRejects: n.VersionRejects()}
 	st, err := n.store.Snapshot()
 	if err != nil {
 		return s
@@ -291,12 +294,6 @@ func (n *Node) Leave(ctx context.Context) []error {
 	return errs
 }
 
-// UpgradeAll asks every other member to install version (empty means
-// latest) and restart.
-func (n *Node) UpgradeAll(ctx context.Context, version string) []error {
-	return n.broadcast(ctx, "/cluster/v1/upgrade", upgradeBody{Version: version}, "")
-}
-
 // Ping fetches a member's info.
 func (n *Node) Ping(ctx context.Context, m Member) (NodeInfo, time.Duration, error) {
 	res := n.PingMember(ctx, m)
@@ -312,7 +309,10 @@ type PingResult struct {
 	// WrongPeer names the node that answered at one of the member's
 	// addresses in its place (a stale address now held by someone else).
 	WrongPeer string
-	Err       error
+	// Status classifies the outcome: ok, error, unresponsive (TCP
+	// connects but the request times out), or offline.
+	Status PingStatus
+	Err    error
 }
 
 // PingMember fetches a member's info, reporting the endpoint used and
@@ -326,6 +326,14 @@ func (n *Node) PingMember(ctx context.Context, m Member) PingResult {
 	if res.Err == nil && res.Info.NodeID != m.NodeID {
 		res.Err = fmt.Errorf("%s answered as %s: %w", res.Endpoint, res.Info.Name, errWrongPeer)
 		res.WrongPeer = res.Info.Name
+	}
+	switch {
+	case res.Err == nil:
+		res.Status = PingOK
+	case res.WrongPeer != "" || IsPeerStatus(res.Err):
+		res.Status = PingError
+	default:
+		res.Status = n.classifyTransport(context.WithoutCancel(ctx), m, res.Err)
 	}
 	return res
 }

@@ -116,6 +116,7 @@ func (n *Node) versioned(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		proto, _ := strconv.Atoi(r.Header.Get(headerProtocol))
 		if err := CheckCompatible(n.version, r.Header.Get(headerVersion), proto); err != nil {
+			n.recordVersionReject(r, r.Header.Get(headerVersion), err)
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
@@ -164,6 +165,9 @@ func (n *Node) touch(nodeID, version string) {
 	n.MarkSeen(nodeID, time.Now().UTC())
 	if version == "" {
 		return
+	}
+	if version == n.version {
+		n.clearVersionReject(nodeID)
 	}
 	st, err := n.store.Snapshot()
 	if err != nil {

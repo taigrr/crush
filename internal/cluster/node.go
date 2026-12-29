@@ -91,6 +91,8 @@ type Node struct {
 	// rotateStartHook, when set (tests only), runs in RotateKey after the
 	// new key version is chosen and before it is distributed.
 	rotateStartHook func()
+	// rejects remembers peers refused for running another release.
+	rejects rejectLog
 
 	// OnUpgrade is invoked when a member asks this node to upgrade. It
 	// should install that release (empty means latest) and restart

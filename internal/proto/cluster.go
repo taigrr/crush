@@ -28,6 +28,13 @@ type ClusterRefRequest struct {
 type ClusterUpgradeRequest struct {
 	// Version is the release tag; empty means latest.
 	Version string `json:"version,omitempty"`
+	// Only re-targets these node IDs or names (empty: every member).
+	Only []string `json:"only,omitempty"`
+}
+
+// ClusterUpgradeResponse reports each member's answer to an upgrade.
+type ClusterUpgradeResponse struct {
+	Results []cluster.UpgradeResult `json:"results"`
 }
 
 // ClusterTokenResponse carries a join token and per-member errors from
@@ -43,7 +50,10 @@ type ClusterPingResult struct {
 	Name      string `json:"name"`
 	RTTMillis int64  `json:"rtt_ms"`
 	Version   string `json:"version,omitempty"`
-	Error     string `json:"error,omitempty"`
+	// Status is ok, error, unresponsive (TCP connects but the request
+	// times out), or offline.
+	Status cluster.PingStatus `json:"status,omitempty"`
+	Error  string             `json:"error,omitempty"`
 	// Endpoint is the address that answered (or was tried last).
 	Endpoint string `json:"endpoint,omitempty"`
 	// WrongPeer names the node that answered at one of the member's
