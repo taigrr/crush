@@ -453,7 +453,7 @@ func gatherStats(ctx context.Context, conn *sql.DB) (*Stats, error) {
 		prompt := nullFloat64ToInt64(d.PromptTokens)
 		completion := nullFloat64ToInt64(d.CompletionTokens)
 		stats.UsageByDay = append(stats.UsageByDay, DailyUsage{
-			Day:              fmt.Sprintf("%v", d.Day),
+			Day:              d.Day.String,
 			PromptTokens:     prompt,
 			CompletionTokens: completion,
 			TotalTokens:      prompt + completion,
@@ -509,7 +509,7 @@ func gatherStats(ctx context.Context, conn *sql.DB) (*Stats, error) {
 	}
 	for _, r := range recent {
 		stats.RecentActivity = append(stats.RecentActivity, DailyActivity{
-			Day:          fmt.Sprintf("%v", r.Day),
+			Day:          r.Day.String,
 			SessionCount: r.SessionCount,
 			TotalTokens:  nullFloat64ToInt64(r.TotalTokens),
 			Cost:         r.Cost.Float64,
