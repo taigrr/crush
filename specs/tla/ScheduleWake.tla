@@ -53,10 +53,13 @@ Adopt(c) == pc[c] = "start" /\ registered = 1
             /\ pc' = [pc EXCEPT ![c] = "ready"] /\ holds' = holds \cup {c}
             /\ UNCHANGED <<registered, built, stop, busy, crashedRun>>
 
-\* app.New: "No turn can be running yet" -- sweep running -> interrupted.
+\* app.New sweeps running -> interrupted. Fixed (SCH-3): only the first
+\* app on a freshly opened pooled connection sweeps (db.ClaimStartupSweep),
+\* i.e. when no other live app shares the database.
 BuildApp(c) == pc[c] = "building"
                /\ built' = built + 1
-               /\ stop' = (IF stop = "running" THEN "interrupted" ELSE stop)
+               /\ stop' = (IF stop = "running" /\ built = 0
+                            THEN "interrupted" ELSE stop)
                /\ pc' = [pc EXCEPT ![c] = "built"]
                /\ UNCHANGED <<registered, holds, busy, crashedRun>>
 
