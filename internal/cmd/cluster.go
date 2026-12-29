@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -229,6 +230,16 @@ func renderClusterStatus(w io.Writer, st cluster.Status) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", name, shortID(m.NodeID), m.Version, seen, strings.Join(eps, ", "))
 	}
 	_ = tw.Flush()
+	if len(st.VersionRejects) > 0 {
+		fmt.Fprintln(w, "\nRejected for version mismatch (upgrade stragglers?):")
+		tw = tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "NAME\tNODE\tFROM\tVERSION\tWHEN")
+		for _, r := range st.VersionRejects {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", cmp.Or(r.Name, "?"), shortID(r.NodeID), r.RemoteAddr, r.RemoteVersion, humanSince(r.At))
+		}
+		_ = tw.Flush()
+		fmt.Fprintln(w, "\nRe-target with `crush cluster upgrade <version> --only <name>`.")
+	}
 	if len(st.Pending) > 0 {
 		fmt.Fprintln(w, "\nPending join requests:")
 		tw = tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
@@ -381,14 +392,24 @@ var clusterPingCmd = &cobra.Command{
 		tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tRTT\tVERSION\tSTATUS")
 		for _, r := range res {
-			status := "ok"
-			if r.Error != "" {
-				status = r.Error
-			}
+			status := pingStatusText(r)
 			fmt.Fprintf(tw, "%s\t%dms\t%s\t%s\n", r.Name, r.RTTMillis, r.Version, status)
 		}
 		return tw.Flush()
 	},
+}
+
+// pingStatusText renders a ping result's status column.
+func pingStatusText(r proto.ClusterPingResult) string {
+	switch r.Status {
+	case cluster.PingOK:
+		return "ok"
+	case cluster.PingUnresponsive:
+		return "reachable but unresponsive: " + r.Error
+	case cluster.PingOffline:
+		return "offline: " + r.Error
+	}
+	return cmp.Or(r.Error, "ok")
 }
 
 var clusterUpgradeCmd = &cobra.Command{
@@ -408,20 +429,70 @@ var clusterUpgradeCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		res, err := c.ClusterUpgrade(cmd.Context(), tag)
+		only, _ := cmd.Flags().GetStringSlice("only")
+		res, err := c.ClusterUpgrade(cmd.Context(), tag, only)
 		if err != nil {
 			return err
 		}
-		printBroadcastErrors(cmd.ErrOrStderr(), res.Errors)
 		out := cmd.OutOrStdout()
-		if noWait, _ := cmd.Flags().GetBool("no-wait"); noWait {
-			fmt.Fprintf(out, "Asked every member to upgrade to %s. Check with `crush cluster ping`.\n", tag)
+		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
+			enc := json.NewEncoder(out)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(res); err != nil {
+				return err
+			}
+			if missed := upgradeStragglers(res.Results); len(missed) > 0 {
+				return fmt.Errorf("%d member(s) did not acknowledge the upgrade", len(missed))
+			}
 			return nil
 		}
-		timeout, _ := cmd.Flags().GetDuration("timeout")
-		fmt.Fprintf(out, "Asked every member to upgrade to %s; waiting for them to come back...\n", tag)
-		return waitForUpgrade(cmd.Context(), cmd, tag, timeout)
+		missed := reportUpgradeResults(out, tag, res.Results)
+		if noWait, _ := cmd.Flags().GetBool("no-wait"); noWait {
+			fmt.Fprintf(out, "Check with `crush cluster ping`.\n")
+		} else {
+			timeout, _ := cmd.Flags().GetDuration("timeout")
+			fmt.Fprintf(out, "Waiting for members to come back on %s...\n", tag)
+			if err := waitForUpgrade(cmd.Context(), cmd, tag, timeout); err != nil {
+				return err
+			}
+		}
+		if len(missed) > 0 {
+			return fmt.Errorf("upgrade not acknowledged by: %s", strings.Join(missed, ", "))
+		}
+		return nil
 	},
+}
+
+// upgradeStragglers returns the names of members that did not ack.
+func upgradeStragglers(results []cluster.UpgradeResult) []string {
+	var out []string
+	for _, r := range results {
+		if r.Outcome != cluster.UpgradeAcked {
+			out = append(out, cmp.Or(r.Name, r.NodeID))
+		}
+	}
+	return out
+}
+
+// reportUpgradeResults prints each member's answer and, for any that
+// did not acknowledge, the command that re-targets them. It returns the
+// stragglers' names.
+func reportUpgradeResults(w io.Writer, tag string, results []cluster.UpgradeResult) []string {
+	if len(results) == 0 {
+		fmt.Fprintln(w, "No other members.")
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tRESULT\tATTEMPTS\tERROR")
+	for _, r := range results {
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%s\n", cmp.Or(r.Name, r.NodeID), r.Outcome, r.Attempts, r.Error)
+	}
+	_ = tw.Flush()
+	missed := upgradeStragglers(results)
+	if len(missed) > 0 {
+		fmt.Fprintf(w, "\n%d member(s) did not acknowledge. Re-target them later with:\n\n  crush cluster upgrade %s --only %s\n\n", len(missed), tag, strings.Join(missed, ","))
+	}
+	return missed
 }
 
 // waitForUpgrade polls the cluster until every member reports tag,
@@ -714,6 +785,8 @@ A running turn is paused first and resumed on the destination unless
 func init() {
 	sessionMoveCmd.Flags().String("on-conflict", "", "When the destination has different files: backup (move them aside) or keep (move only the conversation)")
 	sessionMoveCmd.Flags().Bool("no-resume", false, "Do not resume a paused turn on the destination")
+	clusterUpgradeCmd.Flags().StringSlice("only", nil, "Only upgrade these members (names or node IDs), e.g. stragglers from a previous run")
+	clusterUpgradeCmd.Flags().Bool("json", false, "Print per-member results as JSON (exits non-zero if any member did not ack)")
 	clusterUpgradeCmd.Flags().Bool("no-wait", false, "Do not wait for members to report the new version")
 	clusterUpgradeCmd.Flags().Duration("timeout", 12*time.Minute, "How long to wait for members to upgrade")
 	sessionMoveCmd.Flags().Bool("gc", false, "Garbage-collect Crush snapshots before sending")

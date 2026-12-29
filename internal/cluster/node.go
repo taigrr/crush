@@ -76,6 +76,8 @@ type Node struct {
 	// gossipSynced is set once a gossip round reached a peer (or there
 	// was no peer to reach).
 	gossipSynced atomic.Bool
+	// rejects remembers peers refused for running another release.
+	rejects rejectLog
 
 	// OnUpgrade is invoked when a member asks this node to upgrade. It
 	// should install that release (empty means latest) and restart

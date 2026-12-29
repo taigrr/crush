@@ -346,7 +346,8 @@ func (s *Server) handleClusterUpgrade(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	jsonEncode(w, proto.ClusterTokenResponse{Errors: errStrings(n.UpgradeAll(r.Context(), req.Version))})
+	results := n.UpgradeMembers(r.Context(), req.Version, cluster.UpgradeOptions{Only: req.Only})
+	jsonEncode(w, proto.ClusterUpgradeResponse{Results: results})
 }
 
 // handleClusterName handles "rename this node".
@@ -399,9 +400,9 @@ func (s *Server) handleClusterPing(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		info, rtt, err := n.Ping(ctx, m)
+		info, rtt, status, err := n.Probe(ctx, m)
 		cancel()
-		res := proto.ClusterPingResult{NodeID: m.NodeID, Name: m.Name, RTTMillis: rtt.Milliseconds(), Version: info.Version}
+		res := proto.ClusterPingResult{NodeID: m.NodeID, Name: m.Name, RTTMillis: rtt.Milliseconds(), Version: info.Version, Status: status}
 		if err != nil {
 			res.Error = err.Error()
 		}

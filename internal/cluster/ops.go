@@ -20,11 +20,14 @@ type Status struct {
 	KeyVersion int           `json:"key_version,omitempty"`
 	Members    []Member      `json:"members,omitempty"`
 	Pending    []JoinRequest `json:"pending,omitempty"`
+	// VersionRejects lists peers this node refused for running another
+	// release, typically upgrade stragglers.
+	VersionRejects []VersionReject `json:"version_rejects,omitempty"`
 }
 
 // Status returns this node's cluster status.
 func (n *Node) Status() Status {
-	s := Status{Self: n.info(), Listening: n.Listening()}
+	s := Status{Self: n.info(), Listening: n.Listening(), VersionRejects: n.VersionRejects()}
 	st, err := n.store.Snapshot()
 	if err != nil {
 		return s
@@ -279,12 +282,6 @@ func (n *Node) Leave(ctx context.Context) []error {
 		errs = append(errs, err)
 	}
 	return errs
-}
-
-// UpgradeAll asks every other member to install version (empty means
-// latest) and restart.
-func (n *Node) UpgradeAll(ctx context.Context, version string) []error {
-	return n.broadcast(ctx, "/cluster/v1/upgrade", upgradeBody{Version: version}, "")
 }
 
 // Ping fetches a member's info.
