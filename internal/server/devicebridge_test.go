@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -931,4 +932,34 @@ func TestDeviceStreamCreditBoundedByRing(t *testing.T) {
 	require.Equal(t, endCreditTimeout, s.reason)
 	s.reason = ""
 	require.True(t, s.resume(-1, 10), "every unacked frame stays resumable")
+}
+
+// DEV-2: a resume replays no more frames than the credit it grants.
+func TestDeviceStreamResumeReplayWithinCredit(t *testing.T) {
+	t.Parallel()
+	srv, _ := initPhoneNode(t)
+	b := srv.pairing.bridge.Load()
+	var published []string
+	s := &deviceStream{b: b, id: "n_2", subject: "crush.client.v1.dev.ev.n_2", tune: streamTuning{ring: 4}, cancel: func() {}, credit: 4}
+	s.onPublish = func(data []byte) { published = append(published, string(data)) }
+	s.cond = newCond(s)
+	for i := range int64(4) {
+		s.mu.Lock()
+		s.remember(ringFrame{seq: i, data: fmt.Appendf(nil, "%d", i)})
+		s.sent++
+		s.mu.Unlock()
+	}
+	received := func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := published
+		published = nil
+		return out
+	}
+	require.True(t, s.resume(-1, 1))
+	require.Equal(t, []string{"0"}, received(), "replay must fit the new credit")
+	s.ack(0, 1)
+	require.Equal(t, []string{"1"}, received(), "an ack lets the next buffered frame out")
+	s.ack(1, 4)
+	require.Equal(t, []string{"2", "3"}, received())
 }

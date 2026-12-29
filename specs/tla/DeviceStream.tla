@@ -5,7 +5,7 @@
 \*   Emit          runStream loop body, devicestream.go:542-574
 \*                 (waitCredit 607-631, remember 496-511, sent++ 571)
 \*   Ack(q, c)     onAck, devicestream.go:392-415
-\*   Resume(a, c)  openStream resume path 260-274 -> resume 472-493
+\*   Resume(a, c)  openStream resume path -> resume, releaseLocked
 \*   Heartbeat     watch tick, devicestream.go:650-659 (no reason check)
 \*   WatchEnd      watch revoked/idle -> end, devicestream.go:646-648,660-663
 \*   CreditTimeout waitCredit expiry -> end, devicestream.go:620-624
@@ -61,16 +61,21 @@ Emit == /\ phase = "loop" /\ reason = "" /\ ~ctxDone
 Ack(q, c) == /\ phase # "closed"
              /\ acked' = IF q >= acked /\ q < sent THEN q + 1 ELSE acked
              /\ credit' = c
-             /\ UNCHANGED <<sent, ring, reason, phase, ctxDone, pub, replay>>
+             /\ replay' = 0
+             /\ UNCHANGED <<sent, ring, reason, phase, ctxDone, pub>>
 
-ReplaySeq(a) == [i \in 1..Cardinality({q \in ring : q > a}) |->
-                   <<"ev", a + i>>]
+\* A resume publishes buffered frames only as far as the new window
+\* (releaseLocked, DEV-2 fix); acks release the rest.
+ReplayN(a, c) == LET n == Cardinality({q \in ring : q > a})
+                     w == IF c < Ring THEN c ELSE Ring
+                 IN IF n < w THEN n ELSE w
+ReplaySeq(a, c) == [i \in 1..ReplayN(a, c) |-> <<"ev", a + i>>]
 
 Resume(a, c) == /\ phase # "closed" /\ reason = ""
                 /\ a >= -1 /\ a < sent
                 /\ a + 1 >= sent - Cardinality(ring)
-                /\ pub' = pub \o ReplaySeq(a)
-                /\ replay' = Cardinality({q \in ring : q > a})
+                /\ pub' = pub \o ReplaySeq(a, c)
+                /\ replay' = ReplayN(a, c)
                 /\ acked' = IF acked > a + 1 THEN acked ELSE a + 1
                 /\ credit' = c
                 /\ UNCHANGED <<sent, ring, reason, phase, ctxDone>>
