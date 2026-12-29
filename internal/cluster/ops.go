@@ -257,11 +257,12 @@ func (n *Node) RotateKey(ctx context.Context) (string, []error, error) {
 	}
 	// Distribute before switching locally so members still trust our
 	// current certificate while receiving the new key.
-	errs := n.broadcast(ctx, "/cluster/v1/rotate", body, "")
+	errs := n.broadcast(ctx, rotatePath, body, "")
+	if n.rotateHook != nil {
+		n.rotateHook()
+	}
 	err = n.store.Update(func(st *State) error {
-		st.PrevKey = st.Key
-		st.Key = body.Key
-		st.KeyVersion = body.KeyVersion
+		st.adoptKey(body.Key, body.KeyVersion)
 		return nil
 	})
 	if err != nil {
@@ -316,6 +317,11 @@ func (n *Node) broadcastTo(ctx context.Context, members []Member, path string, b
 	for _, m := range members {
 		cctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 		err := n.callMember(cctx, m, http.MethodPost, path, body, nil)
+		if err != nil && path == rotatePath && peerRejectedCert(err) {
+			// The member missed an earlier rotation; reach it with the
+			// previous key so it still receives this one.
+			err = n.callMemberPrevKey(cctx, m, http.MethodPost, path, body, nil)
+		}
 		cancel()
 		if err != nil {
 			slog.Warn("Cluster broadcast failed", "path", path, "member", m.Name, "error", err)

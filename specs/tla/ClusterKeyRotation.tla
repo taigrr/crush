@@ -1,6 +1,6 @@
 ---- MODULE ClusterKeyRotation ----
 (***************************************************************************)
-(* Cluster key rotation and mTLS trust, as the Go code is today.           *)
+(* Cluster key rotation and mTLS trust, with the CL-1 key push.             *)
 (*                                                                         *)
 (* Every node mints its leaf cert from its own current key (Key) and       *)
 (* trusts certs signed under {Key, PrevKey}. Node-to-node traffic is      *)
@@ -25,9 +25,13 @@
 (*                 ops.go:143-166   completeJoin: Key=rsp.Key, no PrevKey  *)
 (*   GoOffline/GoOnline            node unreachable for a while            *)
 (*                                                                         *)
-(* No other path distributes keys: gossip (gossip.go:112-170) carries     *)
-(* only members and departures, and broadcastRetry is not used for        *)
-(* /rotate. Abstracted: cert expiry, cluster IDs, NATS routes (they use    *)
+(*   CatchUp(a,b)  gossip.go pushKey: when a's gossip call to member b is *)
+(*                 rejected at the TLS layer, a calls b again presenting *)
+(*                 a cert for PrevKey and POSTs its current key; b        *)
+(*                 serves its own current cert, which a must trust.      *)
+(*                 (fix for CL-1)                                         *)
+(*                                                                         *)
+(* broadcastRetry is not used for /rotate. Abstracted: cert expiry, cluster IDs, NATS routes (they use    *)
 (* the same trustedKeys, mesh.go:430), leave, HTTP timeouts, the token    *)
 (* string (joiner's token carries key 0).                                  *)
 (***************************************************************************)
@@ -66,9 +70,14 @@ RotStart(r) ==
   /\ nextKey' = nextKey + 1
   /\ UNCHANGED <<key, prev, ver, hasState, online, members, joinPC>>
 
+\* ops.go broadcastTo: a /rotate call rejected at the TLS layer is retried
+\* presenting a cert for PrevKey; t serves its own current cert.
+PrevLink(a, b) == hasState[a] /\ hasState[b] /\ online[a] /\ online[b]
+                  /\ prev[a] \in Trust(b) /\ key[b] \in Trust(a)
+
 RotSend(r, t) ==
   /\ rot[r].pc = "bcast" /\ t \in rot[r].targets
-  /\ Link(r, t)
+  /\ Link(r, t) \/ PrevLink(r, t)
   /\ IF rot[r].v > ver[t]
        THEN /\ prev' = [prev EXCEPT ![t] = key[t]]
             /\ key' = [key EXCEPT ![t] = rot[r].k]
@@ -79,15 +88,18 @@ RotSend(r, t) ==
 
 RotFail(r, t) ==
   /\ rot[r].pc = "bcast" /\ t \in rot[r].targets
-  /\ ~Link(r, t)
+  /\ ~Link(r, t) /\ ~PrevLink(r, t)
   /\ rot' = [rot EXCEPT ![r].targets = @ \ {t}]
   /\ UNCHANGED <<key, prev, ver, hasState, online, members, joinPC, nextKey>>
 
 RotCommit(r) ==
   /\ rot[r].pc = "bcast" /\ rot[r].targets = {}
-  /\ prev' = [prev EXCEPT ![r] = key[r]]
-  /\ key' = [key EXCEPT ![r] = rot[r].k]
-  /\ ver' = [ver EXCEPT ![r] = rot[r].v]
+  \* state.go adoptKey: a key pushed back to r mid-broadcast already won.
+  /\ IF rot[r].v > ver[r]
+       THEN /\ prev' = [prev EXCEPT ![r] = key[r]]
+            /\ key' = [key EXCEPT ![r] = rot[r].k]
+            /\ ver' = [ver EXCEPT ![r] = rot[r].v]
+       ELSE UNCHANGED <<key, prev, ver>>
   /\ rot' = [rot EXCEPT ![r] = [pc |-> "idle", k |-> 0, v |-> 0, targets |-> {}]]
   /\ UNCHANGED <<hasState, online, members, joinPC, nextKey>>
 
@@ -114,6 +126,19 @@ JoinComplete ==
   /\ ver' = [ver EXCEPT ![Joiner] = ver[Inviter]]
   /\ UNCHANGED <<online, members, rot, nextKey>>
 
+\* gossip.go pushKey: b serves key[b], a presents prev[a].
+CatchUpOK(a, b) ==
+  /\ hasState[a] /\ hasState[b] /\ online[a] /\ online[b]
+  /\ a \in members /\ b \in members /\ a # b
+  /\ ~Link(a, b) /\ ver[a] > ver[b] /\ PrevLink(a, b)
+
+CatchUp(a, b) ==
+  /\ CatchUpOK(a, b)
+  /\ prev' = [prev EXCEPT ![b] = key[b]]
+  /\ key' = [key EXCEPT ![b] = key[a]]
+  /\ ver' = [ver EXCEPT ![b] = ver[a]]
+  /\ UNCHANGED <<hasState, online, members, rot, joinPC, nextKey>>
+
 GoOffline(n) == AllowOffline /\ online[n] /\ online' = [online EXCEPT ![n] = FALSE]
                 /\ UNCHANGED <<key, prev, ver, hasState, members, rot, joinPC, nextKey>>
 GoOnline(n) == ~online[n] /\ online' = [online EXCEPT ![n] = TRUE]
@@ -122,6 +147,7 @@ GoOnline(n) == ~online[n] /\ online' = [online EXCEPT ![n] = TRUE]
 Next ==
   \/ \E r \in Nodes : RotStart(r) \/ RotCommit(r)
   \/ \E r, t \in Nodes : RotSend(r, t) \/ RotFail(r, t)
+  \/ \E a, b \in Nodes : CatchUp(a, b)
   \/ JoinRequest \/ Approve \/ JoinComplete
   \/ \E n \in Nodes : GoOffline(n) \/ GoOnline(n)
 
@@ -133,6 +159,7 @@ TypeOK == joinPC \in {"none", "out", "pending", "approved", "done"}
 Quiescent ==
   /\ \A n \in Nodes : rot[n].pc = "idle" /\ online[n]
   /\ joinPC \in {"none", "out", "done"}
+  /\ \A a, b \in Nodes : ~CatchUpOK(a, b)
 
 \* docs/cluster.md: "pinned members keep working"; unreachable members
 \* "keep the old key (still trusted as prev_key)". Since no other path
