@@ -77,15 +77,32 @@ Serve(p, r) ==
   /\ msgs' = msgs \cup {[from |-> p, to |-> r, v |-> ver[p]]}
   /\ UNCHANGED <<own, moved, ver, gver, mvs, nmoves, badApply, regress, lostWrite>>
 
+\* REP-4/5 fix (replica.go staleSessionRow): a session row older than the
+\* local copy is skipped, and an owner change needs a strictly newer row.
+Fresh(m, r) ==
+  \/ own[r] = "none"
+  \/ m.v > ver[r]
+  \/ (m.v = ver[r] /\ own[r] = m.from)
+
 Apply(m) ==
   /\ m \in msgs
   /\ msgs' = msgs \ {m}
   /\ LET r == m.to IN
-     IF Owns(r)
+     IF Owns(r) \/ ~Fresh(m, r)
        THEN UNCHANGED <<own, ver, badApply, regress>>
        ELSE /\ own' = [own EXCEPT ![r] = m.from]
             /\ ver' = [ver EXCEPT ![r] = m.v]
-            /\ badApply' = (badApply \/ ~Owns(m.from) \/ moved[m.from])
+            \* Bad: a node that no longer owns the session repoints a copy
+            \* that names another owner without carrying newer content.
+            \* Strictly newer content from a former owner (it owned the
+            \* session after the owner this copy names) is progress. An
+            \* in-flight batch may
+            \* still reach a replica with no copy, or one that names the
+            \* sender, carrying the sender's last (current) content; it is
+            \* read-only and replaced by the new owner's newer row.
+            /\ badApply' = (badApply \/ ((~Owns(m.from) \/ moved[m.from])
+                                         /\ own[r] \notin {"none", m.from}
+                                         /\ m.v <= ver[r]))
             /\ regress' = (regress \/ m.v < ver[r])
   /\ UNCHANGED <<moved, gver, mvs, nmoves, lostWrite>>
 
@@ -107,9 +124,11 @@ Import(mv) ==
   /\ NotOwnedAt(mv.dst)
   /\ own' = [own EXCEPT ![mv.dst] = mv.src]
   /\ moved' = [moved EXCEPT ![mv.dst] = FALSE]
-  /\ ver' = [ver EXCEPT ![mv.dst] = ver[mv.src]]
+  \* The ownership UPDATE fires the updated_at trigger: a newer version.
+  /\ gver' = gver + 1
+  /\ ver' = [ver EXCEPT ![mv.dst] = gver + 1]
   /\ mvs' = (mvs \ {mv}) \cup {[mv EXCEPT !.ph = "imported", !.v = ver[mv.src]]}
-  /\ UNCHANGED <<gver, msgs, nmoves, badApply, regress, lostWrite>>
+  /\ UNCHANGED <<msgs, nmoves, badApply, regress, lostWrite>>
 
 Release(mv) ==
   /\ mv \in mvs /\ mv.ph = "imported"
@@ -125,9 +144,13 @@ Release(mv) ==
 \* leaves the session with no owner, never two.
 Claim(mv) ==
   /\ mv \in mvs /\ mv.ph = "released"
-  /\ own' = IF own[mv.dst] = mv.src THEN [own EXCEPT ![mv.dst] = mv.dst] ELSE own
+  /\ IF own[mv.dst] = mv.src
+       THEN /\ own' = [own EXCEPT ![mv.dst] = mv.dst]
+            /\ gver' = gver + 1
+            /\ ver' = [ver EXCEPT ![mv.dst] = gver + 1]
+       ELSE UNCHANGED <<own, gver, ver>>
   /\ mvs' = mvs \ {mv}
-  /\ UNCHANGED <<moved, ver, gver, msgs, nmoves, badApply, regress, lostWrite>>
+  /\ UNCHANGED <<moved, msgs, nmoves, badApply, regress, lostWrite>>
 
 \* TransferSend fails before the source released anything.
 SendFail(mv) ==
@@ -152,7 +175,9 @@ QuiescentOneOwner == mvs = {} => AtMostOneOwner
 \* A move never loses the session: once no move is in flight someone owns
 \* it. During Release..Claim nobody does (read-only everywhere).
 SomeOwner == mvs = {} => Cardinality(Owners) >= 1
-\* replica.go:246-248 "A row is applied only when ... owned by peer".
+\* replica.go:246-248 "A row is applied only when ... owned by peer":
+\* a batch from a node that no longer owns the session never overrides a
+\* replica's existing copy.
 ReplicaOnlyFromOwner == ~badApply
 \* Replicas only move forward (eventual convergence to the owner's row).
 ReplicaNoRegress == ~regress
