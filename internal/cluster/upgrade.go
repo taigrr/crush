@@ -117,6 +117,7 @@ func (n *Node) UpgradeMembers(ctx context.Context, version string, opts UpgradeO
 func (n *Node) upgradeOne(ctx context.Context, m Member, version string, attempts int, perTry, backMin, backMax time.Duration) UpgradeResult {
 	res := UpgradeResult{NodeID: m.NodeID, Name: m.Name}
 	backoff := backMin
+retry:
 	for res.Attempts < attempts {
 		res.Attempts++
 		cctx, cancel := context.WithTimeout(ctx, perTry)
@@ -138,6 +139,7 @@ func (n *Node) upgradeOne(ctx context.Context, m Member, version string, attempt
 		}
 		select {
 		case <-ctx.Done():
+			break retry
 		case <-time.After(backoff):
 		}
 		backoff = min(backoff*2, backMax)
@@ -159,6 +161,10 @@ func (n *Node) classifyTransport(ctx context.Context, m Member, err error) PingS
 	if !isTimeout(err) {
 		return PingOffline
 	}
+	// The probe gets its own budget: the attempt that just failed has
+	// usually used up the caller's deadline, and a dial under it would
+	// report every hung member as offline.
+	ctx = context.WithoutCancel(ctx)
 	var dialer net.Dialer
 	for _, ep := range m.Endpoints {
 		if ep.Kind != EndpointDirect {
