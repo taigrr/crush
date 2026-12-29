@@ -380,6 +380,9 @@ type Options struct {
 	DisabledSkills            []string      `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 	Sound                     *SoundOptions `json:"sound,omitempty" jsonschema:"description=Server-side notification sound settings"`
 	Voice                     *VoiceOptions `json:"voice,omitempty" jsonschema:"description=Realtime voice settings for paired mobile devices"`
+	// BackgroundJobMaxDuration caps the wall-clock time of a background
+	// bash job (Go duration). "0" disables the cap.
+	BackgroundJobMaxDuration string `json:"background_job_max_duration,omitempty" jsonschema:"description=Wall-clock cap for background bash jobs as a Go duration; the job and its whole process tree are killed when it is reached. 0 disables the cap.,default=24h,example=6h,example=0"`
 }
 
 // VoiceOptions configures the realtime voice credentials Crush mints for

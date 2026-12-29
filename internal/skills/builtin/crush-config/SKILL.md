@@ -246,7 +246,7 @@ custom role names (e.g. `scout`), each a full model selection:
 > The following skill paths are loaded by default and DO NOT NEED to be added to `skills_paths`:
 > `.agents/skills`, `.crush/skills`, `.claude/skills`, `.cursor/skills`
 
-Other options: `context_paths`, `progress`, `notification_style` (`auto`, `native`, `osc`, `bell`, `disabled`; supersedes the deprecated `disable_notifications`), `disable_auto_summarize`, `disable_metrics`, `disable_provider_auto_update`, `disable_default_providers`, `data_directory`, `initialize_as`.
+Other options: `context_paths`, `progress`, `notification_style` (`auto`, `native`, `osc`, `bell`, `disabled`; supersedes the deprecated `disable_notifications`), `disable_auto_summarize`, `disable_metrics`, `disable_provider_auto_update`, `disable_default_providers`, `data_directory`, `initialize_as`, `background_job_max_duration` (Go duration, default `24h`; when a background bash job runs this long, it and its whole process tree are killed; `"0"` disables the cap).
 
 Voice for paired phones: `options.voice.api_key` (xAI key, `$VAR` and `$(cmd)` expand at request time) and optional `options.voice.base_url` set the credential Crush uses to mint realtime voice secrets for rush. Without it Crush falls back to `XAI_API_KEY`, the Grok OAuth login, then the `xai`/`grok` provider `api_key`.
 

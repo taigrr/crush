@@ -418,6 +418,21 @@ type PeekSessionInfoResult struct {
 type AgentSession struct {
 	Session
 	IsBusy bool `json:"is_busy"`
+	// BackgroundJobs are the session's background shell jobs.
+	BackgroundJobs []BackgroundJob `json:"background_jobs,omitempty"`
+}
+
+// BackgroundJob is a background shell job owned by a session.
+type BackgroundJob struct {
+	ID          string `json:"id"`
+	Command     string `json:"command"`
+	Description string `json:"description,omitempty"`
+	WorkingDir  string `json:"working_dir,omitempty"`
+	Running     bool   `json:"running"`
+	// PIDs are the live process group IDs the job owns.
+	PIDs []int `json:"pids,omitempty"`
+	// StartedAt is unix seconds.
+	StartedAt int64 `json:"started_at"`
 }
 
 // IsZero checks if the AgentSession is zero-valued.

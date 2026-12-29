@@ -147,7 +147,9 @@ func withNonInteractiveEnv(env []string) []string {
 //     that deny rules see the already-resolved argv of anything the
 //     script exec's rather than the outer path-prefixed wrapper;
 //  3. block list;
-//  4. optional Go coreutils (only when useGoCoreUtils is on).
+//  4. optional Go coreutils (only when useGoCoreUtils is on);
+//  5. the process-group exec handler, so external commands can be killed
+//     together with their children.
 func standardHandlers(blockFuncs []BlockFunc) []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 	handlers := []func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc{
 		builtinHandler(),
@@ -157,7 +159,8 @@ func standardHandlers(blockFuncs []BlockFunc) []func(next interp.ExecHandlerFunc
 	if useGoCoreUtils {
 		handlers = append(handlers, coreutils.ExecHandler)
 	}
-	return handlers
+	// Last: anything still external runs in its own process group.
+	return append(handlers, groupExecHandler())
 }
 
 // builtinHandler returns middleware that dispatches recognized Crush

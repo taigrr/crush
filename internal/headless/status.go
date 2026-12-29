@@ -36,6 +36,9 @@ type SessionStatus struct {
 	Last          *LastTurn             `json:"last,omitempty"`
 	Usage         Usage                 `json:"usage"`
 	AttachCommand string                `json:"attach_command"`
+	// BackgroundJobs are the session's background shell jobs, with the
+	// process group IDs each one still owns.
+	BackgroundJobs []proto.BackgroundJob `json:"background_jobs,omitempty"`
 }
 
 // LastTurn summarizes the most recent completed turn of an idle session.
@@ -79,6 +82,9 @@ func BuildStatus(ctx context.Context, c StatusClient, workspaceID, cwd string, s
 	info, err := c.GetAgentSessionInfo(ctx, workspaceID, sess.ID)
 	if err != nil {
 		return st, err
+	}
+	if info != nil {
+		st.BackgroundJobs = info.BackgroundJobs
 	}
 	if queued, err := c.GetAgentSessionQueuedPrompts(ctx, workspaceID, sess.ID); err == nil {
 		st.QueuedPrompts = queued
