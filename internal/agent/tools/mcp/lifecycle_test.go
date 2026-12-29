@@ -351,3 +351,38 @@ func TestGetOrRenewClient_RestoresPromptsAndResources(t *testing.T) {
 	require.Equal(t, Counts{Tools: 1, Prompts: 1, Resources: 1}, info.Counts,
 		"reported counts must match the restored registries")
 }
+
+// TestInitClient_ClosesReplacedSession reproduces MCP-1: re-initializing a
+// server that already has a live session must close the old session
+// instead of overwriting and leaking it.
+func TestInitClient_ClosesReplacedSession(t *testing.T) {
+	const name = "test-init-replace"
+	t.Cleanup(func() {
+		if s, ok := sessions.Take(name); ok {
+			_ = s.Close()
+		}
+		allTools.Del(name)
+		allPrompts.Del(name)
+		allResources.Del(name)
+		states.Del(name)
+	})
+
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+
+	old, oldCtx := liveSession(t, "send_message")
+	sessions.Set(name, old)
+
+	replacement, _ := liveSession(t, "send_message")
+	origNewSession := newSession
+	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, config.VariableResolver) (*ClientSession, error) {
+		return replacement, nil
+	}
+	t.Cleanup(func() { newSession = origNewSession })
+
+	require.NoError(t, initClient(t.Context(), cfg, name, cfg.Config().MCP[name], cfg.Resolver()))
+
+	current, ok := sessions.Get(name)
+	require.True(t, ok)
+	require.Same(t, replacement, current)
+	require.Error(t, oldCtx.Err(), "the replaced session must be closed, not leaked")
+}

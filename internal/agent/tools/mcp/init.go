@@ -317,11 +317,17 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 		return nil
 	}
 
+	// Serialize with lazy renewals and other initializations of this
+	// server so two of them cannot both publish a session.
+	mu := renewLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+
 	// Set initial starting state.
 	updateState(name, StateStarting, nil, nil, Counts{})
 
 	// createSession handles its own timeout internally.
-	session, err := createSession(ctx, cfg, name, m, resolver)
+	session, err := newSession(ctx, cfg, name, m, resolver)
 	if err != nil {
 		// If an OAuth MCP fails because the saved token is no longer
 		// valid or no token could be obtained, clear the stale token and
@@ -355,7 +361,18 @@ func initClient(ctx context.Context, cfg *config.ConfigStore, name string, m con
 	}
 
 	updatePrompts(name, prompts)
-	sessions.Set(name, session)
+	var replaced *ClientSession
+	sessions.Update(name, func(current *ClientSession, present bool) (*ClientSession, bool) {
+		if present && current != session {
+			replaced = current
+		}
+		return session, true
+	})
+	if replaced != nil {
+		// Re-initializing (e.g. /mcp reconnect) must not leak the old
+		// session's process and pipes.
+		closeSession(name, replaced)
+	}
 
 	updateState(name, StateConnected, nil, session, Counts{
 		Tools:   toolCount,

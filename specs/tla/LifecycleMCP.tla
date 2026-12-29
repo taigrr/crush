@@ -12,7 +12,7 @@
 (*     RNew      530      newSession -> a live session object (or fail)   *)
 (*     RSet      577-578  sessions.Set(newSess) + StateConnected; unlock  *)
 (*   Initializer i (initClient 299-366, reached from InitializeSingle 283, *)
-(*   AuthenticateMCP 372, Initialize 221). Takes NO renew lock:            *)
+(*   AuthenticateMCP 372, Initialize 221). Holds renewLock (MCP-1 fix):    *)
 (*     IStart    321      updateState(StateStarting) (no map change)       *)
 (*     INew      324      createSession -> live session (or fail->Error)   *)
 (*     ISet      358-363  sessions.Set(session) + StateConnected           *)
@@ -90,23 +90,29 @@ RSet(r) == rpc[r] = "set"
   /\ rpc' = [rpc EXCEPT ![r] = "done"] /\ Unlock(r)
   /\ UNCHANGED <<live, healthy, next, rs, ipc, is, dpc, initDone, waiter>>
 
-IStart(i) == ipc[i] = "start"
+\* Fixed (MCP-1): initClient holds renewLock(name) from Starting to the end
+\* and closes the session it replaces in the map.
+IStart(i) == ipc[i] = "start" /\ lock = None
+  /\ lock' = i
   /\ state' = "Starting" /\ ipc' = [ipc EXCEPT ![i] = "new"]
-  /\ UNCHANGED <<smap, live, healthy, lock, next, rpc, rs, is, dpc, initDone, waiter>>
+  /\ UNCHANGED <<smap, live, healthy, next, rpc, rs, is, dpc, initDone, waiter>>
 
 INew(i) == ipc[i] = "new"
   /\ ( (\E s \in Sess : (Alloc(s)
           /\ live' = live \cup {s} /\ healthy' = healthy \cup {s}
           /\ is' = [is EXCEPT ![i] = s] /\ ipc' = [ipc EXCEPT ![i] = "set"]
-          /\ UNCHANGED <<smap, state>>))
+          /\ UNCHANGED <<smap, state, lock>>))
      \/ (ErrTake /\ ipc' = [ipc EXCEPT ![i] = "done"]   \* createSession 656/698
+          /\ lock' = None
           /\ UNCHANGED <<healthy, is, next>>) )
-  /\ UNCHANGED <<lock, rpc, rs, dpc, initDone, waiter>>
+  /\ UNCHANGED <<rpc, rs, dpc, initDone, waiter>>
 
 ISet(i) == ipc[i] = "set"
   /\ smap' = is[i] /\ state' = "Connected"
+  /\ live' = (IF smap # None /\ smap # is[i] THEN live \ {smap} ELSE live)
   /\ ipc' = [ipc EXCEPT ![i] = "done"]
-  /\ UNCHANGED <<live, healthy, lock, next, rpc, rs, is, dpc, initDone, waiter>>
+  /\ lock' = None
+  /\ UNCHANGED <<healthy, next, rpc, rs, is, dpc, initDone, waiter>>
 
 Disable == dpc = "idle"
   /\ smap' = None
