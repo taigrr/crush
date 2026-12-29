@@ -1,6 +1,6 @@
 ---- MODULE LifecycleLSP ----
 (***************************************************************************)
-(* LSP client lifecycle for ONE server name, as-is.                       *)
+(* LSP client lifecycle for ONE server name, with LSP-1/LSP-2 fixes.     *)
 (*                                                                         *)
 (* Action -> Go code (internal/lsp):                                       *)
 (*   Check2(p)     manager.go:193-199  second "already running?" check    *)
@@ -30,9 +30,11 @@ Clients == 1..MaxClients
 NoClient == 0
 Accepted == {"Ready", "Starting"}  \* manager.go:163,195,216
 
-VARIABLES mapc, cstate, alive, next, pc, mine, rpc, rc
+VARIABLES mapc, cstate, alive, next, pc, mine, rpc, rc, gen, pgen, retired
 
-vars == <<mapc, cstate, alive, next, pc, mine, rpc, rc>>
+\* gen/pgen model Client.generation (fixed LSP-2): RStart bumps it, a
+\* startup only publishes its outcome if its captured generation is current.
+vars == <<mapc, cstate, alive, next, pc, mine, rpc, rc, gen, pgen, retired>>
 
 TypeOK ==
   /\ mapc \in Clients \cup {NoClient}
@@ -49,12 +51,15 @@ Init ==
   /\ mine = [p \in Procs |-> NoClient]
   /\ rpc = "idle"
   /\ rc = NoClient
+  /\ gen = [c \in Clients |-> 0]
+  /\ pgen = [p \in Procs |-> 0]
+  /\ retired = [c \in Clients |-> FALSE]
 
 InMapAccepted == mapc # NoClient /\ cstate[mapc] \in Accepted
 
 Check2(p) == pc[p] = "check2"
   /\ pc' = [pc EXCEPT ![p] = IF InMapAccepted THEN "done" ELSE "new"]
-  /\ UNCHANGED <<mapc, cstate, alive, next, mine, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, cstate, alive, next, mine, rpc, rc>>
 
 NewClient(p) == pc[p] = "new" /\ next <= MaxClients
   /\ cstate' = [cstate EXCEPT ![next] = "Stopped"]
@@ -62,56 +67,65 @@ NewClient(p) == pc[p] = "new" /\ next <= MaxClients
   /\ mine' = [mine EXCEPT ![p] = next]
   /\ next' = next + 1
   /\ pc' = [pc EXCEPT ![p] = "check3"]
-  /\ UNCHANGED <<mapc, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, rpc, rc>>
 
 \* Fixed (LSP-1): the check, StateStarting, and the map store happen in one
 \* csync.Map.Update (manager.go launch), so Check3/SetMap/MarkStart are atomic.
 Check3Lose(p) == pc[p] = "check3" /\ InMapAccepted
   /\ alive' = [alive EXCEPT ![mine[p]] = FALSE]
   /\ pc' = [pc EXCEPT ![p] = "done"]
-  /\ UNCHANGED <<mapc, cstate, next, mine, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, cstate, next, mine, rpc, rc>>
 
+\* Fixed (LSP-2): a replaced (non-accepted) client is retired and stopped.
 Check3Win(p) == pc[p] = "check3" /\ ~InMapAccepted
   /\ mapc' = mine[p]
   /\ cstate' = [cstate EXCEPT ![mine[p]] = "Starting"]
   /\ pc' = [pc EXCEPT ![p] = "init"]
-  /\ UNCHANGED <<alive, next, mine, rpc, rc>>
+  /\ pgen' = [pgen EXCEPT ![p] = gen[mine[p]]]
+  /\ retired' = (IF mapc # NoClient THEN [retired EXCEPT ![mapc] = TRUE] ELSE retired)
+  /\ alive' = (IF mapc # NoClient THEN [alive EXCEPT ![mapc] = FALSE] ELSE alive)
+  /\ gen' = (IF mapc # NoClient THEN [gen EXCEPT ![mapc] = @ + 1] ELSE gen)
+  /\ UNCHANGED <<next, mine, rpc, rc>>
 
 Check3(p) == Check3Lose(p) \/ Check3Win(p)
 
 InitOk(p) == pc[p] = "init"
   /\ pc' = [pc EXCEPT ![p] = "ready"]
-  /\ UNCHANGED <<mapc, cstate, alive, next, mine, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, cstate, alive, next, mine, rpc, rc>>
+
+Current(p) == pgen[p] = gen[mine[p]]
 
 InitFail(p) == pc[p] = "init"
-  /\ alive' = [alive EXCEPT ![mine[p]] = FALSE]
-  /\ mapc' = NoClient                       \* s.clients.Del(name)
+  /\ alive' = (IF Current(p) THEN [alive EXCEPT ![mine[p]] = FALSE] ELSE alive)
+  /\ mapc' = (IF Current(p) /\ mapc = mine[p] THEN NoClient ELSE mapc)
   /\ pc' = [pc EXCEPT ![p] = "done"]
-  /\ UNCHANGED <<cstate, next, mine, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, cstate, next, mine, rpc, rc>>
 
 Ready(p) == pc[p] = "ready"
-  /\ \E s \in {"Ready", "Error"} : cstate' = [cstate EXCEPT ![mine[p]] = s]
+  /\ \E st \in {"Ready", "Error"} :
+       cstate' = (IF Current(p) THEN [cstate EXCEPT ![mine[p]] = st] ELSE cstate)
   /\ pc' = [pc EXCEPT ![p] = "done"]
-  /\ UNCHANGED <<mapc, alive, next, mine, rpc, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, alive, next, mine, rpc, rc>>
 
 \* lsp_restart tool: one restart of whatever client is in the map.
 RStart == rpc = "idle" /\ mapc # NoClient
   /\ rc' = mapc /\ rpc' = "close"
-  /\ UNCHANGED <<mapc, cstate, alive, next, pc, mine>>
+  /\ gen' = [gen EXCEPT ![mapc] = @ + 1]
+  /\ UNCHANGED <<retired, pgen, mapc, cstate, alive, next, pc, mine>>
 RClose == rpc = "close"
   /\ alive' = [alive EXCEPT ![rc] = FALSE]
-  /\ cstate' = [cstate EXCEPT ![rc] = "Stopped"]
-  /\ rpc' = "create"
-  /\ UNCHANGED <<mapc, next, pc, mine, rc>>
-RCreate == rpc = "create"
-  /\ alive' = [alive EXCEPT ![rc] = TRUE]
   /\ cstate' = [cstate EXCEPT ![rc] = "Starting"]
-  /\ rpc' = "init"
-  /\ UNCHANGED <<mapc, next, pc, mine, rc>>
+  /\ rpc' = "create"
+  /\ UNCHANGED <<retired, gen, pgen, mapc, next, pc, mine, rc>>
+\* Restart bails out (and closes again) if the client was retired.
+RCreate == rpc = "create"
+  /\ alive' = [alive EXCEPT ![rc] = ~retired[rc]]
+  /\ rpc' = (IF retired[rc] THEN "done" ELSE "init")
+  /\ UNCHANGED <<retired, gen, pgen, mapc, cstate, next, pc, mine, rc>>
 RInit == rpc = "init"
   /\ \E s \in {"Ready", "Error"} : cstate' = [cstate EXCEPT ![rc] = s]
   /\ rpc' = "done"
-  /\ UNCHANGED <<mapc, alive, next, pc, mine, rc>>
+  /\ UNCHANGED <<retired, gen, pgen, mapc, alive, next, pc, mine, rc>>
 
 Next ==
   \/ \E p \in Procs : Check2(p) \/ NewClient(p) \/ Check3(p)
