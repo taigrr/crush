@@ -94,8 +94,8 @@ func (c *Client) ClusterLeave(ctx context.Context) (proto.ClusterTokenResponse, 
 }
 
 // ClusterUpgrade asks every other member to install version.
-func (c *Client) ClusterUpgrade(ctx context.Context, version string) (proto.ClusterTokenResponse, error) {
-	return clusterCall[proto.ClusterTokenResponse](ctx, c, http.MethodPost, "/cluster/upgrade", proto.ClusterUpgradeRequest{Version: version})
+func (c *Client) ClusterUpgrade(ctx context.Context, version string, only []string) (proto.ClusterUpgradeResponse, error) {
+	return clusterCall[proto.ClusterUpgradeResponse](ctx, c, http.MethodPost, "/cluster/upgrade", proto.ClusterUpgradeRequest{Version: version, Only: only})
 }
 
 // ClusterSetName renames this node.
@@ -106,6 +106,12 @@ func (c *Client) ClusterSetName(ctx context.Context, name string) (cluster.Statu
 // ClusterPing measures reachability of every other member.
 func (c *Client) ClusterPing(ctx context.Context) ([]proto.ClusterPingResult, error) {
 	return clusterCall[[]proto.ClusterPingResult](ctx, c, http.MethodGet, "/cluster/ping", nil)
+}
+
+// ClusterRefreshEndpoints re-detects this node's endpoints and pushes
+// them to every member.
+func (c *Client) ClusterRefreshEndpoints(ctx context.Context) (proto.ClusterRefreshEndpointsResponse, error) {
+	return clusterCall[proto.ClusterRefreshEndpointsResponse](ctx, c, http.MethodPost, "/cluster/refresh-endpoints", nil)
 }
 
 // ClusterDashboard returns live health and resources for every node.

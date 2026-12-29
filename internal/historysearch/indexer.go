@@ -8,35 +8,41 @@ import (
 	"github.com/taigrr/crush/internal/message"
 )
 
-// RunIndexer subscribes to message events and embeds finished messages
-// in the background under the active signature. It is a no-op when the
-// embedder is disabled. It blocks until ctx is cancelled, so callers
-// should run it in a goroutine.
+// StartIndexer subscribes to message events synchronously and returns a
+// function that embeds finished messages in the background under the
+// active signature. Call it before anything can write messages and run
+// the returned function in a goroutine; it blocks until ctx is cancelled.
+// Subscribing first matters because pubsub has no replay: a message
+// finished between startup and Subscribe would otherwise never be
+// embedded without a manual backfill. The returned function is a no-op
+// when the embedder is disabled.
 //
 // Embedding happens off the write path: failures are logged and never
 // block message persistence. Already-embedded messages are skipped via
 // HasVector, so the streaming UpdatedEvent storm collapses to a single
 // embed once a message is finished.
-func RunIndexer(ctx context.Context, messages message.Service, emb embedding.Service) {
+func StartIndexer(ctx context.Context, messages message.Service, emb embedding.Service) func() {
 	if emb == nil || !emb.Enabled() {
-		return
+		return func() {}
 	}
-	// Reconcile drops vectors left over from a previous embedder
-	// (signature mismatch) so stale rows never pollute search.
-	if err := emb.Reconcile(ctx); err != nil {
-		slog.Warn("Embedding reconcile failed", "error", err)
-	}
-
 	events := messages.Subscribe(ctx)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case event, ok := <-events:
-			if !ok {
+	return func() {
+		// Reconcile drops vectors left over from a previous embedder
+		// (signature mismatch) so stale rows never pollute search. Events
+		// published meanwhile wait in the subscription.
+		if err := emb.Reconcile(ctx); err != nil {
+			slog.Warn("Embedding reconcile failed", "error", err)
+		}
+		for {
+			select {
+			case <-ctx.Done():
 				return
+			case event, ok := <-events:
+				if !ok {
+					return
+				}
+				indexMessage(ctx, emb, event.Payload)
 			}
-			indexMessage(ctx, emb, event.Payload)
 		}
 	}
 }

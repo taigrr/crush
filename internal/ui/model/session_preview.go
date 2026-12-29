@@ -49,6 +49,8 @@ type previewLoadedMsg struct {
 	files    []SessionFile
 	// bundle is set when the load fetched fresh data, to cache it.
 	bundle *workspace.SessionBundle
+	// bundleGen is the cache generation of id when the fetch started.
+	bundleGen uint64
 }
 
 // schedulePreview debounces a live-preview load for the highlighted session.
@@ -161,13 +163,16 @@ func (m *UI) previewLoadCmd(id, root string) tea.Cmd {
 		return func() tea.Msg { return bundlePreviewMsg(id, b, false) }
 	}
 	ws := m.com.Workspace
+	gen := m.bundles.gen(id)
 	return func() tea.Msg {
 		// One round trip for messages, nested tool sessions and files.
 		b, err := ws.SessionBundle(context.Background(), root, id)
 		if err != nil {
 			return previewLoadFailedMsg{id: id, err: err}
 		}
-		return bundlePreviewMsg(id, b, true)
+		msg := bundlePreviewMsg(id, b, true)
+		msg.bundleGen = gen
+		return msg
 	}
 }
 
@@ -240,7 +245,7 @@ func (m *UI) handlePreviewLoaded(msg previewLoadedMsg) tea.Cmd {
 	m.previewSess = msg.sess
 	m.previewFiles = msg.files
 	if msg.bundle != nil {
-		m.bundles.put(msg.id, *msg.bundle)
+		m.bundles.putIfFresh(msg.id, *msg.bundle, msg.bundleGen)
 	}
 	// Render the preview messages read-only into the chat view. This reuses
 	// the normal renderer but does NOT change m.session, so the committed
@@ -304,12 +309,13 @@ func (m *UI) reloadCommittedMessages(gen int) tea.Cmd {
 		return func() tea.Msg { return previewRestoreMsg{id: id, msgs: b.Messages, children: b.Children, gen: gen} }
 	}
 	ws := m.com.Workspace
+	bundleGen := m.bundles.gen(id)
 	return func() tea.Msg {
 		b, err := ws.SessionBundle(context.Background(), "", id)
 		if err != nil {
 			return util.ReportError(err)()
 		}
-		return previewRestoreMsg{id: id, msgs: b.Messages, children: b.Children, gen: gen, bundle: &b}
+		return previewRestoreMsg{id: id, msgs: b.Messages, children: b.Children, gen: gen, bundle: &b, bundleGen: bundleGen}
 	}
 }
 
@@ -321,6 +327,8 @@ type previewRestoreMsg struct {
 	children map[string][]message.Message
 	gen      int
 	bundle   *workspace.SessionBundle
+	// bundleGen is the cache generation of id when the fetch started.
+	bundleGen uint64
 }
 
 // handlePreviewRestore re-renders the committed session, bailing when the
@@ -336,7 +344,7 @@ func (m *UI) handlePreviewRestore(msg previewRestoreMsg) tea.Cmd {
 		return nil
 	}
 	if msg.bundle != nil {
-		m.bundles.put(msg.id, *msg.bundle)
+		m.bundles.putIfFresh(msg.id, *msg.bundle, msg.bundleGen)
 	}
 	return m.setSessionMessagesWith(msg.msgs, msg.children)
 }

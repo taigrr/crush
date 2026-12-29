@@ -82,3 +82,11 @@ func (b *Backend) SetRegistryPathForTest(path string) {
 func (b *Backend) AddRegistryEntryForTest(root, dataDir string) error {
 	return b.reg().Add(registry.Entry{Root: root, DataDir: dataDir})
 }
+
+// SetTransferHomeForTest replaces the home directory moves map project
+// roots under and returns a function restoring the previous one.
+func SetTransferHomeForTest(fn func() string) func() {
+	prev := transferHome
+	transferHome = fn
+	return func() { transferHome = prev }
+}

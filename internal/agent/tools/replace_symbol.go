@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/taigrr/fantasy"
 
+	"github.com/taigrr/crush/internal/checkpoint"
 	"github.com/taigrr/crush/internal/diff"
 	"github.com/taigrr/crush/internal/filepathext"
 	"github.com/taigrr/crush/internal/filetracker"
@@ -257,7 +258,7 @@ func NewReplaceSymbolTool(
 			if isCrlf {
 				writeContent, _ = fsext.ToWindowsLineEndings(newContent)
 			}
-			if err := os.WriteFile(absPath, []byte(writeContent), 0o644); err != nil {
+			if err := checkpoint.WriteFile(absPath, []byte(writeContent), 0o644); err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 			}
 

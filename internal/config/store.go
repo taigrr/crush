@@ -73,6 +73,16 @@ type ConfigStore struct {
 
 	mu       sync.Mutex // serialises config file writes
 	reloadMu sync.Mutex // serialises ReloadFromDisk calls
+
+	// refreshMu holds one *sync.Mutex per provider ID so in-process
+	// refreshes of the same token run one at a time. A rotating provider
+	// revokes a refresh token once used, so a second concurrent exchange
+	// would fail.
+	refreshMu sync.Map
+
+	// afterReloadRead, if set, runs in reloads after the config files are
+	// read and before the result is stored. Tests use it to interleave.
+	afterReloadRead func()
 }
 
 // Config returns the pure-data config struct (read-only after load).
@@ -457,7 +467,25 @@ func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, provid
 		return fmt.Errorf("provider %s does not have an OAuth token", providerID)
 	}
 
+	mu, _ := s.refreshMu.LoadOrStore(providerID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+
+	// Another refresh in this process may have finished while we waited.
+	started := providerConfig.OAuthToken
+	providerConfig, exists = s.Config().Providers.Get(providerID)
+	if !exists || providerConfig.OAuthToken == nil {
+		return fmt.Errorf("provider %s no longer has an OAuth token", providerID)
+	}
+	if !sameToken(started, providerConfig.OAuthToken) {
+		return nil
+	}
+
+	// Hold reloadMu while touching memory so a reload that already read the
+	// config files cannot store them over the token applied here.
+	s.reloadMu.Lock()
 	onDisk, done, err := s.precheckRefresh(scope, providerID, &providerConfig)
+	s.reloadMu.Unlock()
 	if done || err != nil {
 		return err
 	}
@@ -477,10 +505,16 @@ func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, provid
 	default:
 		return fmt.Errorf("OAuth refresh not supported for provider %s", providerID)
 	}
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	if err := s.finishRefresh(scope, providerID, providerConfig, onDisk, refreshedToken, refreshErr); err != nil {
 		return err
 	}
-	s.reloadAfterWrite()
+	if s.workingDir != "" {
+		if err := s.reloadFromDiskLocked(ctx); err != nil {
+			slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
+		}
+	}
 	return nil
 }
 
@@ -565,19 +599,26 @@ func oauthTokenFields(providerID string, token *oauth.Token) map[string]any {
 }
 
 // applyToken updates the in-memory provider config with the given token.
-func (s *ConfigStore) applyToken(providerConfig ProviderConfig, token *oauth.Token, providerID string) error {
-	providerConfig.OAuthToken = token
-	providerConfig.APIKey = token.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
-		providerConfig.SetupGitHubCopilot()
-	}
-	if providerID == string(catwalk.InferenceProviderGrok) {
-		providerConfig.SetupGrok()
-	}
-	if providerID == string(catwalk.InferenceProviderOpenAI) {
-		providerConfig.SetupChatGPT()
-	}
-	s.Config().Providers.Set(providerID, providerConfig)
+// It applies the token to the provider's current config, not the snapshot
+// the refresh started from, so edits made during the exchange survive.
+// The snapshot is used only if the provider has since disappeared.
+func (s *ConfigStore) applyToken(snapshot ProviderConfig, token *oauth.Token, providerID string) error {
+	s.Config().Providers.Update(providerID, func(current ProviderConfig, present bool) (ProviderConfig, bool) {
+		if !present {
+			current = snapshot
+		}
+		current.OAuthToken = token
+		current.APIKey = token.AccessToken
+		switch providerID {
+		case string(catwalk.InferenceProviderCopilot):
+			current.SetupGitHubCopilot()
+		case string(catwalk.InferenceProviderGrok):
+			current.SetupGrok()
+		case string(catwalk.InferenceProviderOpenAI):
+			current.SetupChatGPT()
+		}
+		return current, true
+	})
 	return nil
 }
 
@@ -856,6 +897,9 @@ func (s *ConfigStore) reloadFromDiskLocked(_ context.Context) error {
 	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
+	}
+	if s.afterReloadRead != nil {
+		s.afterReloadRead()
 	}
 
 	// Apply defaults (using existing data directory if set)

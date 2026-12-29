@@ -298,6 +298,26 @@ func TestRunnerTimeout(t *testing.T) {
 	require.Less(t, elapsed, 5*time.Second)
 }
 
+// TestRunnerTimeoutFailsOpen documents HOOK-1: hooks fail open. A hook that
+// would block the call (exit 2) but exceeds its timeout yields no opinion,
+// so it does not block the tool call, even next to other hooks.
+func TestRunnerTimeoutFailsOpen(t *testing.T) {
+	t.Parallel()
+	slowDeny := config.HookConfig{
+		Command: `sleep 10; echo "too late" >&2; exit 2`,
+		Timeout: 1,
+	}
+	allow := config.HookConfig{
+		Command: `echo '{"decision":"allow"}'`,
+	}
+	r := NewRunner([]config.HookConfig{slowDeny, allow}, t.TempDir(), t.TempDir())
+	result, err := r.Run(t.Context(), EventPreToolUse, "sess", "bash", `{}`)
+	require.NoError(t, err)
+	require.NotEqual(t, DecisionDeny, result.Decision, "a timed-out deny hook must not block")
+	require.Equal(t, DecisionAllow, result.Decision)
+	require.False(t, result.Halt)
+}
+
 func TestRunnerDeduplication(t *testing.T) {
 	t.Parallel()
 	// Two hooks with the same command should only run once.

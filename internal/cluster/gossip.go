@@ -2,11 +2,14 @@ package cluster
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -98,6 +101,9 @@ func (n *Node) gossipRound(ctx context.Context) {
 			// Older members do not serve gossip; unreachable ones are
 			// covered by the others.
 			slog.Debug("Cluster gossip failed", "member", m.Name, "error", err)
+			if peerRejectedCert(err) {
+				n.pushKey(ctx, m)
+			}
 			continue
 		}
 		if err := n.mergeGossip(m, body); err != nil {
@@ -127,8 +133,8 @@ func (n *Node) handleGossip(w http.ResponseWriter, _ *http.Request, _ Member) {
 // pinned key is never replaced, departed members stay departed, and
 // device records are accepted only from their own member. Unlike an
 // announcement, a conflicting entry is skipped rather than failing the
-// whole list, and the endpoints of members already known are kept
-// (they are this node's own view of how to reach them).
+// whole list, and the endpoints of members already known change only
+// when the member itself re-advertised them (see [mergeEndpoints]).
 func (n *Node) mergeGossip(from Member, body membersBody) error {
 	var conflicts []error
 	err := n.store.Update(func(st *State) error {
@@ -149,11 +155,13 @@ func (n *Node) mergeGossip(from Member, body membersBody) error {
 				continue
 			}
 			if known {
+				existing.Endpoints, existing.EndpointsVersion = mergeEndpoints(m.NodeID, from.NodeID, existing, m)
 				existing.Device = mergeDevice(m.NodeID, from.NodeID, existing.Device, m.Device)
 				existing.Version = gossipVersion(existing.Version, m.Version)
 				st.upsertMember(existing)
 			} else {
 				m.Device = mergeDevice(m.NodeID, from.NodeID, nil, m.Device)
+				m.EndpointsVersion = introducedVersion(m.NodeID, from.NodeID, m.EndpointsVersion)
 				m.LastSeen = time.Time{}
 				st.upsertMember(m)
 				slog.Info("Cluster member learned via gossip", "node", m.Name, "node_id", m.NodeID, "from", from.Name)
@@ -181,7 +189,80 @@ func stateEqual(a, b State) bool {
 
 func memberEqual(a, b Member) bool {
 	return a.NodeID == b.NodeID && a.Name == b.Name && samePublicKey(a.PublicKey, b.PublicKey) &&
-		slices.Equal(a.Endpoints, b.Endpoints) && a.Version == b.Version &&
+		slices.Equal(a.Endpoints, b.Endpoints) && a.EndpointsVersion == b.EndpointsVersion && a.Version == b.Version &&
 		a.JoinedAt.Equal(b.JoinedAt) && a.LastSeen.Equal(b.LastSeen) &&
 		a.Device.SameListeners(b.Device) && (a.Device == nil || a.Device.Seq == b.Device.Seq)
+}
+
+// pushKey hands the current cluster key to a member that may have missed
+// a rotation (it was offline, or joined while the rotation was being
+// broadcast) and so no longer trusts this node's certificate. It calls
+// the member presenting a certificate for the previous key, which that
+// member still holds, and sends the current key over that connection.
+func (n *Node) pushKey(ctx context.Context, m Member) {
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, gossipTimeout)
+	defer cancel()
+	body := rotateBody{Key: st.Key, KeyVersion: st.KeyVersion}
+	var reply rotateBody
+	if err := n.callMemberAsKey(cctx, st.PrevKey, m, http.MethodPost, rotatePath, body, &reply); err != nil {
+		slog.Debug("Cluster key push failed", "member", m.Name, "error", err)
+		return
+	}
+	n.adoptPeerKey(reply)
+	slog.Info("Cluster key pushed to lagging member", "member", m.Name, "key_version", st.KeyVersion)
+}
+
+// callMemberAsKey is [Node.callMember] presenting a certificate for
+// key, an older cluster key that a member which missed a rotation still
+// trusts. The key is named in SNI so the member answers with its
+// certificate for that key too.
+func (n *Node) callMemberAsKey(ctx context.Context, key []byte, m Member, method, path string, in, out any) error {
+	if len(key) == 0 {
+		return errors.New("no older cluster key")
+	}
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return err
+	}
+	cert, err := IssueNodeCert(st.ClusterID, key, n.id)
+	if err != nil {
+		return err
+	}
+	trusted := func() [][]byte { return append(n.trustedKeys(), key) }
+	_, clientTLS := tlsConfigs(func() (*tls.Certificate, error) { return &cert, nil }, trusted)
+	clientTLS.ServerName = keyServerName(key)
+	hc := newPeerHTTPClient(clientTLS)
+	defer hc.CloseIdleConnections()
+	return n.callMemberWith(ctx, hc, m, method, path, in, out)
+}
+
+// adoptPeerKey applies the key a member answered a /rotate with, so a
+// rotation that lost a same-version race converges on the winner.
+func (n *Node) adoptPeerKey(reply rotateBody) {
+	if len(reply.Key) != KeySize {
+		return
+	}
+	_ = n.store.Update(func(st *State) error {
+		st.adoptKey(reply.Key, reply.KeyVersion)
+		return nil
+	})
+}
+
+// peerRejectedCert reports whether err is a TLS alert from the peer, as
+// sent when it does not trust this node's certificate. Under TLS 1.3 the
+// client finishes its handshake before the server rejects the
+// certificate, so the alert surfaces on the first HTTP/2 read, where the
+// transport replaces it with an unwrapped "client conn could not be
+// established" error; that is matched too. A false positive only costs
+// an idempotent key push.
+func peerRejectedCert(err error) bool {
+	var oe *net.OpError
+	if errors.As(err, &oe) && oe.Op == "remote error" {
+		return true
+	}
+	return err != nil && strings.Contains(err.Error(), "http2: client conn could not be established")
 }

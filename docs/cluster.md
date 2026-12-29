@@ -124,7 +124,11 @@ it). The local client socket is unchanged.
 
 `proto.VersionInfo` carries a `protocol` number. Nodes compare
 `version` + `protocol` on join and on every cluster RPC; mismatches are
-rejected with an upgrade hint.
+rejected with an upgrade hint. Each rejection is logged and the most
+recent one per peer is listed under "Rejected for version mismatch" in
+`crush cluster status` (and `version_rejects` in its JSON) until that
+peer talks to the node on a matching release, so an upgrade straggler is
+visible instead of silently cut off.
 
 ## Commands
 
@@ -136,10 +140,11 @@ rejected with an upgrade hint.
 | `crush cluster approve <request\|name>` / `deny` | Decide a pending request (the TUI also prompts). |
 | `crush cluster token` | Print the current join token. |
 | `crush cluster rotate-key` | New key; old tokens stop working. |
-| `crush cluster ping` | Reachability, RTT, and version of each member. |
+| `crush cluster ping` | Reachability, RTT, version, and answering endpoint of each member (`--json`). Status is `ok`, `error` (the member answered with an error), `reachable but unresponsive` (TCP connects but the request times out, e.g. a memory-starved node), `offline` (nothing accepts the connection), or `IDENTITY MISMATCH` (one of the member's addresses answered as another node). |
+| `crush cluster refresh-endpoints` | Re-detect this node's addresses now and push them to every member. |
 | `crush cluster name <name>` | Rename this node. |
 | `crush cluster leave` | Leave the cluster. |
-| `crush cluster upgrade [version]` | Upgrade this node, then every member, to one release, and wait until each reports it (`--no-wait`, `--timeout`). |
+| `crush cluster upgrade [version]` | Upgrade this node, then ask every member to upgrade to one release. Each member must acknowledge; transport failures are retried with backoff (4 attempts, 10s each). The command prints each member's result (`acked`, `failed`, `unresponsive`, `offline`), waits until members report the release (`--no-wait`, `--timeout`), and exits non-zero naming any member that did not ack. `--only a,b` re-targets just those members (the command prints the exact invocation for stragglers); `--json` prints per-member results. |
 | `crush cluster install-service` / `uninstall-service` | Manage the launchd/systemd daemon. |
 | `crush upgrade [version]` | `go install` a release over the running binary (same directory) and restart the local daemon. |
 | `crush debug goroutines\|logs\|transfers [--node name]` | Inspect this server or another member: full goroutine dump, log tail (`-n`, `--level`, `--grep`), and moves being sent or received with their current step. |
@@ -149,15 +154,69 @@ rejected with an upgrade hint.
 | `crush run --balance` | Start a new job on the least loaded online node (see Phase 7). |
 
 `--advertise host:port` on `init`/`join` overrides auto-detected
-addresses (useful to pin the WireGuard IP).
+addresses (useful to pin the WireGuard IP). Explicit endpoints are
+authoritative: they are recorded as pinned (`self_endpoints_pinned` in
+`cluster.json`) and never re-detected. Nodes that joined before pinning
+was recorded are treated as pinned when their stored endpoints contain a
+hostname or a loopback address, which detection never produces.
+
+### Roaming
+
+A node's addresses change (DHCP, a new Wi-Fi, a laptop moving between
+networks). Every node re-detects its own direct endpoints every 15s
+(Go has no portable interface-change notification, and listing the
+interfaces is cheap) and, when they changed, stores them under a new
+`endpoints_version` (wall-clock nanoseconds, strictly increasing) and
+pushes its own member record to every member.
+
+- **Authentication.** A known member's endpoints change only when the
+  member itself sends a higher `endpoints_version` over its own
+  mTLS-authenticated connection (an announcement it POSTs, or a gossip
+  pull answered by it). Records relayed by any other member never
+  rewrite them, whatever version they claim. A rejoining member is
+  unknown again (its departure drops the record), so the approver's
+  announcement installs its endpoints.
+- **Gossip** applies the same rule instead of always keeping the stored
+  endpoints, so a member that missed the push learns the new set on its
+  next pull from the roamed node. The set is persisted in `cluster.json`.
+- **Compatibility.** `endpoints_version` is optional JSON; a record
+  without it is version 0 and never replaces a versioned set. Older
+  (v0.95.47) nodes ignore the field and accept a pushed record as before,
+  so a mixed cluster converges.
+
+Every member call (gossip, announcements, broadcasts including
+`upgrade`, ping) picks its endpoint with the same parallel probe as the
+API proxy: every candidate is dialed at once, the fastest node that
+proves to be the member (certificate node ID) wins and is cached, so a
+dead address costs at most the 2s dial timeout, not the call's budget;
+the verified probe connection is handed to the request, so choosing
+costs no extra handshake. Every request also checks the answering
+certificate before anything is written, on fresh and pooled connections
+alike: an endpoint that answers as another node (a stale LAN address now
+held by another member, or by the caller itself) never receives the
+request, is an error rather than a success, and is evicted from the
+cache. Only such never-sent failures are retried, once, on the remaining
+candidates, so no request runs twice; an attempt followed by another has
+its own timeout. `crush cluster ping` shows
+the endpoint that answered and reports `IDENTITY MISMATCH` (JSON
+`wrong_peer`) when a stale address reached the wrong node.
 
 ### Known phase 1 limitations
 
 - The TUI approval prompt only appears for requests that arrive while a
   TUI is attached; older requests show in `crush cluster status`.
 - Denials are remembered until the server restarts.
-- Members unreachable during `rotate-key` keep the old key (still trusted
-  as `prev_key`) until the next rotation reaches them.
+- A member that misses one rotation (offline, or approved while the
+  rotation was being broadcast) keeps the old key. Peers that hold it as
+  `prev_key` notice when that member rejects their certificate, reach it
+  presenting a certificate for the old key, and push the current key
+  (during gossip, and when a later `rotate-key` is broadcast). A member
+  that misses two rotations in a row shares no key with the others and
+  must rejoin.
+- Two `rotate-key` runs started at once on different nodes pick the same
+  key version; every node keeps the larger of the two keys (the `/rotate`
+  answer carries the receiver's key, so the losing issuer adopts the
+  winner).
 - `crush cluster upgrade` restarts remote nodes by exiting; nodes not
   running under `install-service` stay down until started again.
 
@@ -198,7 +257,8 @@ missed beats.
 `m` on a sidebar row, `Move Session to Another Machine` in the palette,
 or `crush session move <session> <node>`:
 
-1. A running turn is paused (cancelled at a step boundary).
+1. A running turn is paused (cancelled at a step boundary). New prompts
+   to the session are refused on the source until the move ends.
 2. The destination runs a **preflight**: same schema version, not
    already the owner, and a plan for the files:
    - `fresh` — nothing there (or only the mirrored skeleton/replica DB):
@@ -214,9 +274,14 @@ or `crush session move <session> <node>`:
    It is staged beside the destination and moved into place only after
    it fully arrives. Paths are traversal-checked, symlinks are created
    last and writes never follow symlinks.
-4. Ownership flips: the destination clears `owner_node`; the source
-   sets it to the destination and keeps its copy as a replica. The
-   paused turn resumes on the destination. The TUI follows the session.
+4. Ownership flips in two steps so two nodes never own the session at
+   once. The destination imports it still owned by the source (a
+   read-only replica). The source then sets `owner_node` to the
+   destination, keeps its copy as a replica, and sends a **claim**
+   (`POST /v1/transfer/claim`, retried). Only then does the destination
+   clear `owner_node` and resume the paused turn. The TUI follows the
+   session. If the claim never lands, the session stays read-only
+   everywhere (no owner) instead of having two.
 
 Skipped directories: `node_modules`, `.venv`, `venv`, `__pycache__`,
 `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.next`, `.turbo`,
@@ -253,6 +318,12 @@ garbage-collect the `.crush/git` snapshot repository first.
   never overwrites a session it owns. Identical rows are skipped, and
   replicated writes are removed from the receiver's `_changelog`, so
   applying a peer's rows never announces a local change.
+- Session rows only move forward: a row older (`updated_at`) than the
+  local copy is skipped, and a row that changes the owner must be
+  strictly newer. Moves bump `updated_at` on import and on claim, so a
+  batch the old owner served before a move cannot take a replica back.
+  With clock skew between nodes larger than a move, replicas keep the
+  old owner's (read-only) copy until the new owner writes past it.
 - Drift healing is diff based: every 10 minutes a replica compares
   per-session digests (`/v1/replication/digest`) with the owner and
   re-fetches only the sessions that differ (`/v1/replication/repair`).
@@ -314,7 +385,8 @@ volume), the job runs locally and the error is reported. The transfer
 preflight now probes that the project path can be created and written
 on the destination, so such moves are refused before anything is sent;
 ownership only changes after the destination accepts the session, so a
-failed move never leaves it half-moved. Autobalance does not apply to
+failed send leaves the source the only owner (the destination keeps a
+read-only replica). Autobalance does not apply to
 `--session`, `--continue`, or `--isolated` runs, nor to the TUI.
 
 ## Git branch sync

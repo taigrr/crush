@@ -52,6 +52,8 @@ type connEntry struct {
 	db       *sql.DB
 	refCount int
 	lock     *dataDirLock
+	// swept is set once the startup sweep has run on this connection.
+	swept bool
 }
 
 var (
@@ -215,6 +217,27 @@ func Release(dataDir string) error {
 		entry.lock.release()
 	}
 	return closeErr
+}
+
+// ClaimStartupSweep reports whether the caller should run the one-time
+// startup sweep (for example running -> interrupted) on conn. It returns
+// true only for the first caller after the pooled connection was opened,
+// because later callers share the connection with apps that may already
+// have live turns. Connections not owned by the pool always return true.
+func ClaimStartupSweep(conn *sql.DB) bool {
+	poolMu.Lock()
+	defer poolMu.Unlock()
+	for _, entry := range pool {
+		if entry.db != conn {
+			continue
+		}
+		if entry.swept {
+			return false
+		}
+		entry.swept = true
+		return true
+	}
+	return true
 }
 
 // ResetPool closes all pooled connections and clears the pool. This is

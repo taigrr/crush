@@ -19,6 +19,7 @@ import (
 	"github.com/taigrr/crush/internal/config"
 	crushlog "github.com/taigrr/crush/internal/log"
 	"github.com/taigrr/crush/internal/server"
+	"github.com/taigrr/crush/internal/shell"
 	"github.com/taigrr/crush/internal/startuptrace"
 	"github.com/taigrr/crush/internal/update"
 	"github.com/taigrr/crush/internal/version"
@@ -107,6 +108,8 @@ var serverCmd = &cobra.Command{
 			writeStderrBanner(os.Stderr)
 		}
 
+		setupProcessGroups(cfg.Config().Options)
+
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
 		srv.Backend().SetPersistent(serverPersistent)
@@ -160,6 +163,26 @@ var serverCmd = &cobra.Command{
 
 		return nil
 	},
+}
+
+// setupProcessGroups kills process groups orphaned by a previous server
+// run (e.g. after a crash), starts recording this run's groups, and
+// applies the background job wall-clock cap.
+func setupProcessGroups(opts *config.Options) {
+	state := filepath.Join(filepath.Dir(config.GlobalConfigData()), "procgroups.json")
+	if n := shell.ReapOrphanGroups(state); n > 0 {
+		slog.Warn("Killed orphaned process groups from previous run", "count", n)
+	}
+	shell.SetProcessGroupStateFile(state)
+	if opts == nil || opts.BackgroundJobMaxDuration == "" {
+		return
+	}
+	d, err := time.ParseDuration(opts.BackgroundJobMaxDuration)
+	if err != nil {
+		slog.Warn("Invalid background_job_max_duration; using default", "value", opts.BackgroundJobMaxDuration, "error", err)
+		return
+	}
+	shell.SetMaxBackgroundJobDuration(d)
 }
 
 // clusterDir is where this machine's node identity and cluster

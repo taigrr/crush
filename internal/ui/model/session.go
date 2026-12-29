@@ -40,6 +40,18 @@ type loadSessionMsg struct {
 	// handler can re-sync the cached yolo indicator without a blocking RPC
 	// on the hot Update path.
 	yolo bool
+	// seq is the loadSeq of the request that produced this message.
+	// Loads run concurrently, so only the latest request may commit.
+	seq uint64
+	// bundleGen is the cache generation of the session when the fetch
+	// started, so a bundle invalidated mid-flight is not cached.
+	bundleGen uint64
+}
+
+// loadSessionRequestMsg asks Update to load a session. Cmds use it instead
+// of calling loadSession, which must run on the Update goroutine.
+type loadSessionRequestMsg struct {
+	sessionID string
 }
 
 // loadSessionAndSwitchWorktreeMsg is a message indicating that a session has been
@@ -91,6 +103,8 @@ type SessionFile struct {
 // That report is fire-and-forget: errors are logged at debug and the
 // UI never blocks on the call.
 func (m *UI) loadSession(sessionID string) tea.Cmd {
+	m.loadSeq++
+	seq := m.loadSeq
 	if b, ok := m.bundles.get(sessionID); ok {
 		// Already loaded (e.g. previewed): commit without refetching.
 		sess := b.Session
@@ -102,14 +116,19 @@ func (m *UI) loadSession(sessionID string) tea.Cmd {
 			messages:  b.Messages,
 			children:  b.Children,
 			yolo:      yolo,
+			seq:       seq,
+			bundleGen: m.bundles.gen(sessionID),
 		}
 		return tea.Batch(func() tea.Msg { return msg }, m.reportCurrentSession(sessionID))
 	}
+	bundleGen := m.bundles.gen(sessionID)
 	load := func() tea.Msg {
 		msg, err := m.fetchSession(sessionID)
 		if err != nil {
 			return util.ReportError(err)
 		}
+		msg.seq = seq
+		msg.bundleGen = bundleGen
 		return msg
 	}
 	return tea.Batch(load, m.reportCurrentSession(sessionID))
@@ -132,11 +151,16 @@ func (m *UI) reportCurrentSession(sessionID string) tea.Cmd {
 // loadSessionAndSwitchWorktree loads a session and then switches to a worktree.
 // This is used when switching to a worktree from a different session.
 func (m *UI) loadSessionAndSwitchWorktree(sessionID, worktreeID string) tea.Cmd {
+	m.loadSeq++
+	seq := m.loadSeq
+	bundleGen := m.bundles.gen(sessionID)
 	return func() tea.Msg {
 		msg, err := m.fetchSession(sessionID)
 		if err != nil {
 			return util.ReportError(err)
 		}
+		msg.seq = seq
+		msg.bundleGen = bundleGen
 		return loadSessionAndSwitchWorktreeMsg{loadSessionMsg: msg, worktreeID: worktreeID}
 	}
 }

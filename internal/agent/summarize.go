@@ -23,6 +23,36 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model *M
 		return ErrSessionBusy
 	}
 
+	genCtx, cancel := context.WithCancel(ctx)
+	a.activeRequests.Set(sessionID, cancel)
+	defer a.clearActiveRequest(sessionID)
+	defer cancel()
+
+	if err := a.summarize(genCtx, ctx, sessionID, model, opts); err != nil {
+		return err
+	}
+
+	// Release the active request before processing queued messages so that
+	// Run() does not see the session as busy.
+	a.clearActiveRequest(sessionID)
+	cancel()
+
+	// Process any messages that were queued while summarizing.
+	next, ok := a.popQueuedCall(sessionID)
+	if !ok {
+		return nil
+	}
+	slog.Debug("Restarting agent loop with queued prompt after summarize", "session_id", sessionID)
+	_, qErr := a.Run(ctx, next)
+	return qErr
+}
+
+// summarize writes the summary message and resets the session usage. It
+// does not register or release the session's active request: the caller
+// owns that slot for the whole call, either Summarize or a turn that
+// auto-summarizes while still active. genCtx is canceled by the slot's
+// cancel func; ctx outlives it for the cleanup writes.
+func (a *sessionAgent) summarize(genCtx, ctx context.Context, sessionID string, model *Model, opts fantasy.ProviderOptions) error {
 	// Summarize on the model the turn ran on when the caller passes one
 	// (a per-call override), so the context window that triggered the
 	// summary and the model that writes it agree.
@@ -47,10 +77,6 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model *M
 
 	aiMsgs, _ := a.preparePrompt(msgs, largeModel.CatwalkCfg.SupportsImages)
 
-	genCtx, cancel := context.WithCancel(ctx)
-	a.activeRequests.Set(sessionID, cancel)
-	defer a.clearActiveRequest(sessionID)
-	defer cancel()
 	defer func() {
 		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
 			slog.Error("Failed to flush pending message updates after summarize", "error", flushErr)
@@ -159,19 +185,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model *M
 		return err
 	}
 
-	// Release the active request before processing queued messages so that
-	// Run() does not see the session as busy.
-	a.clearActiveRequest(sessionID)
-	cancel()
-
-	// Process any messages that were queued while summarizing.
-	next, ok := a.popQueuedCall(sessionID)
-	if !ok {
-		return nil
-	}
-	slog.Debug("Restarting agent loop with queued prompt after summarize", "session_id", sessionID)
-	_, qErr := a.Run(ctx, next)
-	return qErr
+	return nil
 }
 
 func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message) int64 {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,11 @@ type Service interface {
 
 	// CreateSnapshot creates a snapshot for a user message.
 	CreateSnapshot(ctx context.Context, sessionID, messageID, description string) (*Snapshot, error)
+
+	// CreateStash snapshots the work tree under a fresh git ref for the
+	// session without a database row, for states not tied to a message
+	// (such as before a fork rewrites the tree). It returns the commit hash.
+	CreateStash(ctx context.Context, sessionID, description string) (string, error)
 
 	// RestoreSnapshot restores to a snapshot.
 	RestoreSnapshot(ctx context.Context, snapshotID string, targetDir string) error
@@ -106,6 +112,11 @@ type service struct {
 	conn    *sql.DB
 	hooks   []PostRestoreHook
 	enabled bool
+
+	// createMu makes CreateSnapshot's check, ref write and insert atomic,
+	// so a losing concurrent call for the same message cannot delete the
+	// ref the winning row points at.
+	createMu sync.Mutex
 }
 
 // ServiceConfig holds configuration for the snapshot service.
@@ -164,6 +175,9 @@ func (s *service) CreateSnapshot(ctx context.Context, sessionID, messageID, desc
 		return nil, errors.New("snapshots not enabled")
 	}
 
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
 	// Check if snapshot already exists for this message.
 	existing, err := s.GetSnapshotByMessage(ctx, messageID)
 	if err == nil && existing != nil {
@@ -181,6 +195,10 @@ func (s *service) CreateSnapshot(ctx context.Context, sessionID, messageID, desc
 	commitHash, err := s.repo.CreateSnapshotRefCtx(ctx, sessionID, messageID, description)
 	if err != nil {
 		return nil, fmt.Errorf("create git snapshot: %w", err)
+	}
+
+	if afterSnapshotRefHook != nil {
+		afterSnapshotRefHook()
 	}
 
 	// Create database record.
@@ -206,6 +224,17 @@ func (s *service) CreateSnapshot(ctx context.Context, sessionID, messageID, desc
 	s.Publish(pubsub.CreatedEvent, *snapshot)
 
 	return snapshot, nil
+}
+
+func (s *service) CreateStash(ctx context.Context, sessionID, description string) (string, error) {
+	if !s.enabled {
+		return "", errors.New("snapshots not enabled")
+	}
+	commitHash, err := s.repo.CreateSnapshotRefCtx(ctx, sessionID, "stash-"+uuid.New().String(), description)
+	if err != nil {
+		return "", fmt.Errorf("create git stash: %w", err)
+	}
+	return commitHash, nil
 }
 
 func (s *service) RestoreSnapshot(ctx context.Context, snapshotID string, targetDir string) error {
@@ -527,3 +556,7 @@ func (s *service) GetStats(ctx context.Context) (*Stats, error) {
 
 	return stats, nil
 }
+
+// afterSnapshotRefHook, when set by tests, runs in CreateSnapshot after the
+// git ref is written and before the database row is inserted.
+var afterSnapshotRefHook func()

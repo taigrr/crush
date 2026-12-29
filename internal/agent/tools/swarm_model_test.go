@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -90,4 +91,45 @@ func TestSwarmSend_ModelRejectedForExistingSession(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "only applies with address='new'")
+}
+
+// unknownSwarmBackend delivers but reports an unknown outcome, as a
+// remote send whose reply timed out does (SW-1).
+type unknownSwarmBackend struct {
+	recordingSwarmBackend
+	archived bool
+}
+
+func (u *unknownSwarmBackend) Send(context.Context, string, SwarmLookupResult, message.SwarmMessage) (string, error) {
+	return "", fmt.Errorf("%w (no reply)", ErrSwarmDeliveryUnknown)
+}
+
+func (u *unknownSwarmBackend) ArchiveSessionInWorkspace(context.Context, string, string) error {
+	u.archived = true
+	return nil
+}
+
+func TestSwarmNew_UnknownOutcomeKeepsSession(t *testing.T) {
+	t.Parallel()
+	be := &unknownSwarmBackend{}
+	sess := stubSessionsForSwarm{sess: session.Session{ID: "sender", Color: "aliceblue", Animal: "tiger"}}
+	cfg := func() swarm.Config { return swarm.Config{} }
+
+	resp, err := runSwarm(swarmNewCtx(), be, sess, cfg, "ws", SwarmParams{Address: "new", Prompt: "hello"})
+	require.NoError(t, err)
+	require.False(t, resp.IsError, resp.Content)
+	require.False(t, be.archived, "a possibly delivered session must not be archived")
+	require.Contains(t, resp.Content, "Do not resend")
+}
+
+func TestSwarmSend_UnknownOutcomeIsNotFailure(t *testing.T) {
+	t.Parallel()
+	be := &unknownSwarmBackend{}
+	sess := stubSessionsForSwarm{sess: session.Session{ID: "sender", Color: "aliceblue", Animal: "tiger"}}
+	cfg := func() swarm.Config { return swarm.Config{} }
+
+	resp, err := runSwarm(swarmNewCtx(), be, sess, cfg, "ws", SwarmParams{Address: "plum-flamingo", Prompt: "hello"})
+	require.NoError(t, err)
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "Do not resend")
 }

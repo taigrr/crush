@@ -11,6 +11,7 @@ import (
 	"github.com/taigrr/crush/internal/agent"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/session"
+	"github.com/taigrr/crush/internal/shell"
 	"github.com/taigrr/crush/internal/swarm"
 )
 
@@ -55,8 +56,12 @@ type SessionStatusInfo struct {
 	LastActivity int64  `json:"last_activity"`
 	Archived     bool   `json:"archived"`
 	StopReason   string `json:"stop_reason,omitempty"`
-	// Canceled is set on a cancel reply when a turn was running.
+	// Canceled is set on a cancel reply when a turn was running or
+	// background jobs were killed.
 	Canceled bool `json:"canceled,omitempty"`
+	// BackgroundJobs are the session's background shell jobs on its
+	// owning node, with their live process group IDs.
+	BackgroundJobs []shell.JobInfo `json:"background_jobs,omitempty"`
 }
 
 // SessionStatusByAddress resolves addr cluster-wide (like swarm) and
@@ -132,7 +137,14 @@ func (b *Backend) HandleSessionControl(ctx context.Context, req SessionControlRe
 	canceled := false
 	if cancel && ws.AgentCoordinator != nil {
 		canceled = ws.AgentCoordinator.IsSessionBusy(sess.ID) || ws.AgentCoordinator.QueuedPrompts(sess.ID) > 0
+		// Drop queued prompts first so the cancel cannot hand the
+		// session straight to a stale follow-up, as documented for the
+		// session tool's cancel action.
+		ws.AgentCoordinator.ClearQueue(sess.ID)
 		ws.AgentCoordinator.Cancel(sess.ID)
+		if killed := shell.GetBackgroundShellManager().KillSession(ctx, sess.ID); len(killed) > 0 {
+			canceled = true
+		}
 		if canceled {
 			_ = waitIdle(ctx, ws, sess.ID, 3*time.Second)
 			if fresh, err := ws.Sessions.Get(ctx, sess.ID); err == nil {
@@ -179,6 +191,7 @@ func (b *Backend) localSessionStatus(ctx context.Context, ws *Workspace, sess se
 			}
 		}
 	}
+	info.BackgroundJobs = shell.GetBackgroundShellManager().SessionJobs(sess.ID)
 	if pending, err := b.PendingPrompts(ctx, ws.ID, sess.ID); err == nil && !pending.IsEmpty() {
 		info.Pending = &pending
 	}

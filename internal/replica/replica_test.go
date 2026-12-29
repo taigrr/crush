@@ -28,12 +28,12 @@ func exec(t testing.TB, conn *sql.DB, q string, args ...any) {
 }
 
 func addSession(t testing.TB, conn *sql.DB, id, title string) {
-	now := time.Now().UnixMilli()
+	now := time.Now().Unix()
 	exec(t, conn, `INSERT INTO sessions (id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at) VALUES (?,?,0,0,0,0,?,?)`, id, title, now, now)
 }
 
 func addMessage(t testing.TB, conn *sql.DB, id, sid string) {
-	now := time.Now().UnixMilli()
+	now := time.Now().Unix()
 	exec(t, conn, `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at) VALUES (?,?,'user','[]',?,?)`, id, sid, now, now)
 }
 
@@ -175,6 +175,8 @@ func TestReplicaFollowsHandoffBetweenOtherNodes(t *testing.T) {
 
 	// The session moves to mini2 (c), which now serves it as owner.
 	addSession(t, c, "s1", "job on mini2")
+	// The handoff bumps updated_at past the old owner's copy.
+	exec(t, c, `UPDATE sessions SET updated_at = updated_at + 1 WHERE id = 's1'`)
 	batch, err = Serve(ctx, c, "mini2", -1, 0, false)
 	require.NoError(t, err)
 	_, err = Apply(ctx, laptop, "mini2", roundTrip(t, batch))

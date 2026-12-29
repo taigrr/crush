@@ -99,7 +99,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case builtDialogMsg:
 		m.handleBuiltDialog(msg)
 	case bundleLoadedMsg:
-		m.bundles.put(msg.id, msg.bundle)
+		m.bundles.putIfFresh(msg.id, msg.bundle, msg.gen)
 	case transfersMsg:
 		if cmd := m.handleTransfers(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -174,6 +174,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.handlePreviewRestore(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case loadSessionRequestMsg:
+		cmds = append(cmds, m.loadSession(msg.sessionID))
 	case loadSessionMsg:
 		cmds = append(cmds, m.handleLoadSession(msg)...)
 

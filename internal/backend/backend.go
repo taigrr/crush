@@ -1224,6 +1224,12 @@ func (b *Backend) ShutdownWorkspaces() {
 	for _, ws := range wss {
 		ws.invokeShutdown()
 	}
+
+	// Server-wide teardown: kill every background job and process group
+	// still alive, including ones not tied to a workspace session.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	shell.GetBackgroundShellManager().KillAll(ctx)
 }
 
 // resolveWorkspaceKey returns the canonical project root for path,

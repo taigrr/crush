@@ -83,11 +83,14 @@ type deviceStream struct {
 	cancel   context.CancelFunc
 	opened   time.Time
 
-	mu           sync.Mutex
-	cond         *sync.Cond
-	acked        int64
-	credit       int64
-	sent         int64
+	mu     sync.Mutex
+	cond   *sync.Cond
+	acked  int64
+	credit int64
+	sent   int64
+	// next is the seq of the next frame to publish; after a resume,
+	// frames from next to sent wait in the ring for credit.
+	next         int64
 	ring         []ringFrame
 	ringBytes    int
 	lastFrame    time.Time
@@ -95,6 +98,8 @@ type deviceStream struct {
 	reason       string
 	sessions     map[string]string
 	sessionOrder []string
+	// onPublish, when set, sees every published frame (tests).
+	onPublish func(data []byte)
 }
 
 func newCond(s *deviceStream) *sync.Cond { return sync.NewCond(&s.mu) }
@@ -402,16 +407,23 @@ func (b *deviceBridge) onAck(m *nats.Msg) {
 	if s == nil {
 		return
 	}
+	s.ack(ack.Seq, int64(ack.Credit))
+}
+
+// ack records the device's acknowledgement of frames up to seq and its
+// new credit.
+func (s *deviceStream) ack(seq, credit int64) {
 	s.mu.Lock()
-	if ack.Seq >= s.acked && ack.Seq < s.sent {
-		s.acked = ack.Seq + 1
+	defer s.mu.Unlock()
+	if seq >= s.acked && seq < s.sent {
+		s.acked = seq + 1
 	}
-	if ack.Credit > 0 {
-		s.credit = min(int64(ack.Credit), maxStreamCredit)
+	if credit > 0 {
+		s.credit = min(credit, maxStreamCredit)
 	}
 	s.lastInterest = time.Now()
+	s.releaseLocked()
 	s.cond.Broadcast()
-	s.mu.Unlock()
 }
 
 func (b *deviceBridge) closeStream(id string) {
@@ -455,6 +467,9 @@ func (s *deviceStream) encodeFrame(f streamFrame) ([]byte, error) {
 // publishLocked sends one encoded frame. Callers hold s.mu, which keeps
 // frames (live, replayed, heartbeats) in order; publishing only buffers.
 func (s *deviceStream) publishLocked(data []byte) {
+	if s.onPublish != nil {
+		s.onPublish(data)
+	}
 	if s.b.nc.Publish(s.subject, data) == nil {
 		s.lastFrame = time.Now()
 	}
@@ -479,16 +494,28 @@ func (s *deviceStream) resume(afterSeq, credit int64) bool {
 	if afterSeq+1 < oldest {
 		return false
 	}
-	for _, f := range s.ring {
-		if f.seq > afterSeq {
-			s.publishLocked(f.data)
-		}
-	}
 	s.acked = max(s.acked, afterSeq+1)
 	s.credit = credit
+	s.next = afterSeq + 1
+	s.releaseLocked()
 	s.lastInterest = time.Now()
 	s.cond.Broadcast()
 	return true
+}
+
+// releaseLocked publishes buffered frames a resume held back, as far as
+// the window allows. Callers hold s.mu.
+func (s *deviceStream) releaseLocked() {
+	for _, f := range s.ring {
+		if f.seq < s.next {
+			continue
+		}
+		if f.seq-s.acked >= s.windowLocked() {
+			return
+		}
+		s.publishLocked(f.data)
+		s.next = f.seq + 1
+	}
 }
 
 // remember keeps f for resume, dropping the oldest frames beyond
@@ -569,6 +596,7 @@ func (b *deviceBridge) runStream(ctx context.Context, s *deviceStream, p string,
 		}
 		s.remember(ringFrame{seq: s.sent, data: frame})
 		s.sent++
+		s.next = s.sent
 		s.publishLocked(frame)
 		s.mu.Unlock()
 	}
@@ -602,6 +630,16 @@ func (s *deviceStream) finish(w *streamWriter) {
 	_ = s.b.nc.Flush()
 }
 
+// windowLocked is how many frames may be unacknowledged: the credit,
+// but never more than the resume buffer holds, so a device can always
+// resume from its last ack. Callers hold s.mu.
+func (s *deviceStream) windowLocked() int64 {
+	if s.tune.ring > 0 {
+		return min(s.credit, int64(s.tune.ring))
+	}
+	return s.credit
+}
+
 // waitCredit blocks while the device has too many unacknowledged frames,
 // ending the stream after tune.blocked.
 func (s *deviceStream) waitCredit(ctx context.Context) bool {
@@ -614,7 +652,7 @@ func (s *deviceStream) waitCredit(ctx context.Context) bool {
 	})
 	defer timer.Stop()
 	s.mu.Lock()
-	for s.sent-s.acked >= s.credit && s.reason == "" {
+	for s.sent-s.acked >= s.windowLocked() && s.reason == "" {
 		if ctx.Err() != nil {
 			s.mu.Unlock()
 			return false
@@ -649,6 +687,12 @@ func (s *deviceStream) watch(ctx context.Context) {
 		now := time.Now()
 		interest := s.b.mesh == nil || s.b.mesh.ClientsInterest(s.subject)
 		s.mu.Lock()
+		// An ended stream has sent (or is sending) its end frame, which
+		// must be the last.
+		if s.reason != "" {
+			s.mu.Unlock()
+			return
+		}
 		if interest {
 			s.lastInterest = now
 		}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/taigrr/crush/internal/shell"
+
 	"github.com/taigrr/fantasy"
 
 	"github.com/taigrr/crush/internal/session"
@@ -55,6 +57,7 @@ type SessionStatus struct {
 	Archived           bool
 	StopReason         string
 	Canceled           bool
+	BackgroundJobs     []shell.JobInfo
 }
 
 // SessionListEntry is one row of the cluster-wide session listing.
@@ -183,6 +186,13 @@ func formatSessionStatus(b *strings.Builder, st SessionStatus, now time.Time) {
 	fmt.Fprintf(b, "stop reason: %s\n", cmp.Or(st.StopReason, "none"))
 	if st.Archived {
 		b.WriteString("archived: true\n")
+	}
+	for _, j := range st.BackgroundJobs {
+		state := "done"
+		if j.Running {
+			state = "running"
+		}
+		fmt.Fprintf(b, "background job %s (%s, pgids %v): %s\n", j.ID, state, j.PIDs, j.Command)
 	}
 }
 

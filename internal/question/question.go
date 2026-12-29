@@ -119,6 +119,10 @@ type questionService struct {
 	// client cannot route a resolution to a different session by
 	// answering with a valid ID but the wrong SessionID/ToolCallID.
 	pendingRequests *csync.Map[string, pendingQuestion]
+
+	// beforeWait, if set, runs just before Ask blocks on its select.
+	// Test seam only.
+	beforeWait func(req Request)
 }
 
 // pendingQuestion is the in-flight state for a published question.
@@ -160,12 +164,20 @@ func (s *questionService) Ask(ctx context.Context, opts CreateQuestionRequest) (
 
 	s.Publish(pubsub.CreatedEvent, req)
 
+	if s.beforeWait != nil {
+		s.beforeWait(req)
+	}
+
 	select {
 	case <-ctx.Done():
 		// The run was cancelled while the question was still pending.
 		// Resolve it as cancelled so any open dialog on clients viewing
 		// this session is dismissed rather than left hanging open.
-		s.resolve(req.ID, nil, true)
+		if !s.resolve(req.ID, nil, true) {
+			// A concurrent Answer won the race and clients were
+			// told it was answered; return that answer.
+			return <-respCh, nil
+		}
 		return Answer{Cancelled: true}, ctx.Err()
 	case answer := <-respCh:
 		return answer, nil

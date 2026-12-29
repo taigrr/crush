@@ -16,6 +16,7 @@ import (
 // zero-value no-ops.
 type recordingCoordinator struct {
 	cancelCalls   []string
+	clearCalls    []string
 	cancelAllHits atomic.Int32
 }
 
@@ -31,12 +32,14 @@ func (c *recordingCoordinator) Cancel(sessionID string) {
 	c.cancelCalls = append(c.cancelCalls, sessionID)
 }
 
-func (c *recordingCoordinator) CancelAll()                                    { c.cancelAllHits.Add(1) }
-func (c *recordingCoordinator) IsBusy() bool                                  { return false }
-func (c *recordingCoordinator) IsSessionBusy(string) bool                     { return false }
-func (c *recordingCoordinator) QueuedPrompts(string) int                      { return 0 }
-func (c *recordingCoordinator) QueuedPromptsList(string) []string             { return nil }
-func (c *recordingCoordinator) ClearQueue(string)                             {}
+func (c *recordingCoordinator) CancelAll()                        { c.cancelAllHits.Add(1) }
+func (c *recordingCoordinator) IsBusy() bool                      { return false }
+func (c *recordingCoordinator) IsSessionBusy(string) bool         { return false }
+func (c *recordingCoordinator) QueuedPrompts(string) int          { return 0 }
+func (c *recordingCoordinator) QueuedPromptsList(string) []string { return nil }
+func (c *recordingCoordinator) ClearQueue(sessionID string) {
+	c.clearCalls = append(c.clearCalls, sessionID)
+}
 func (c *recordingCoordinator) DropQueued(string, string) bool                { return false }
 func (c *recordingCoordinator) PromoteNextQueuedToBTW(string) bool            { return false }
 func (c *recordingCoordinator) CancelToolCalls(string) int                    { return 0 }

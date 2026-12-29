@@ -13,6 +13,7 @@ import (
 	"github.com/taigrr/crush/internal/registry"
 	"github.com/taigrr/crush/internal/session"
 	"github.com/taigrr/crush/internal/sessionimport"
+	"github.com/taigrr/crush/internal/shell"
 )
 
 // ErrInvalidSessionModel is returned when a swarm session is spawned with a
@@ -260,11 +261,15 @@ func (b *Backend) GetAgentSession(ctx context.Context, workspaceID, sessionID st
 		isSessionBusy = ws.AgentCoordinator.IsSessionBusy(sessionID)
 	}
 
-	return proto.AgentSession{
+	out := proto.AgentSession{
 		ID:     se.ID,
 		Title:  se.Title,
 		IsBusy: isSessionBusy,
-	}, nil
+	}
+	for _, j := range shell.GetBackgroundShellManager().SessionJobs(sessionID) {
+		out.BackgroundJobs = append(out.BackgroundJobs, proto.BackgroundJob(j))
+	}
+	return out, nil
 }
 
 // ListSessionMessages returns all messages for a session.
@@ -310,6 +315,7 @@ func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID stri
 		return err
 	}
 
+	shell.GetBackgroundShellManager().KillSession(ctx, sessionID)
 	return ws.Sessions.Delete(ctx, sessionID)
 }
 
@@ -328,6 +334,7 @@ func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID stri
 // checkpoint service against the detached project dir, which this one-shot
 // path deliberately avoids.
 func (b *Backend) ArchiveSession(ctx context.Context, workspaceID, root, sessionID string) error {
+	shell.GetBackgroundShellManager().KillSession(ctx, sessionID)
 	return b.withWorkspaceSession(workspaceID, root, func(ws *Workspace, s session.Service) error {
 		if ws != nil {
 			return ws.ArchiveSession(ctx, sessionID)

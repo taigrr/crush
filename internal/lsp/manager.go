@@ -30,6 +30,7 @@ type Manager struct {
 	manager     *powernapconfig.Manager
 	callback    func(name string, client *Client)
 	now         func() time.Time
+	hooks       lifecycleHooks
 }
 
 // NewManager creates a new LSP manager service.
@@ -189,64 +190,128 @@ func (s *Manager) startServer(ctx context.Context, name, filepath string, server
 		return
 	}
 
+	s.launch(ctx, name, cfg)
+}
+
+// lifecycleHooks are test seams around the parts of a client's lifecycle
+// that talk to a real server process. Nil fields use the real behavior.
+type lifecycleHooks struct {
+	newClient    func(name string, cfg config.LSPConfig) (*Client, error)
+	initialize   func(ctx context.Context, client *Client) error
+	waitReady    func(ctx context.Context, client *Client) error
+	closeClient  func(ctx context.Context, client *Client)
+	afterPublish func(client *Client)
+}
+
+func (s *Manager) newClient(name string, cfg config.LSPConfig) (*Client, error) {
+	if s.hooks.newClient != nil {
+		return s.hooks.newClient(name, cfg)
+	}
+	return New(name, cfg, s.cfg.Resolver(), s.cfg.WorkingDir(), s.cfg.Config().Options.DebugLSP)
+}
+
+func (s *Manager) initialize(ctx context.Context, client *Client) error {
+	if s.hooks.initialize != nil {
+		return s.hooks.initialize(ctx, client)
+	}
+	_, err := client.Initialize(ctx, s.cfg.WorkingDir())
+	return err
+}
+
+func (s *Manager) waitReady(ctx context.Context, client *Client) error {
+	if s.hooks.waitReady != nil {
+		return s.hooks.waitReady(ctx, client)
+	}
+	return client.WaitForServerReady(ctx)
+}
+
+func (s *Manager) closeClient(ctx context.Context, client *Client) {
+	if s.hooks.closeClient != nil {
+		s.hooks.closeClient(ctx, client)
+		return
+	}
+	_ = client.Close(ctx)
+}
+
+func isAcceptedState(state ServerState) bool {
+	switch state {
+	case StateReady, StateWarn, StateStarting, StateDisabled:
+		return true
+	}
+	return false
+}
+
+// launch creates, publishes, and initializes a client for name unless a
+// started client is already registered.
+func (s *Manager) launch(ctx context.Context, name string, cfg config.LSPConfig) {
 	// Check again in case another goroutine started it in the meantime.
-	if client, ok := s.clients.Get(name); ok {
-		switch client.GetServerState() {
-		case StateReady, StateWarn, StateStarting, StateDisabled:
-			s.callback(name, client)
-			return
-		}
+	if client, ok := s.clients.Get(name); ok && isAcceptedState(client.GetServerState()) {
+		s.callback(name, client)
+		return
 	}
 
-	client, err := New(
-		name,
-		cfg,
-		s.cfg.Resolver(),
-		s.cfg.WorkingDir(),
-		s.cfg.Config().Options.DebugLSP,
-	)
+	client, err := s.newClient(name, cfg)
 	if err != nil {
 		slog.Error("Failed to create LSP client", "name", name, "error", err)
 		return
 	}
-	// Only store non-nil clients. If another goroutine raced us,
-	// prefer the already-stored client.
-	if existing, ok := s.clients.Get(name); ok {
-		switch existing.GetServerState() {
-		case StateReady, StateWarn, StateStarting, StateDisabled:
-			_ = client.Close(ctx)
-			s.callback(name, existing)
-			return
+
+	// Check and publish atomically, marking our client Starting before it
+	// becomes visible, so a racing caller sees it as started and backs off
+	// instead of publishing a second server.
+	var existing, stale *Client
+	s.clients.Update(name, func(current *Client, present bool) (*Client, bool) {
+		if present && isAcceptedState(current.GetServerState()) {
+			existing = current
+			return current, true
 		}
+		if present {
+			stale = current
+		}
+		client.serverState.Store(StateStarting)
+		return client, true
+	})
+	if stale != nil {
+		// The replaced client (failed or stopped) is unreachable now;
+		// retire it so a restart holding it cannot revive it, and stop it.
+		stale.retire()
+		s.closeClient(ctx, stale)
 	}
-	s.clients.Set(name, client)
+	if existing != nil {
+		s.closeClient(ctx, client)
+		s.callback(name, existing)
+		return
+	}
+	if s.hooks.afterPublish != nil {
+		s.hooks.afterPublish(client)
+	}
 	defer func() {
 		s.callback(name, client)
 	}()
-
-	switch client.GetServerState() {
-	case StateReady, StateWarn, StateStarting, StateDisabled:
-		// already done, return
-		return
-	}
-
-	client.serverState.Store(StateStarting)
+	gen := client.currentGeneration()
 
 	initCtx, cancel := context.WithTimeout(ctx, time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
 	defer cancel()
 
-	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
+	if err := s.initialize(initCtx, client); err != nil {
 		slog.Error("LSP client initialization failed", "name", name, "error", err)
-		_ = client.Close(ctx)
-		s.clients.Del(name)
+		if client.currentGeneration() != gen {
+			// A restart took over this client; it owns the process now.
+			return
+		}
+		s.closeClient(ctx, client)
+		s.clients.Update(name, func(current *Client, present bool) (*Client, bool) {
+			// Only remove our own client, never one a racing start stored.
+			return current, present && current != client
+		})
 		return
 	}
 
-	if err := client.WaitForServerReady(initCtx); err != nil {
+	if err := s.waitReady(initCtx, client); err != nil {
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
-		client.SetServerState(StateError)
+		client.setStateIfCurrent(gen, StateError)
 	} else {
-		client.SetServerState(readyState(client))
+		client.setStateIfCurrent(gen, readyState(client))
 	}
 
 	slog.Debug("LSP client started", "name", name)

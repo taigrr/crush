@@ -80,6 +80,12 @@ func (j Job) Describe() string {
 	return desc
 }
 
+// exhausted reports whether the job has no further runs to deliver.
+func (j Job) exhausted() bool {
+	_, ok := j.next(j.LastRun)
+	return !ok
+}
+
 // next computes the next fire time strictly after now. ok is false when the
 // job has no further runs.
 func (j Job) next(now time.Time) (time.Time, bool) {
@@ -431,6 +437,10 @@ func (s *Scheduler) Start(ctx context.Context) {
 // clock changes) are noticed promptly.
 const maxSleep = 30 * time.Second
 
+// retryDelay is how long a job whose delivery failed waits before the same
+// run is attempted again. A failed delivery does not count as a run.
+const retryDelay = time.Minute
+
 func (s *Scheduler) run(ctx context.Context) {
 	for {
 		wait := s.Tick(ctx)
@@ -460,6 +470,13 @@ func (s *Scheduler) Tick(ctx context.Context) time.Duration {
 		if j.Paused {
 			continue
 		}
+		if j.Runs > 0 && j.exhausted() {
+			// Claimed final run whose delivery was interrupted by a crash.
+			if err := s.store.Remove(j.ID); err != nil && !errors.Is(err, ErrNotFound) {
+				slog.Error("Failed to remove finished schedule", "id", j.ID, "error", err)
+			}
+			continue
+		}
 		if j.NextRun.After(now) {
 			wait = min(wait, j.NextRun.Sub(now))
 			continue
@@ -484,23 +501,42 @@ func (s *Scheduler) lookup(id string) (Job, bool) {
 	return jobs[idx], true
 }
 
+// fireOne claims the run in the store before delivering it, so a crash
+// during delivery never re-fires the same slot or exceeds MaxRuns
+// (at-most-once). A failed delivery releases the claim and retries the same
+// run after retryDelay.
 func (s *Scheduler) fireOne(ctx context.Context, j Job, now time.Time) {
+	var claimed Job
+	err := s.store.Update(j.ID, func(cur *Job) bool {
+		cur.Runs++
+		cur.LastRun = now
+		if next, ok := cur.next(now); ok {
+			cur.NextRun = next
+		}
+		claimed = *cur
+		return true
+	})
+	if err != nil {
+		if !errors.Is(err, ErrNotFound) {
+			slog.Error("Failed to claim schedule", "id", j.ID, "error", err)
+		}
+		return
+	}
 	fireErr := s.fire(ctx, j)
 	if fireErr != nil {
 		slog.Warn("Scheduled wake-up failed", "id", j.ID, "session_id", j.SessionID, "error", fireErr)
 	}
-	err := s.store.Update(j.ID, func(cur *Job) bool {
-		if errors.Is(fireErr, ErrGone) {
+	err = s.store.Update(j.ID, func(cur *Job) bool {
+		switch {
+		case errors.Is(fireErr, ErrGone):
 			return false
+		case fireErr != nil:
+			cur.Runs--
+			cur.NextRun = now.Add(retryDelay)
+			return true
+		default:
+			return !claimed.exhausted()
 		}
-		cur.Runs++
-		cur.LastRun = now
-		next, ok := cur.next(now)
-		if !ok {
-			return false
-		}
-		cur.NextRun = next
-		return true
 	})
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		slog.Error("Failed to update schedule", "id", j.ID, "error", err)

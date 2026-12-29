@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/message"
 	"github.com/taigrr/crush/internal/permission"
 )
 
@@ -184,7 +185,7 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 			}
 			continue
 		}
-		if queued.RunID != "" || queued.PermissionPolicy != activePolicy {
+		if queued.RunID != "" || queued.PermissionPolicy != activePolicy || isQueueModeSwarm(queued) {
 			keep = append(keep, queued)
 			continue
 		}
@@ -197,6 +198,14 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 	return fold, canceledWithRunID
 }
 
+// isQueueModeSwarm reports whether call is a swarm message sent in queue
+// mode. The swarm tool documents that such a message waits for the
+// target's current turn to end and runs as a new turn; only btw swarm
+// asides are folded into the active turn.
+func isQueueModeSwarm(call SessionAgentCall) bool {
+	return len(call.SwarmParts) > 0 && !slices.ContainsFunc(call.SwarmParts, func(p message.SwarmMessage) bool { return p.BTW })
+}
+
 // publishCanceledQueueDrops emits a terminal cancelled RunComplete for
 // every dropped queued call that carries a RunID. A queued prompt removed
 // from the queue without ever running — covered by a pending cancel, or
@@ -207,13 +216,14 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 // must-deliver publish alive even when the run context that triggered the
 // drop is already canceled.
 func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
-	if !slices.ContainsFunc(drops, func(d SessionAgentCall) bool { return d.RunID != "" }) {
+	owed := func(d SessionAgentCall) bool { return d.RunID != "" && !d.summaryContinuation }
+	if !slices.ContainsFunc(drops, owed) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, d := range drops {
-		if d.RunID == "" {
+		if !owed(d) {
 			continue
 		}
 		a.publishRunComplete(ctx, d, notify.RunComplete{
@@ -579,8 +589,14 @@ func (a *sessionAgent) IsBusy() bool {
 //
 // Run itself must use isSessionActive so a prompt is never queued behind
 // its own accept reservation.
+//
+// Queued prompts also count. A finishing turn releases its active slot
+// before dispatchNextQueued reserves an accept for the next queued prompt
+// (the release must come first, see dispatchNextQueued), and observers
+// such as `crush session wait` must not see the session as idle in that
+// window while a follow-up is still waiting to run.
 func (a *sessionAgent) IsSessionBusy(sessionID string) bool {
-	if a.isSessionActive(sessionID) {
+	if a.isSessionActive(sessionID) || a.QueuedPrompts(sessionID) > 0 {
 		return true
 	}
 	if a.acceptedRuns == nil {

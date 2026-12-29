@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -905,4 +906,90 @@ func TestDeviceBridgeHardening(t *testing.T) {
 func toString(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// DEV-1: a credit larger than the resume buffer must not let unacked
+// frames fall out of it.
+func TestDeviceStreamCreditBoundedByRing(t *testing.T) {
+	t.Parallel()
+	srv, _ := initPhoneNode(t)
+	b := srv.pairing.bridge.Load()
+	s := &deviceStream{
+		b: b, id: "n_1", subject: "crush.client.v1.dev.ev.n_1", cancel: func() {}, credit: 10,
+		tune: streamTuning{ring: 4, blocked: 50 * time.Millisecond},
+	}
+	s.cond = newCond(s)
+	for s.waitCredit(t.Context()) {
+		s.mu.Lock()
+		s.remember(ringFrame{seq: s.sent, data: []byte("x")})
+		s.sent++
+		s.mu.Unlock()
+		require.LessOrEqual(t, s.sent, int64(10))
+	}
+	require.Equal(t, endCreditTimeout, s.reason)
+	s.reason = ""
+	require.True(t, s.resume(-1, 10), "every unacked frame stays resumable")
+}
+
+// DEV-2: a resume replays no more frames than the credit it grants.
+func TestDeviceStreamResumeReplayWithinCredit(t *testing.T) {
+	t.Parallel()
+	srv, _ := initPhoneNode(t)
+	b := srv.pairing.bridge.Load()
+	var published []string
+	s := &deviceStream{b: b, id: "n_2", subject: "crush.client.v1.dev.ev.n_2", tune: streamTuning{ring: 4}, cancel: func() {}, credit: 4}
+	s.onPublish = func(data []byte) { published = append(published, string(data)) }
+	s.cond = newCond(s)
+	for i := range int64(4) {
+		s.mu.Lock()
+		s.remember(ringFrame{seq: i, data: fmt.Appendf(nil, "%d", i)})
+		s.sent++
+		s.mu.Unlock()
+	}
+	received := func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		out := published
+		published = nil
+		return out
+	}
+	require.True(t, s.resume(-1, 1))
+	require.Equal(t, []string{"0"}, received(), "replay must fit the new credit")
+	s.ack(0, 1)
+	require.Equal(t, []string{"1"}, received(), "an ack lets the next buffered frame out")
+	s.ack(1, 4)
+	require.Equal(t, []string{"2", "3"}, received())
+}
+
+// DEV-3: once finish sent the end frame, watch sends nothing more, even
+// before closeStream cancels the stream's context.
+func TestDeviceStreamNoHeartbeatAfterEnd(t *testing.T) {
+	t.Parallel()
+	srv, c := initPhoneNode(t)
+	dev := pairPhone(t, srv, c)
+	b := srv.pairing.bridge.Load()
+	frames := make(chan streamFrame, 64)
+	s := &deviceStream{
+		b: b, id: "n_3", deviceID: dev.id, subject: "crush.client.v1." + dev.id + ".ev.n_3", cancel: func() {},
+		tune:      streamTuning{heartbeat: time.Millisecond, idle: time.Hour, tick: time.Millisecond, ring: 4},
+		lastFrame: time.Now().Add(-time.Hour), lastInterest: time.Now(),
+	}
+	s.onPublish = func(data []byte) {
+		var f streamFrame
+		require.NoError(t, json.Unmarshal(data, &f))
+		frames <- f
+	}
+	s.cond = newCond(s)
+	s.finish(&streamWriter{header: http.Header{}})
+	require.Equal(t, frameEnd, (<-frames).Type)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.watch(ctx) }()
+	select {
+	case f := <-frames:
+		t.Fatalf("frame %q sent after the end frame", f.Type)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	<-done
 }

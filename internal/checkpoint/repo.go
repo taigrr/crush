@@ -205,6 +205,8 @@ func (r *Repo) CreateSnapshotCtx(ctx context.Context, description string) (strin
 
 	r.snapshotMu.Lock()
 	defer r.snapshotMu.Unlock()
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
 	if r.loadIgnorer != nil {
 		r.ignorer = r.loadIgnorer()
 		r.loadIgnorer = nil
@@ -307,7 +309,10 @@ func (r *Repo) RestoreSnapshot(commitHash string, targetDir string) error {
 		return fmt.Errorf("get tree: %w", err)
 	}
 
-	// Restore files.
+	// Restore files with tool writes and snapshots held off, so a
+	// successful restore leaves exactly the snapshot on disk.
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
 	return r.restoreTree(tree, targetDir, "")
 }
 
@@ -468,6 +473,9 @@ func (r *Repo) buildTree(ctx context.Context, dir string, relPath string) (plumb
 
 			isSymlink := info.Mode()&fs.ModeSymlink != 0
 			blobHash, err := r.addBlob(entryPath, isSymlink)
+			if afterBlobHook != nil {
+				afterBlobHook(entryRelPath)
+			}
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
@@ -649,6 +657,9 @@ func (r *Repo) restoreTree(tree *object.Tree, targetDir string, relPath string) 
 		entryRelPath := filepath.Join(relPath, entry.Name)
 		if err := r.restoreEntry(entry, targetPath, entryRelPath); err != nil {
 			return err
+		}
+		if afterRestoreHook != nil {
+			afterRestoreHook(entryRelPath)
 		}
 	}
 

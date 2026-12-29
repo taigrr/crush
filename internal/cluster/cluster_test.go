@@ -14,6 +14,8 @@ func newTestNode(t testing.TB, version string) *Node {
 	t.Helper()
 	n, err := NewNode(t.TempDir(), version)
 	require.NoError(t, err)
+	// Tests advertise loopback endpoints; re-detection would replace them.
+	n.endpointWatchInterval = -1
 	t.Cleanup(func() { _ = n.Stop(context.Background()) })
 	return n
 }

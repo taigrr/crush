@@ -58,6 +58,9 @@ type membersBody struct {
 	Departed []Departure `json:"departed,omitempty"`
 }
 
+// rotatePath is the RPC that distributes a new cluster key.
+const rotatePath = "/cluster/v1/rotate"
+
 type rotateBody struct {
 	Key        []byte `json:"key"`
 	KeyVersion int    `json:"key_version"`
@@ -76,7 +79,7 @@ func (n *Node) Handler() http.Handler {
 	mux.HandleFunc("POST /cluster/v1/join", n.versioned(n.handleJoin))
 	mux.HandleFunc("POST /cluster/v1/members", n.versioned(n.memberOnly(n.handleMembers)))
 	mux.HandleFunc("GET /cluster/v1/members", n.versioned(n.memberOnly(n.handleGossip)))
-	mux.HandleFunc("POST /cluster/v1/rotate", n.versioned(n.memberOnly(n.handleRotate)))
+	mux.HandleFunc("POST "+rotatePath, n.versioned(n.memberOnly(n.handleRotate)))
 	mux.HandleFunc("POST /cluster/v1/leave", n.versioned(n.memberOnly(n.handleLeave)))
 	mux.HandleFunc("POST /cluster/v1/upgrade", n.memberOnly(n.handleUpgrade))
 	mux.HandleFunc(apiPrefix+"/", n.versioned(n.memberOnly(n.handleAPI)))
@@ -113,6 +116,7 @@ func (n *Node) versioned(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		proto, _ := strconv.Atoi(r.Header.Get(headerProtocol))
 		if err := CheckCompatible(n.version, r.Header.Get(headerVersion), proto); err != nil {
+			n.recordVersionReject(r, r.Header.Get(headerVersion), err)
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
@@ -161,6 +165,9 @@ func (n *Node) touch(nodeID, version string) {
 	n.MarkSeen(nodeID, time.Now().UTC())
 	if version == "" {
 		return
+	}
+	if version == n.version {
+		n.clearVersionReject(nodeID)
 	}
 	st, err := n.store.Snapshot()
 	if err != nil {
@@ -358,7 +365,12 @@ func (n *Node) handleMembers(w http.ResponseWriter, r *http.Request, from Member
 			if m.NodeID == n.id.ID || st.departed(m) {
 				continue
 			}
-			existing, _ := st.Member(m.NodeID)
+			existing, known := st.Member(m.NodeID)
+			if known {
+				m.Endpoints, m.EndpointsVersion = mergeEndpoints(m.NodeID, from.NodeID, existing, m)
+			} else {
+				m.EndpointsVersion = introducedVersion(m.NodeID, from.NodeID, m.EndpointsVersion)
+			}
 			m.Device = mergeDevice(m.NodeID, from.NodeID, existing.Device, m.Device)
 			m.Version = gossipVersion(existing.Version, m.Version)
 			m.LastSeen = time.Time{}
@@ -384,21 +396,23 @@ func (n *Node) handleRotate(w http.ResponseWriter, r *http.Request, from Member)
 		writeErr(w, http.StatusBadRequest, errors.New("invalid key"))
 		return
 	}
+	var reply rotateBody
+	changed := false
 	err := n.store.Update(func(st *State) error {
-		if body.KeyVersion <= st.KeyVersion {
-			return nil
-		}
-		st.PrevKey = st.Key
-		st.Key = body.Key
-		st.KeyVersion = body.KeyVersion
+		changed = st.adoptKey(body.Key, body.KeyVersion)
+		reply = rotateBody{Key: st.Key, KeyVersion: st.KeyVersion}
 		return nil
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	slog.Info("Cluster key rotated by peer", "from", from.Name, "key_version", body.KeyVersion)
-	writeJSON(w, http.StatusOK, struct{}{})
+	if changed {
+		slog.Info("Cluster key rotated by peer", "from", from.Name, "key_version", body.KeyVersion)
+	}
+	// The answer carries this node's key, so a sender that lost a
+	// same-version race adopts the winner.
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (n *Node) handleLeave(w http.ResponseWriter, _ *http.Request, from Member) {

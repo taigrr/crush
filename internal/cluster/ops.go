@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -20,11 +21,14 @@ type Status struct {
 	KeyVersion int           `json:"key_version,omitempty"`
 	Members    []Member      `json:"members,omitempty"`
 	Pending    []JoinRequest `json:"pending,omitempty"`
+	// VersionRejects lists peers this node refused for running another
+	// release, typically upgrade stragglers.
+	VersionRejects []VersionReject `json:"version_rejects,omitempty"`
 }
 
 // Status returns this node's cluster status.
 func (n *Node) Status() Status {
-	s := Status{Self: n.info(), Listening: n.Listening()}
+	s := Status{Self: n.info(), Listening: n.Listening(), VersionRejects: n.VersionRejects()}
 	st, err := n.store.Snapshot()
 	if err != nil {
 		return s
@@ -158,6 +162,7 @@ func (n *Node) completeJoin(clusterID string, rsp joinResponse, addr, inviterID 
 			}
 			existing, _ := st.Member(m.NodeID)
 			m.Device = mergeDevice(m.NodeID, inviterID, existing.Device, m.Device)
+			m.EndpointsVersion = introducedVersion(m.NodeID, inviterID, m.EndpointsVersion)
 			st.upsertMember(m)
 		}
 		return nil
@@ -247,21 +252,29 @@ func (n *Node) RotateKey(ctx context.Context) (string, []error, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	var body rotateBody
+	var (
+		body    rotateBody
+		origKey []byte
+	)
 	err = n.store.Update(func(st *State) error {
 		body = rotateBody{Key: key, KeyVersion: st.KeyVersion + 1}
+		origKey = st.Key
 		return nil
 	})
 	if err != nil {
 		return "", nil, err
 	}
+	if n.rotateStartHook != nil {
+		n.rotateStartHook()
+	}
 	// Distribute before switching locally so members still trust our
 	// current certificate while receiving the new key.
-	errs := n.broadcast(ctx, "/cluster/v1/rotate", body, "")
+	errs := n.sendRotate(ctx, body, origKey)
+	if n.rotateHook != nil {
+		n.rotateHook()
+	}
 	err = n.store.Update(func(st *State) error {
-		st.PrevKey = st.Key
-		st.Key = body.Key
-		st.KeyVersion = body.KeyVersion
+		st.adoptKey(body.Key, body.KeyVersion)
 		return nil
 	})
 	if err != nil {
@@ -281,18 +294,79 @@ func (n *Node) Leave(ctx context.Context) []error {
 	return errs
 }
 
-// UpgradeAll asks every other member to install version (empty means
-// latest) and restart.
-func (n *Node) UpgradeAll(ctx context.Context, version string) []error {
-	return n.broadcast(ctx, "/cluster/v1/upgrade", upgradeBody{Version: version}, "")
-}
-
 // Ping fetches a member's info.
 func (n *Node) Ping(ctx context.Context, m Member) (NodeInfo, time.Duration, error) {
+	res := n.PingMember(ctx, m)
+	return res.Info, res.RTT, res.Err
+}
+
+// PingResult is the outcome of [Node.PingMember].
+type PingResult struct {
+	Info NodeInfo
+	RTT  time.Duration
+	// Endpoint is the address that answered (or was tried last).
+	Endpoint string
+	// WrongPeer names the node that answered at one of the member's
+	// addresses in its place (a stale address now held by someone else).
+	WrongPeer string
+	// Status classifies the outcome: ok, error, unresponsive (TCP
+	// connects but the request times out), or offline.
+	Status PingStatus
+	Err    error
+}
+
+// PingMember fetches a member's info, reporting the endpoint used and
+// any identity mismatch seen on the way.
+func (n *Node) PingMember(ctx context.Context, m Member) PingResult {
 	start := time.Now()
-	var info NodeInfo
-	err := n.callMember(ctx, m, http.MethodGet, "/cluster/v1/info", nil, &info)
-	return info, time.Since(start), err
+	var res PingResult
+	res.Endpoint, res.Err = n.callMemberAt(ctx, m, http.MethodGet, "/cluster/v1/info", nil, &res.Info)
+	res.RTT = time.Since(start)
+	res.WrongPeer = WrongPeerName(res.Err)
+	if res.Err == nil && res.Info.NodeID != m.NodeID {
+		res.Err = fmt.Errorf("%s answered as %s: %w", res.Endpoint, res.Info.Name, errWrongPeer)
+		res.WrongPeer = res.Info.Name
+	}
+	switch {
+	case res.Err == nil:
+		res.Status = PingOK
+	case res.WrongPeer != "" || IsPeerStatus(res.Err):
+		res.Status = PingError
+	default:
+		res.Status = n.classifyTransport(context.WithoutCancel(ctx), m, res.Err)
+	}
+	return res
+}
+
+// sendRotate distributes body to every other member. A member that
+// rejects this node's certificate missed an earlier rotation (or this
+// node adopted a concurrent one mid-broadcast); it is retried presenting
+// a certificate for the key this rotation replaces, then for the
+// previous key. A member's answer carries its own key, which is adopted
+// when it beats ours (a concurrent rotation won).
+func (n *Node) sendRotate(ctx context.Context, body rotateBody, origKey []byte) []error {
+	var errs []error
+	for _, m := range n.broadcastTargets("") {
+		cctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
+		var reply rotateBody
+		err := n.callMember(cctx, m, http.MethodPost, rotatePath, body, &reply)
+		for _, fallback := range [][]byte{origKey, n.prevKey()} {
+			if err == nil || !peerRejectedCert(err) || len(fallback) == 0 {
+				break
+			}
+			err = n.callMemberAsKey(cctx, fallback, m, http.MethodPost, rotatePath, body, &reply)
+		}
+		cancel()
+		if err != nil {
+			slog.Warn("Cluster broadcast failed", "path", rotatePath, "member", m.Name, "error", err)
+			errs = append(errs, err)
+			continue
+		}
+		if !bytes.Equal(reply.Key, body.Key) {
+			n.adoptPeerKey(reply)
+		}
+	}
+	return errs
 }
 
 // broadcast POSTs body to every other member except skipID, returning

@@ -678,6 +678,15 @@
         "voice": {
           "$ref": "#/$defs/VoiceOptions",
           "description": "Realtime voice settings for paired mobile devices"
+        },
+        "background_job_max_duration": {
+          "type": "string",
+          "description": "Wall-clock cap for background bash jobs as a Go duration; the job and its whole process tree are killed when it is reached. 0 disables the cap.",
+          "default": "24h",
+          "examples": [
+            "6h",
+            "0"
+          ]
         }
       },
       "additionalProperties": false,

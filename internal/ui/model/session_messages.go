@@ -16,6 +16,9 @@ import (
 // preview, swaps in the new session and files, syncs dialogs, starts LSPs,
 // loads the message history, and refreshes prompt history and layout.
 func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
+	if msg.seq != m.loadSeq {
+		return nil
+	}
 	// Re-sync the cached yolo indicator from the value fetched off the
 	// Update goroutine alongside this session load (msg.yolo).
 	// m.yoloMode is otherwise only refreshed on this client's own
@@ -33,6 +36,9 @@ func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
 // handleLoadSession (without the yolo re-sync or pill auto-expand) and then
 // switches to the session's worktree.
 func (m *UI) handleLoadSessionAndSwitchWorktree(msg loadSessionAndSwitchWorktreeMsg) []tea.Cmd {
+	if msg.seq != m.loadSeq {
+		return nil
+	}
 	cmds, ok := m.applySessionLoad(msg.loadSessionMsg, false)
 	if !ok {
 		return cmds
@@ -64,7 +70,7 @@ func (m *UI) applySessionLoad(msg loadSessionMsg, expandPills bool) ([]tea.Cmd, 
 	}
 	cmds = append(cmds, m.startLSPs(msg.lspFilePaths()))
 	if msg.bundle != nil {
-		m.bundles.put(m.session.ID, *msg.bundle)
+		m.bundles.putIfFresh(m.session.ID, *msg.bundle, msg.bundleGen)
 	}
 	if cmd := m.setSessionMessagesWith(msg.messages, msg.children); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -86,6 +92,12 @@ func (m *UI) applySessionLoad(msg loadSessionMsg, expandPills bool) ([]tea.Cmd, 
 	m.historyReset()
 	cmds = append(cmds, m.loadPromptHistory())
 	m.updateLayoutAndSize()
+	// Events for this session that arrived while the snapshot was in
+	// flight were not appended (m.session was still the previous session)
+	// and are missing from it, so load again to pick them up.
+	if !m.bundles.fresh(m.session.ID, msg.bundleGen) {
+		cmds = append(cmds, m.loadSession(m.session.ID))
+	}
 	return cmds, true
 }
 

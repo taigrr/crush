@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/agent/tools"
 	"github.com/taigrr/crush/internal/home"
 	"github.com/taigrr/crush/internal/permission"
 	"github.com/taigrr/crush/internal/proto"
@@ -29,6 +30,10 @@ var (
 	ErrSwarmWorkspaceNotFound = errors.New("swarm target workspace not found")
 	ErrSwarmPathNotDir        = errors.New("swarm path does not exist or is not a directory")
 	ErrSwarmAddressInvalid    = errors.New("invalid swarm address")
+	ErrSwarmSenderUnknown     = errors.New("swarm sender session not found on this node")
+	// ErrSwarmDeliveryUnknown: a remote send timed out after it may
+	// have been delivered.
+	ErrSwarmDeliveryUnknown = tools.ErrSwarmDeliveryUnknown
 )
 
 // SwarmLookupResult describes a resolved swarm address across all
@@ -261,23 +266,38 @@ type SwarmSendResult struct {
 // argument. This prevents a prompt-injected tool caller from
 // spoofing the displayed sender identity.
 func (b *Backend) SwarmSend(ctx context.Context, senderSessionID string, target SwarmLookupResult, part proto.SwarmMessage) (SwarmSendResult, error) {
+	part, err := stampSender(ctx, b, senderSessionID, part)
+	if err != nil {
+		return SwarmSendResult{}, err
+	}
 	if cb := b.clusterBridge(); cb != nil && target.NodeID != "" && target.NodeID != cb.NodeID() {
 		return b.swarmSendRemote(ctx, cb, senderSessionID, target, part)
 	}
 	return b.swarmSendLocal(ctx, senderSessionID, target, part)
 }
 
-// swarmSendRemote stamps the trusted sender identity here, where the
-// sender session lives, and hands delivery to the owning node.
-func (b *Backend) swarmSendRemote(ctx context.Context, cb ClusterBridge, senderSessionID string, target SwarmLookupResult, part proto.SwarmMessage) (SwarmSendResult, error) {
-	if target.Sub {
-		return SwarmSendResult{}, ErrSwarmTargetIsSubagent
-	}
+// stampSender overwrites the part's sender fields with the identity of
+// senderSessionID on this node, where the sender lives. A sender that
+// cannot be found is refused rather than letting caller-supplied fields
+// through.
+func stampSender(ctx context.Context, b *Backend, senderSessionID string, part proto.SwarmMessage) (proto.SwarmMessage, error) {
 	trusted := lookupSenderIdentity(ctx, b, senderSessionID)
+	if trusted.SessionID == "" {
+		return part, ErrSwarmSenderUnknown
+	}
 	part.SenderSessionID = trusted.SessionID
 	part.SenderColor = trusted.Color
 	part.SenderAnimal = trusted.Animal
 	part.SenderWorkspaceID = trusted.WorkspaceID
+	return part, nil
+}
+
+// swarmSendRemote hands a part already stamped with the trusted sender
+// identity to the owning node.
+func (b *Backend) swarmSendRemote(ctx context.Context, cb ClusterBridge, senderSessionID string, target SwarmLookupResult, part proto.SwarmMessage) (SwarmSendResult, error) {
+	if target.Sub {
+		return SwarmSendResult{}, ErrSwarmTargetIsSubagent
+	}
 	res, err := cb.SwarmSend(ctx, target, part, swarmSendPolicy(ctx))
 	if err != nil {
 		return SwarmSendResult{}, err
@@ -288,7 +308,9 @@ func (b *Backend) swarmSendRemote(ctx context.Context, cb ClusterBridge, senderS
 	return res, nil
 }
 
-// swarmSendLocal delivers to a session hosted by this node.
+// swarmSendLocal delivers to a session hosted by this node. part must
+// already carry a trusted sender identity: [Backend.SwarmSend] stamps
+// it, and remote deliveries were stamped on the sender's node.
 func (b *Backend) swarmSendLocal(ctx context.Context, senderSessionID string, target SwarmLookupResult, part proto.SwarmMessage) (SwarmSendResult, error) {
 	if target.SessionID == "" || (target.WorkspaceID == "" && target.WorkspaceRoot == "") {
 		return SwarmSendResult{}, ErrSwarmAddressNotFound
@@ -319,23 +341,15 @@ func (b *Backend) swarmSendLocal(ctx context.Context, senderSessionID string, ta
 			return SwarmSendResult{}, ErrSwarmWorkspaceNotFound
 		}
 	}
-	// Locate the sender session so we can stamp the outgoing part
-	// with a trusted identity rather than the caller-supplied values.
-	// Not fatal if the sender's session lives in a different
-	// workspace than we can reach — fall back to the caller's fields
-	// but log so this is auditable.
-	trustedSender := lookupSenderIdentity(ctx, b, senderSessionID)
-	if trustedSender.SessionID != "" {
-		part.SenderSessionID = trustedSender.SessionID
-		part.SenderColor = trustedSender.Color
-		part.SenderAnimal = trustedSender.Animal
-		part.SenderWorkspaceID = trustedSender.WorkspaceID
-	}
-
 	// Confirm the target session still exists in that workspace,
 	// and cache its title for the outgoing notification below. An
 	// archived target is resurrected (unarchived) so a swarm message
 	// can revive a dormant conversation.
+	// The session may have moved off this node since lookup; a replica
+	// row must not be unarchived here.
+	if err := b.checkOwned(ctx, ws, target.SessionID); err != nil {
+		return SwarmSendResult{}, err
+	}
 	targetSess, err := resurrectTargetSession(ctx, ws.Sessions, target.SessionID)
 	if err != nil {
 		return SwarmSendResult{}, err
@@ -442,7 +456,7 @@ func lookupSenderIdentity(ctx context.Context, b *Backend, senderSessionID strin
 		return senderIdentity{}
 	}
 	for _, ws := range b.workspaces.Seq2() {
-		if ws.App == nil {
+		if ws.App == nil || ws.Sessions == nil {
 			continue
 		}
 		s, err := ws.Sessions.Get(ctx, senderSessionID)

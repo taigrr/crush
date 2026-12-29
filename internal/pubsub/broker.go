@@ -17,7 +17,13 @@
 //     must-deliver drop counter is incremented. The publisher never
 //     blocks indefinitely. This is the right choice for terminal events
 //     (finish, tool result, error, cancel) that must not be silently
-//     coalesced away.
+//     coalesced away. A broker configured with [MustDeliverNoTimeout]
+//     never drops a must-deliver event for a subscriber that is still
+//     subscribed: it waits until the event is delivered, the
+//     subscriber unsubscribes, the broker shuts down, or the
+//     publisher's ctx ends. Every subscriber that misses the event is
+//     counted, including those skipped because the publisher's ctx
+//     ended mid-fan-out.
 //
 // Drop counters ([Broker.DropCount], [Broker.MustDeliverDropCount]) are
 // exposed so callers can surface saturation in telemetry.
@@ -45,10 +51,16 @@ const (
 	defaultMustDeliverTimeout = 50 * time.Millisecond
 )
 
+// MustDeliverNoTimeout, passed to [Broker.SetMustDeliverTimeout], makes
+// [Broker.PublishMustDeliver] wait for a full subscriber for as long as
+// it stays subscribed.
+const MustDeliverNoTimeout time.Duration = -1
+
 type Broker[T any] struct {
-	subs                 map[chan Event[T]]struct{}
+	subs                 map[chan Event[T]]<-chan struct{}
 	mu                   sync.RWMutex
 	done                 chan struct{}
+	shutdownOnce         sync.Once
 	subCount             int
 	channelBufferSize    int
 	mustDeliverTimeout   time.Duration
@@ -62,7 +74,7 @@ func NewBroker[T any]() *Broker[T] {
 
 func NewBrokerWithOptions[T any](channelBufferSize int) *Broker[T] {
 	return &Broker[T]{
-		subs:               make(map[chan Event[T]]struct{}),
+		subs:               make(map[chan Event[T]]<-chan struct{}),
 		done:               make(chan struct{}),
 		channelBufferSize:  channelBufferSize,
 		mustDeliverTimeout: defaultMustDeliverTimeout,
@@ -71,24 +83,27 @@ func NewBrokerWithOptions[T any](channelBufferSize int) *Broker[T] {
 
 // SetMustDeliverTimeout overrides the per-subscriber timeout used by
 // [Broker.PublishMustDeliver]. A zero or negative value resets to the
-// default. Intended primarily for tests.
+// default; [MustDeliverNoTimeout] disables the timeout.
 func (b *Broker[T]) SetMustDeliverTimeout(d time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if d <= 0 {
+	if d == 0 || (d < 0 && d != MustDeliverNoTimeout) {
 		b.mustDeliverTimeout = defaultMustDeliverTimeout
 		return
 	}
 	b.mustDeliverTimeout = d
 }
 
+// Shutdown closes every subscriber channel. It is safe to call more than
+// once and from multiple goroutines.
 func (b *Broker[T]) Shutdown() {
-	select {
-	case <-b.done: // Already closed
-		return
-	default:
-		close(b.done)
-	}
+	b.shutdownOnce.Do(b.shutdown)
+}
+
+func (b *Broker[T]) shutdown() {
+	// Close done before taking the lock so a PublishMustDeliver blocked
+	// under the read lock returns and lets Shutdown proceed.
+	close(b.done)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -114,7 +129,7 @@ func (b *Broker[T]) Subscribe(ctx context.Context) <-chan Event[T] {
 	}
 
 	sub := make(chan Event[T], b.channelBufferSize)
-	b.subs[sub] = struct{}{}
+	b.subs[sub] = ctx.Done()
 	b.subCount++
 
 	go func() {
@@ -190,9 +205,11 @@ func (b *Broker[T]) Publish(t EventType, payload T) {
 // PublishMustDeliver delivers an event with bounded-blocking semantics.
 // For each subscriber it first attempts a non-blocking send, then falls
 // back to a blocking send bounded by a per-subscriber timeout (default
-// [defaultMustDeliverTimeout]). On timeout the event is dropped for
-// that subscriber, [Broker.MustDeliverDropCount] is incremented, and an
-// error is logged. The publisher never blocks indefinitely.
+// [defaultMustDeliverTimeout], or none with [MustDeliverNoTimeout]).
+// The wait also ends when that subscriber unsubscribes or the broker
+// shuts down. Each subscriber that misses the event, including those
+// skipped because ctx ended, increments [Broker.MustDeliverDropCount]
+// and is logged.
 //
 // Use this for terminal events that must reach subscribers (finish,
 // tool result, error, cancel). Callers must still tolerate rare drops
@@ -211,26 +228,61 @@ func (b *Broker[T]) PublishMustDeliver(ctx context.Context, t EventType, payload
 	event := Event[T]{Type: t, Payload: payload}
 	timeout := b.mustDeliverTimeout
 
-	for sub := range b.subs {
+	remaining := len(b.subs)
+	for sub, gone := range b.subs {
 		// Fast path: non-blocking send.
 		select {
 		case sub <- event:
+			remaining--
 			continue
 		default:
 		}
 
-		// Slow path: bounded blocking send.
-		timer := time.NewTimer(timeout)
-		select {
-		case sub <- event:
+		// Slow path: blocking send, bounded unless timeout is disabled.
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if timeout != MustDeliverNoTimeout {
+			timer = time.NewTimer(timeout)
+			expired = timer.C
+		}
+		delivered := b.sendMustDeliver(ctx, sub, gone, event, expired, remaining)
+		if timer != nil {
 			timer.Stop()
-		case <-timer.C:
-			b.mustDeliverDropCount.Add(1)
-			slog.Error("PublishMustDeliver timed out delivering event",
-				"type", t, "timeout", timeout)
-		case <-ctx.Done():
-			timer.Stop()
+		}
+		if !delivered {
 			return
 		}
+		remaining--
 	}
+}
+
+// sendMustDeliver performs the blocking send of PublishMustDeliver for
+// one subscriber. It returns false when the whole fan-out must stop.
+func (b *Broker[T]) sendMustDeliver(
+	ctx context.Context,
+	sub chan Event[T],
+	gone <-chan struct{},
+	event Event[T],
+	expired <-chan time.Time,
+	remaining int,
+) bool {
+	t := event.Type
+	select {
+	case sub <- event:
+	case <-expired:
+		b.mustDeliverDropCount.Add(1)
+		slog.Error("PublishMustDeliver timed out delivering event",
+			"type", t)
+	case <-gone:
+		b.mustDeliverDropCount.Add(1)
+		slog.Debug("PublishMustDeliver subscriber left before delivery", "type", t)
+	case <-b.done:
+		return false
+	case <-ctx.Done():
+		b.mustDeliverDropCount.Add(uint64(remaining))
+		slog.Error("PublishMustDeliver aborted; event not delivered",
+			"type", t, "subscribers", remaining, "error", ctx.Err())
+		return false
+	}
+	return true
 }

@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -46,9 +47,13 @@ type Member struct {
 	Name      string     `json:"name"`
 	PublicKey []byte     `json:"public_key"`
 	Endpoints []Endpoint `json:"endpoints,omitempty"`
-	Version   string     `json:"version,omitempty"`
-	JoinedAt  time.Time  `json:"joined_at"`
-	LastSeen  time.Time  `json:"last_seen,omitzero"`
+	// EndpointsVersion increases every time the member re-advertises its
+	// endpoints (0: never re-advertised, or an older member). Only the
+	// member itself may move it forward; see [mergeEndpoints].
+	EndpointsVersion int64     `json:"endpoints_version,omitempty"`
+	Version          string    `json:"version,omitempty"`
+	JoinedAt         time.Time `json:"joined_at"`
+	LastSeen         time.Time `json:"last_seen,omitzero"`
 	// Device is the member's own advertisement of its device listeners
 	// (nil: the member predates advertising).
 	Device *DeviceEndpoints `json:"device,omitempty"`
@@ -79,6 +84,9 @@ type State struct {
 	// Departed remembers members that left, so membership gossip from a
 	// peer that missed the leave never brings them back.
 	Departed []Departure `json:"departed,omitempty"`
+	// SelfEndpointsPinned is set when this node's endpoints were given
+	// explicitly (--advertise); they are then never re-detected.
+	SelfEndpointsPinned bool `json:"self_endpoints_pinned,omitempty"`
 }
 
 // Departure records that a member left the cluster at LeftAt. A member
@@ -144,6 +152,24 @@ func (s *State) upsertMember(m Member) {
 		return
 	}
 	s.Members = append(s.Members, m)
+}
+
+// adoptKey switches to key when version is newer than the current key,
+// keeping the current key trusted as PrevKey. Two rotations started at
+// once pick the same version; the larger key then wins everywhere, and
+// PrevKey keeps the key both replaced. It reports whether the state
+// changed.
+func (s *State) adoptKey(key []byte, version int) bool {
+	switch {
+	case version > s.KeyVersion:
+		s.PrevKey = s.Key
+	case version == s.KeyVersion && len(key) == KeySize && bytes.Compare(key, s.Key) > 0:
+	default:
+		return false
+	}
+	s.Key = slices.Clone(key)
+	s.KeyVersion = version
+	return true
 }
 
 // trustedKeys returns the keys accepted for certificate verification.

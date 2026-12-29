@@ -117,14 +117,7 @@ type App struct {
 func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager, workingDir string) (*App, error) {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
-	// No turn can be running yet, so any leftover "running" marker means
-	// the previous server stopped mid-turn. Interrupted sessions are not
-	// restarted; callers find them via the session tool.
-	if ids, err := sessions.MarkInterrupted(ctx); err != nil {
-		slog.Warn("Failed to mark interrupted sessions", "error", err)
-	} else if len(ids) > 0 {
-		slog.Info("Marked interrupted sessions", "count", len(ids))
-	}
+	sweepInterrupted(ctx, conn, sessions)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
@@ -223,6 +216,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
+	// RunComplete is the only terminal signal for `crush run`; never drop
+	// it for a subscriber that is still reading (PS-2).
+	app.runCompletions.SetMustDeliverTimeout(pubsub.MustDeliverNoTimeout)
+	app.events.SetMustDeliverTimeout(pubsub.MustDeliverNoTimeout)
 	app.setupEvents()
 
 	// Backfill swarm identities for any legacy sessions that predate
@@ -262,7 +259,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 
 	// Embed messages in the background for hybrid history search. No-op
 	// when no embedder is configured.
-	go historysearch.RunIndexer(ctx, app.Messages, app.embeddings)
+	go historysearch.StartIndexer(ctx, app.Messages, app.embeddings)()
 
 	// Release the shared database connection on shutdown. The pool
 	// closes the underlying *sql.DB when the last reference is released.
@@ -549,7 +546,6 @@ func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
 	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
-	app.subscribe(ctx, "messages", app.Messages.Subscribe)
 	app.subscribe(ctx, "permissions", app.Permissions.Subscribe)
 	app.subscribe(ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
 	app.subscribe(ctx, "questions", app.Questions.Subscribe)
@@ -557,7 +553,7 @@ func (app *App) setupEvents() {
 	app.subscribe(ctx, "history", app.History.Subscribe)
 	app.subscribe(ctx, "fork-progress", app.Forks.SubscribeProgress)
 	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
-	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
+	subscribeOrderedRunCompletions(ctx, app, app.Messages.Subscribe, app.runCompletions.Subscribe)
 	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
 	app.subscribe(ctx, "lsp", app.SubscribeLSPEvents)
 	if app.Skills != nil {
@@ -602,32 +598,63 @@ func (app *App) subscribe[T any](
 	})
 }
 
-// subscribeMustDeliver is the bounded-blocking fan-in variant of
-// [App.subscribe]: it re-publishes upstream events onto the shared
-// app.events broker using PublishMustDeliver instead of Publish. Use
-// this for terminal events that subscribers cannot tolerate losing —
-// notably RunComplete, which is the authoritative end-of-run signal
-// for `crush run`. A lossy fan-in here can drop the only terminal
-// event and hang non-interactive clients waiting on it.
-func (app *App) subscribeMustDeliver[T any](
+// subscribeOrderedRunCompletions fans message updates and run
+// completions into app.events from a single goroutine so their relative
+// order is preserved. Message updates are re-published with the lossy
+// Publish; run completions use PublishMustDeliver because RunComplete is
+// the authoritative end-of-run signal for `crush run`.
+//
+// The final message update of a run is published upstream (terminal
+// updates flush synchronously) before its RunComplete, so before
+// forwarding a RunComplete every message update already buffered
+// upstream is drained and forwarded first. Two independent fan-in
+// goroutines could otherwise deliver RunComplete before the final
+// message (PS-1).
+func subscribeOrderedRunCompletions[M, R any](
 	ctx context.Context,
-	name string,
-	subscriber func(context.Context) <-chan pubsub.Event[T],
+	app *App,
+	messages func(context.Context) <-chan pubsub.Event[M],
+	runs func(context.Context) <-chan pubsub.Event[R],
 ) {
 	// Subscribe before returning so events published right after setup
 	// are not lost while the fan-in goroutine is still being scheduled.
-	subCh := subscriber(ctx)
+	msgCh := messages(ctx)
+	runCh := runs(ctx)
 	app.serviceEventsWG.Go(func() {
-		for {
+		drainMessages := func() bool {
+			for {
+				select {
+				case event, ok := <-msgCh:
+					if !ok {
+						return false
+					}
+					app.events.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+				default:
+					return true
+				}
+			}
+		}
+		for msgCh != nil || runCh != nil {
 			select {
-			case event, ok := <-subCh:
+			case event, ok := <-msgCh:
 				if !ok {
-					slog.Debug("Subscription channel closed", "name", name)
-					return
+					slog.Debug("Subscription channel closed", "name", "messages")
+					msgCh = nil
+					continue
+				}
+				app.events.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+			case event, ok := <-runCh:
+				if !ok {
+					slog.Debug("Subscription channel closed", "name", "run-completions")
+					runCh = nil
+					continue
+				}
+				if msgCh != nil && !drainMessages() {
+					msgCh = nil
 				}
 				app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
 			case <-ctx.Done():
-				slog.Debug("Subscription cancelled", "name", name)
+				slog.Debug("Subscription cancelled", "name", "messages+run-completions")
 				return
 			}
 		}
@@ -725,6 +752,21 @@ func (app *App) Shutdown() {
 		}
 	}
 
+	// Collect this workspace's sessions before the DB is released below.
+	// Only their background jobs are killed: the shell manager is
+	// process-wide and other workspaces keep running. The backend kills
+	// the rest on server shutdown.
+	var sessionIDs []string
+	if app.Sessions != nil {
+		sessions, err := app.Sessions.List(shutdownCtx)
+		if err != nil {
+			slog.Error("Failed to list sessions to stop background jobs", "error", err)
+		}
+		for _, sess := range sessions {
+			sessionIDs = append(sessionIDs, sess.ID)
+		}
+	}
+
 	// Now run remaining cleanup tasks in parallel.
 	var wg sync.WaitGroup
 
@@ -734,7 +776,7 @@ func (app *App) Shutdown() {
 
 	// Kill all background shells.
 	wg.Go(func() {
-		shell.GetBackgroundShellManager().KillAll(shutdownCtx)
+		shell.GetBackgroundShellManager().KillSessions(shutdownCtx, sessionIDs)
 	})
 
 	// Shutdown all LSP clients.
@@ -774,4 +816,19 @@ func (app *App) checkForUpdates(ctx context.Context) {
 // DB returns the workspace database connection.
 func (app *App) DB() *sql.DB {
 	return app.dbConn
+}
+
+// sweepInterrupted turns leftover "running" markers into "interrupted".
+// Only the first app on a freshly opened database sweeps: later apps share
+// the pooled connection with apps whose turns may be live. Interrupted
+// sessions are not restarted; callers find them via the session tool.
+func sweepInterrupted(ctx context.Context, conn *sql.DB, sessions session.Service) {
+	if !db.ClaimStartupSweep(conn) {
+		return
+	}
+	if ids, err := sessions.MarkInterrupted(ctx); err != nil {
+		slog.Warn("Failed to mark interrupted sessions", "error", err)
+	} else if len(ids) > 0 {
+		slog.Info("Marked interrupted sessions", "count", len(ids))
+	}
 }

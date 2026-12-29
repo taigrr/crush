@@ -221,15 +221,19 @@ type permissionService struct {
 	// race a concurrent Request about to lock it. This matches the
 	// existing per-session maps here (sessionPermissions,
 	// sessionPolicies), is bounded by the total number of sessions,
-	// and each entry is a tiny *sync.Mutex, so the footprint is
+	// and each entry is a tiny channel, so the footprint is
 	// negligible.
-	perSessionMu *csync.Map[string, *sync.Mutex]
+	perSessionMu *csync.Map[string, chan struct{}]
 	// perSessionMuCreate serializes creation of per-session mutexes so
 	// two concurrent Request calls for the same session cannot create
 	// (and then lock) two different mutex instances — which would defeat
 	// the serialization. It guards only the tiny create-if-absent step,
 	// never held across a request wait.
 	perSessionMuCreate sync.Mutex
+
+	// beforeWait, if set, runs just before Request blocks on its select.
+	// Test seam only.
+	beforeWait func(req PermissionRequest)
 }
 
 // pendingPermission is the in-flight state for a published request.
@@ -242,16 +246,18 @@ type pendingPermission struct {
 	respCh chan bool
 }
 
-// sessionLock returns the mutex guarding requests for a session,
-// creating it on first use. Creation is serialized by perSessionMuCreate
-// so every caller for a given session observes the same mutex instance.
-func (s *permissionService) sessionLock(sessionID string) *sync.Mutex {
+// sessionLock returns the 1-slot semaphore guarding requests for a
+// session; a channel rather than a sync.Mutex so acquisition can be
+// abandoned when the turn's ctx is cancelled (PERM-3). It is created on first use; creation is serialized by
+// perSessionMuCreate so every caller for a session observes the same
+// instance.
+func (s *permissionService) sessionLock(sessionID string) chan struct{} {
 	s.perSessionMuCreate.Lock()
 	defer s.perSessionMuCreate.Unlock()
 	if mu, ok := s.perSessionMu.Get(sessionID); ok {
 		return mu
 	}
-	mu := &sync.Mutex{}
+	mu := make(chan struct{}, 1)
 	s.perSessionMu.Set(sessionID, mu)
 	return mu
 }
@@ -272,14 +278,14 @@ func (s *permissionService) sessionLock(sessionID string) *sync.Mutex {
 // All three public resolution methods (Grant, GrantPersistent, Deny)
 // route through this helper so multi-subscriber UIs can race safely:
 // the first caller wins, the rest become no-ops.
-func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func()) bool {
+func (s *permissionService) resolve(permission PermissionRequest, granted, denied bool, onResolve func(stored PermissionRequest)) bool {
 	p, ok := s.pendingRequests.Take(permission.ID)
 	if !ok {
 		return false
 	}
 
 	if onResolve != nil {
-		onResolve()
+		onResolve(p.req)
 	}
 
 	// Build the notification from the STORED request so routing
@@ -325,12 +331,14 @@ func (s *permissionService) GrantPersistent(permission PermissionRequest) bool {
 	// pending-request race. Otherwise a losing GrantPersistent that
 	// lost to a Deny would still leave an auto-approve entry behind,
 	// silently flipping later denied calls to allowed.
-	return s.resolve(permission, true, false, func() {
+	// The key is built from the stored, server-minted request so a client
+	// cannot widen the grant by supplying different routing fields.
+	return s.resolve(permission, true, false, func(stored PermissionRequest) {
 		s.sessionPermissions.Set(PermissionKey{
-			SessionID: permission.SessionID,
-			ToolName:  permission.ToolName,
-			Action:    permission.Action,
-			Path:      permission.Path,
+			SessionID: stored.SessionID,
+			ToolName:  stored.ToolName,
+			Action:    stored.Action,
+			Path:      stored.Path,
 		}, true)
 	})
 }
@@ -382,8 +390,12 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// proceed concurrently so a background session's prompt never blocks
 	// behind another session's in-flight request.
 	mu := s.sessionLock(opts.SessionID)
-	mu.Lock()
-	defer mu.Unlock()
+	select {
+	case mu <- struct{}{}:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	defer func() { <-mu }()
 
 	// tell the UI that a permission was requested
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
@@ -445,6 +457,10 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// Publish the request
 	s.Publish(pubsub.CreatedEvent, permission)
 
+	if s.beforeWait != nil {
+		s.beforeWait(permission)
+	}
+
 	select {
 	case <-ctx.Done():
 		// The run was cancelled (or otherwise torn down) while the
@@ -453,7 +469,12 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		// is dismissed; without this the dialog would hang open until
 		// manually closed, making the cancel appear to do nothing.
 		// resolve is a no-op if a concurrent Grant/Deny already won.
-		s.resolve(permission, false, true, nil)
+		if !s.resolve(permission, false, true, nil) {
+			// A concurrent Grant/Deny won the race and already told
+			// clients the outcome; honour it so the tool result
+			// matches what was announced.
+			return <-respCh, nil
+		}
 		return false, ctx.Err()
 	case granted := <-respCh:
 		return granted, nil
@@ -525,7 +546,7 @@ func NewPermissionService(workingDir string, skip bool, allowedTools []string) S
 		sessionPolicies:    make(map[string]SessionPolicy),
 		allowedTools:       allowedTools,
 		pendingRequests:    csync.NewMap[string, pendingPermission](),
-		perSessionMu:       csync.NewMap[string, *sync.Mutex](),
+		perSessionMu:       csync.NewMap[string, chan struct{}](),
 	}
 	svc.skip.Store(skip)
 	return svc

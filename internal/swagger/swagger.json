@@ -762,6 +762,19 @@
                 "x-crush-scope": "never"
             }
         },
+        "/cluster/refresh-endpoints": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Re-advertise this node's endpoints",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
         "/cluster/rotate": {
             "post": {
                 "produces": [
@@ -1770,6 +1783,19 @@
                     }
                 },
                 "x-crush-scope": "sessions:read"
+            }
+        },
+        "/transfer/claim": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Claim a transferred session",
+                "responses": {},
+                "x-crush-scope": "never"
             }
         },
         "/transfer/import": {
@@ -7251,6 +7277,10 @@
                         "$ref": "#/definitions/cluster.Endpoint"
                     }
                 },
+                "endpoints_version": {
+                    "description": "EndpointsVersion increases every time the member re-advertises its\nendpoints (0: never re-advertised, or an older member). Only the\nmember itself may move it forward; see [mergeEndpoints].",
+                    "type": "integer"
+                },
                 "joined_at": {
                     "type": "string"
                 },
@@ -7975,6 +8005,10 @@
                 },
                 "auto_lsp": {
                     "type": "boolean"
+                },
+                "background_job_max_duration": {
+                    "description": "BackgroundJobMaxDuration caps the wall-clock time of a background\nbash job (Go duration). \"0\" disables the cap.",
+                    "type": "string"
                 },
                 "context_paths": {
                     "type": "array",
@@ -8866,6 +8900,13 @@
                 "attached_clients": {
                     "type": "integer"
                 },
+                "background_jobs": {
+                    "description": "BackgroundJobs are the session's background shell jobs.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.BackgroundJob"
+                    }
+                },
                 "color": {
                     "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; UI code should fall back to no\naddress label / no color square in that case.",
                     "type": "string"
@@ -8935,6 +8976,37 @@
                     "type": "string"
                 },
                 "mime_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.BackgroundJob": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "pids": {
+                    "description": "PIDs are the live process group IDs the job owns.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "started_at": {
+                    "description": "StartedAt is unix seconds.",
+                    "type": "integer"
+                },
+                "working_dir": {
                     "type": "string"
                 }
             }

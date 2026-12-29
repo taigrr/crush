@@ -1936,6 +1936,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrSwarmAddressAmbiguous):
 		status = http.StatusConflict
+	case errors.Is(err, backend.ErrWorktreeBusy), errors.Is(err, backend.ErrForkRestoreBusy):
+		status = http.StatusConflict
 	case errors.Is(err, backend.ErrSwarmAddressInvalid), errors.Is(err, backend.ErrSwarmTargetIsSubagent):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrSwarmPathNotDir):
@@ -1952,12 +1954,14 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrVoiceBadRequest):
 		status = http.StatusBadRequest
-	case errors.Is(err, backend.ErrSessionNotOwned):
+	case errors.Is(err, backend.ErrSessionNotOwned), errors.Is(err, backend.ErrSessionMoving):
 		status = http.StatusConflict
 	case errors.Is(err, sql.ErrNoRows):
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrSnapshotsDisabled):
 		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrWorkspaceBusy):
+		status = http.StatusConflict
 	case errors.Is(err, backend.ErrWorktreesDisabled):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrForksDisabled):

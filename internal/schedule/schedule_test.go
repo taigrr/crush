@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -238,7 +239,7 @@ func TestActiveSessionsIndex(t *testing.T) {
 
 	clock.Advance(time.Minute)
 	s.Tick(t.Context())
-	require.Equal(t, 5, changed(), "firing a job reports a change")
+	require.Equal(t, 6, changed(), "firing a job reports its claim and its outcome")
 
 	require.NoError(t, s.Remove(a.ID))
 	active, _ = s.Store().ActiveSessions()
@@ -247,4 +248,60 @@ func TestActiveSessionsIndex(t *testing.T) {
 	reloaded, err := NewStore(path).ActiveSessions()
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"b": true}, reloaded, "index rebuilt on load")
+}
+
+func TestFailedFireIsRetriedAndNotCounted(t *testing.T) {
+	t.Parallel()
+	s, clock, rec, _ := newTestScheduler(t)
+	rec.err = errors.New("workspace torn down")
+	j, err := NewLoop(LoopSpec{SessionID: "s", Prompt: "x", Delay: time.Minute}, clock.Now())
+	require.NoError(t, err)
+	require.NoError(t, s.Add(j))
+
+	clock.Advance(time.Minute)
+	s.Tick(t.Context())
+	require.Equal(t, 1, rec.count())
+	jobs, err := s.Store().List()
+	require.NoError(t, err)
+	require.Len(t, jobs, 1, "failed one-shot must not be dropped")
+	require.Equal(t, 0, jobs[0].Runs, "failed fire must not count toward max_runs")
+	require.True(t, jobs[0].NextRun.After(clock.Now()), "retry must not hot-loop")
+
+	rec.mu.Lock()
+	rec.err = nil
+	rec.mu.Unlock()
+	clock.Advance(retryDelay)
+	s.Tick(t.Context())
+	require.Equal(t, 2, rec.count())
+	jobs, err = s.Store().List()
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+}
+
+func TestCrashDuringFireDoesNotRefireSlot(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "schedules.json")
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+	inFire := make(chan struct{})
+	never := make(chan struct{})
+	crashed := NewScheduler(NewStore(path), func(context.Context, Job) error {
+		close(inFire)
+		<-never
+		return nil
+	}, clock.Now)
+	j, err := NewLoop(LoopSpec{SessionID: "s", Prompt: "x", Delay: time.Minute}, clock.Now())
+	require.NoError(t, err)
+	require.NoError(t, crashed.Add(j))
+	clock.Advance(time.Minute)
+
+	go crashed.Tick(t.Context())
+	<-inFire
+
+	rec := &recorder{}
+	restarted := NewScheduler(NewStore(path), rec.fire, clock.Now)
+	restarted.Tick(t.Context())
+	require.Equal(t, 0, rec.count(), "slot delivered before the crash must not fire again")
+	jobs, err := restarted.Store().List()
+	require.NoError(t, err)
+	require.Empty(t, jobs, "exhausted one-shot is cleaned up after restart")
 }

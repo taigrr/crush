@@ -130,6 +130,11 @@ type SessionAgentCall struct {
 	// paths treat as covered by any present mark, preserving the
 	// pre-sequence behavior.
 	acceptSeq uint64
+	// summaryContinuation marks the call a turn re-queues for itself
+	// after an auto-summarize. It carries that turn's RunID, and the
+	// turn publishes the RunComplete itself when the continuation is
+	// dropped, so the drop paths must not publish one too.
+	summaryContinuation bool
 }
 
 type SessionAgent interface {
