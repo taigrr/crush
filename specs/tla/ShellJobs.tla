@@ -6,7 +6,7 @@
 (*  ExecReturns     internal/shell/background.go:163 (ExecStream returns;  *)
 (*                  exit err is "ok" or "fail", or "intr" if ctx canceled)  *)
 (*  RecordAndClose  background.go:165-167 + deferred close(done) :161      *)
-(*                  killed := err != nil && shellCtx.Err() != nil          *)
+(*                  claim CAS exited (JOB-2 fix)                   *)
 (*  KillTake        background.go:197 (shells.Take) via job_kill.go:51     *)
 (*  KillCancel      background.go:203 shell.cancel()                       *)
 (*  KillReturn      background.go:206-209 <-done -> nil; job_kill.go:56    *)
@@ -66,9 +66,8 @@ ExecReturns ==
 
 RecordAndClose ==
   /\ gpc = "post"
-  /\ killedFlag' = (exitErr # "ok" /\ ctxCancel)
   /\ gpc' = "closed"
-  /\ UNCHANGED <<exitErr, ctxCancel, inMgr, kpc, wpc, ws, notices,
+  /\ UNCHANGED <<exitErr, ctxCancel, killedFlag, inMgr, kpc, wpc, ws, notices,
                  lostNotices, killReports, opc, outDone, natural, abandoned>>
 
 KillTake ==
@@ -88,8 +87,10 @@ KillAlreadyDone ==
 
 KillCancel ==
   /\ kpc = "taken" /\ gpc # "closed"
+  \* JOB-2 fix: claim CAS; Kill wins only while ExecStream still runs.
+  /\ killedFlag' = (gpc = "exec")
   /\ ctxCancel' = TRUE /\ kpc' = "cancelled"
-  /\ UNCHANGED <<gpc, exitErr, killedFlag, inMgr, wpc, ws, notices,
+  /\ UNCHANGED <<gpc, exitErr, inMgr, wpc, ws, notices,
                  lostNotices, killReports, opc, outDone, natural, abandoned>>
 
 \* KillJob returns Killed(); job_kill reports termination only then.

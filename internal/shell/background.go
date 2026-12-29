@@ -16,7 +16,7 @@ import (
 const (
 	claimNone int32 = iota
 	claimExited
-	claimAbandoned
+	claimKilled
 )
 
 const (
@@ -68,10 +68,9 @@ type BackgroundShell struct {
 	done        chan struct{}
 	exitErr     error
 	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
-	killed      atomic.Bool
-	// claim records who settled the job's outcome first: its own exit or
-	// Kill abandoning it after the grace period. It is set before done is
-	// closed, so anyone woken by done sees the final value.
+	// claim settles the job's outcome exactly once: the command exiting
+	// on its own, or Kill/KillAll claiming it before cancelling. It is set
+	// before done is closed, so anyone woken by done sees the final value.
 	claim     atomic.Int32
 	sessionID atomic.Pointer[string]
 }
@@ -120,6 +119,10 @@ type BackgroundShellManager struct {
 }
 
 var idCounter atomic.Uint64
+
+// afterExecHook, when set by tests, runs right after a background
+// command's outcome is settled, to force interleavings with Kill.
+var afterExecHook func(*BackgroundShell)
 
 // newBackgroundShellManager creates a new BackgroundShellManager instance.
 func newBackgroundShellManager() *BackgroundShellManager {
@@ -171,11 +174,13 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		defer close(bgShell.done)
 
 		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		bgShell.claim.CompareAndSwap(claimNone, claimExited)
+		if hook := afterExecHook; hook != nil {
+			hook(bgShell)
+		}
 
 		bgShell.exitErr = err
-		bgShell.killed.Store(err != nil && shellCtx.Err() != nil)
 		bgShell.completedAt.Store(time.Now().Unix())
-		bgShell.claim.CompareAndSwap(claimNone, claimExited)
 	}()
 
 	return bgShell, nil
@@ -218,23 +223,22 @@ func (m *BackgroundShellManager) KillJob(id string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("background shell not found: %s", id)
 	}
-	if shell.IsDone() {
-		return shell.Killed(), nil
-	}
+	killed := shell.claim.CompareAndSwap(claimNone, claimKilled)
 
-	// Request graceful shutdown.
+	// Request graceful shutdown. Cancel even when the command already
+	// exited on its own, so the context's resources are released.
 	shell.cancel()
+	if !killed {
+		// Its completion notice reports the natural exit.
+		<-shell.done
+		return false, nil
+	}
 
 	// Wait with timeout.
 	select {
 	case <-shell.done:
-		return shell.Killed(), nil
+		return true, nil
 	case <-time.After(KillGracePeriod):
-		if !shell.claim.CompareAndSwap(claimNone, claimAbandoned) {
-			// It exited just as the grace period ran out.
-			<-shell.done
-			return shell.Killed(), nil
-		}
 		if shell.SessionID() != "" {
 			notifySessionJobsChanged()
 		}
@@ -305,6 +309,7 @@ func (m *BackgroundShellManager) KillAll(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, shell := range shells {
 		wg.Go(func() {
+			shell.claim.CompareAndSwap(claimNone, claimKilled)
 			shell.cancel()
 			select {
 			case <-shell.done:
@@ -335,16 +340,12 @@ func (bs *BackgroundShell) IsDone() bool {
 	}
 }
 
-// Killed reports whether the shell exited with an error after its context was
-// cancelled (via Kill or KillAll; callers start jobs with a background
-// context). Unlike checking the exit error, this is reliable on Windows, where
-// a killed process reports a plain non-zero exit status rather than a context
-// cancellation.
-//
-// A shell abandoned by Kill after its grace period also counts as killed:
-// the kill was already reported, so its eventual exit must not be.
+// Killed reports whether Kill or KillAll claimed the shell before its
+// command exited on its own. The claim, not the exit error, decides: a
+// cancel that lands after a natural exit does not make it a kill, and a
+// killed process on Windows reports a plain non-zero exit status.
 func (bs *BackgroundShell) Killed() bool {
-	return bs.killed.Load() || bs.claim.Load() == claimAbandoned
+	return bs.claim.Load() == claimKilled
 }
 
 // Wait blocks until the background shell completes.
