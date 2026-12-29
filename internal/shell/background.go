@@ -14,6 +14,12 @@ import (
 )
 
 const (
+	claimNone int32 = iota
+	claimExited
+	claimAbandoned
+)
+
+const (
 	// MaxBackgroundJobs is the maximum number of concurrent background jobs allowed
 	MaxBackgroundJobs = 50
 	// CompletedJobRetentionMinutes is how long to keep completed jobs before auto-cleanup (8 hours)
@@ -63,7 +69,11 @@ type BackgroundShell struct {
 	exitErr     error
 	completedAt atomic.Int64 // Unix timestamp when job completed (0 if still running)
 	killed      atomic.Bool
-	sessionID   atomic.Pointer[string]
+	// claim records who settled the job's outcome first: its own exit or
+	// Kill abandoning it after the grace period. It is set before done is
+	// closed, so anyone woken by done sees the final value.
+	claim     atomic.Int32
+	sessionID atomic.Pointer[string]
 }
 
 // SetSessionID records the session that owns this shell once it has been
@@ -165,6 +175,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, workingDir string, b
 		bgShell.exitErr = err
 		bgShell.killed.Store(err != nil && shellCtx.Err() != nil)
 		bgShell.completedAt.Store(time.Now().Unix())
+		bgShell.claim.CompareAndSwap(claimNone, claimExited)
 	}()
 
 	return bgShell, nil
@@ -194,9 +205,21 @@ func (m *BackgroundShellManager) Remove(id string) error {
 // the goroutine is abandoned (we can't forcefully kill processes spawned
 // by mvdan.cc/sh since we don't have direct PID access).
 func (m *BackgroundShellManager) Kill(id string) error {
+	_, err := m.KillJob(id)
+	return err
+}
+
+// KillJob is Kill, additionally reporting whether the kill is what ended
+// the job. It returns false when the job had already exited on its own;
+// that outcome is reported by the job's completion notice, so callers
+// must not also report a termination.
+func (m *BackgroundShellManager) KillJob(id string) (bool, error) {
 	shell, ok := m.shells.Take(id)
 	if !ok {
-		return fmt.Errorf("background shell not found: %s", id)
+		return false, fmt.Errorf("background shell not found: %s", id)
+	}
+	if shell.IsDone() {
+		return shell.Killed(), nil
 	}
 
 	// Request graceful shutdown.
@@ -205,9 +228,13 @@ func (m *BackgroundShellManager) Kill(id string) error {
 	// Wait with timeout.
 	select {
 	case <-shell.done:
-		// Clean exit.
-		return nil
+		return shell.Killed(), nil
 	case <-time.After(KillGracePeriod):
+		if !shell.claim.CompareAndSwap(claimNone, claimAbandoned) {
+			// It exited just as the grace period ran out.
+			<-shell.done
+			return shell.Killed(), nil
+		}
 		if shell.SessionID() != "" {
 			notifySessionJobsChanged()
 		}
@@ -217,7 +244,7 @@ func (m *BackgroundShellManager) Kill(id string) error {
 			"command", shell.Command,
 			"grace_period", KillGracePeriod,
 		)
-		return nil
+		return true, nil
 	}
 }
 
@@ -313,8 +340,11 @@ func (bs *BackgroundShell) IsDone() bool {
 // context). Unlike checking the exit error, this is reliable on Windows, where
 // a killed process reports a plain non-zero exit status rather than a context
 // cancellation.
+//
+// A shell abandoned by Kill after its grace period also counts as killed:
+// the kill was already reported, so its eventual exit must not be.
 func (bs *BackgroundShell) Killed() bool {
-	return bs.killed.Load()
+	return bs.killed.Load() || bs.claim.Load() == claimAbandoned
 }
 
 // Wait blocks until the background shell completes.
