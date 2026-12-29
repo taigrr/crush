@@ -60,6 +60,7 @@ type Broker[T any] struct {
 	subs                 map[chan Event[T]]<-chan struct{}
 	mu                   sync.RWMutex
 	done                 chan struct{}
+	shutdownOnce         sync.Once
 	subCount             int
 	channelBufferSize    int
 	mustDeliverTimeout   time.Duration
@@ -93,13 +94,16 @@ func (b *Broker[T]) SetMustDeliverTimeout(d time.Duration) {
 	b.mustDeliverTimeout = d
 }
 
+// Shutdown closes every subscriber channel. It is safe to call more than
+// once and from multiple goroutines.
 func (b *Broker[T]) Shutdown() {
-	select {
-	case <-b.done: // Already closed
-		return
-	default:
-		close(b.done)
-	}
+	b.shutdownOnce.Do(b.shutdown)
+}
+
+func (b *Broker[T]) shutdown() {
+	// Close done before taking the lock so a PublishMustDeliver blocked
+	// under the read lock returns and lets Shutdown proceed.
+	close(b.done)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
