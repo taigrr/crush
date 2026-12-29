@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -111,6 +112,11 @@ type service struct {
 	conn    *sql.DB
 	hooks   []PostRestoreHook
 	enabled bool
+
+	// createMu makes CreateSnapshot's check, ref write and insert atomic,
+	// so a losing concurrent call for the same message cannot delete the
+	// ref the winning row points at.
+	createMu sync.Mutex
 }
 
 // ServiceConfig holds configuration for the snapshot service.
@@ -169,6 +175,9 @@ func (s *service) CreateSnapshot(ctx context.Context, sessionID, messageID, desc
 		return nil, errors.New("snapshots not enabled")
 	}
 
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
 	// Check if snapshot already exists for this message.
 	existing, err := s.GetSnapshotByMessage(ctx, messageID)
 	if err == nil && existing != nil {
@@ -186,6 +195,10 @@ func (s *service) CreateSnapshot(ctx context.Context, sessionID, messageID, desc
 	commitHash, err := s.repo.CreateSnapshotRefCtx(ctx, sessionID, messageID, description)
 	if err != nil {
 		return nil, fmt.Errorf("create git snapshot: %w", err)
+	}
+
+	if afterSnapshotRefHook != nil {
+		afterSnapshotRefHook()
 	}
 
 	// Create database record.
@@ -543,3 +556,7 @@ func (s *service) GetStats(ctx context.Context) (*Stats, error) {
 
 	return stats, nil
 }
+
+// afterSnapshotRefHook, when set by tests, runs in CreateSnapshot after the
+// git ref is written and before the database row is inserted.
+var afterSnapshotRefHook func()
