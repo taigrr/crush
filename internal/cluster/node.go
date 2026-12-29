@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -25,11 +26,10 @@ type Node struct {
 	store   *Store
 	version string
 
-	certMu     sync.Mutex
-	cert       *tls.Certificate
-	certKeyVer int
-	certCID    string
-	client     *clientChain
+	certMu   sync.Mutex
+	cert     cachedCert
+	prevCert cachedCert
+	client   *clientChain
 
 	deniedMu sync.Mutex
 	denied   map[string]bool
@@ -79,6 +79,9 @@ type Node struct {
 	// rotateHook, when set (tests only), runs in RotateKey after the new
 	// key is distributed and before this node switches to it.
 	rotateHook func()
+	// rotateStartHook, when set (tests only), runs in RotateKey after the
+	// new key version is chosen and before it is distributed.
+	rotateStartHook func()
 
 	// OnUpgrade is invoked when a member asks this node to upgrade. It
 	// should install that release (empty means latest) and restart
@@ -121,21 +124,54 @@ func (n *Node) currentCert() (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	return n.certFor(st.ClusterID, st.Key, st.KeyVersion)
+	return n.certFor(&n.cert, st.ClusterID, st.Key)
 }
 
-func (n *Node) certFor(clusterID string, key []byte, keyVer int) (*tls.Certificate, error) {
+// prevKey returns the previous cluster key, if any.
+func (n *Node) prevKey() []byte {
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return nil
+	}
+	return st.PrevKey
+}
+
+// serverCert picks the certificate for a TLS handshake: the one for the
+// previous key when the client names that key (see keyServerName), else
+// the current one.
+func (n *Node) serverCert(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	st, err := n.store.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	if hello != nil && len(st.PrevKey) > 0 && hello.ServerName == keyServerName(st.PrevKey) {
+		return n.certFor(&n.prevCert, st.ClusterID, st.PrevKey)
+	}
+	return n.certFor(&n.cert, st.ClusterID, st.Key)
+}
+
+// cachedCert is a node certificate and the cluster key it was minted for.
+type cachedCert struct {
+	clusterID string
+	key       []byte
+	cert      *tls.Certificate
+}
+
+// certFor returns slot's certificate, re-minting it when the cluster or
+// key changed. Keys are compared by value: two rotations can share a
+// key version.
+func (n *Node) certFor(slot *cachedCert, clusterID string, key []byte) (*tls.Certificate, error) {
 	n.certMu.Lock()
 	defer n.certMu.Unlock()
-	if n.cert != nil && n.certKeyVer == keyVer && n.certCID == clusterID {
-		return n.cert, nil
+	if slot.cert != nil && slot.clusterID == clusterID && bytes.Equal(slot.key, key) {
+		return slot.cert, nil
 	}
 	c, err := IssueNodeCert(clusterID, key, n.id)
 	if err != nil {
 		return nil, err
 	}
-	n.cert, n.certKeyVer, n.certCID = &c, keyVer, clusterID
-	return n.cert, nil
+	*slot = cachedCert{clusterID: clusterID, key: bytes.Clone(key), cert: &c}
+	return slot.cert, nil
 }
 
 func (n *Node) trustedKeys() [][]byte {
@@ -173,7 +209,7 @@ func (n *Node) trustGeneration() string {
 	if err != nil {
 		return ""
 	}
-	return st.ClusterID + ":" + strconv.Itoa(st.KeyVersion)
+	return st.ClusterID + ":" + strconv.Itoa(st.KeyVersion) + ":" + keyServerName(st.Key)
 }
 
 func newPeerHTTPClient(cfg *tls.Config) *http.Client {
@@ -207,6 +243,7 @@ func (n *Node) Start(addr string) error {
 		return err
 	}
 	serverTLS, _ := tlsConfigs(n.currentCert, n.trustedKeys)
+	serverTLS.GetCertificate = n.serverCert
 	srv := &http.Server{
 		Handler:           n.Handler(),
 		TLSConfig:         serverTLS,

@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -247,17 +248,24 @@ func (n *Node) RotateKey(ctx context.Context) (string, []error, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	var body rotateBody
+	var (
+		body    rotateBody
+		origKey []byte
+	)
 	err = n.store.Update(func(st *State) error {
 		body = rotateBody{Key: key, KeyVersion: st.KeyVersion + 1}
+		origKey = st.Key
 		return nil
 	})
 	if err != nil {
 		return "", nil, err
 	}
+	if n.rotateStartHook != nil {
+		n.rotateStartHook()
+	}
 	// Distribute before switching locally so members still trust our
 	// current certificate while receiving the new key.
-	errs := n.broadcast(ctx, rotatePath, body, "")
+	errs := n.sendRotate(ctx, body, origKey)
 	if n.rotateHook != nil {
 		n.rotateHook()
 	}
@@ -296,6 +304,37 @@ func (n *Node) Ping(ctx context.Context, m Member) (NodeInfo, time.Duration, err
 	return info, time.Since(start), err
 }
 
+// sendRotate distributes body to every other member. A member that
+// rejects this node's certificate missed an earlier rotation (or this
+// node adopted a concurrent one mid-broadcast); it is retried presenting
+// a certificate for the key this rotation replaces, then for the
+// previous key. A member's answer carries its own key, which is adopted
+// when it beats ours (a concurrent rotation won).
+func (n *Node) sendRotate(ctx context.Context, body rotateBody, origKey []byte) []error {
+	var errs []error
+	for _, m := range n.broadcastTargets("") {
+		cctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
+		var reply rotateBody
+		err := n.callMember(cctx, m, http.MethodPost, rotatePath, body, &reply)
+		for _, fallback := range [][]byte{origKey, n.prevKey()} {
+			if err == nil || !peerRejectedCert(err) || len(fallback) == 0 {
+				break
+			}
+			err = n.callMemberAsKey(cctx, fallback, m, http.MethodPost, rotatePath, body, &reply)
+		}
+		cancel()
+		if err != nil {
+			slog.Warn("Cluster broadcast failed", "path", rotatePath, "member", m.Name, "error", err)
+			errs = append(errs, err)
+			continue
+		}
+		if !bytes.Equal(reply.Key, body.Key) {
+			n.adoptPeerKey(reply)
+		}
+	}
+	return errs
+}
+
 // broadcast POSTs body to every other member except skipID, returning
 // per-member errors.
 func (n *Node) broadcast(ctx context.Context, path string, body any, skipID string) []error {
@@ -317,11 +356,6 @@ func (n *Node) broadcastTo(ctx context.Context, members []Member, path string, b
 	for _, m := range members {
 		cctx, cancel := context.WithTimeout(ctx, broadcastTimeout)
 		err := n.callMember(cctx, m, http.MethodPost, path, body, nil)
-		if err != nil && path == rotatePath && peerRejectedCert(err) {
-			// The member missed an earlier rotation; reach it with the
-			// previous key so it still receives this one.
-			err = n.callMemberPrevKey(cctx, m, http.MethodPost, path, body, nil)
-		}
 		cancel()
 		if err != nil {
 			slog.Warn("Cluster broadcast failed", "path", path, "member", m.Name, "error", err)

@@ -387,16 +387,23 @@ func (n *Node) handleRotate(w http.ResponseWriter, r *http.Request, from Member)
 		writeErr(w, http.StatusBadRequest, errors.New("invalid key"))
 		return
 	}
+	var reply rotateBody
+	changed := false
 	err := n.store.Update(func(st *State) error {
-		st.adoptKey(body.Key, body.KeyVersion)
+		changed = st.adoptKey(body.Key, body.KeyVersion)
+		reply = rotateBody{Key: st.Key, KeyVersion: st.KeyVersion}
 		return nil
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	slog.Info("Cluster key rotated by peer", "from", from.Name, "key_version", body.KeyVersion)
-	writeJSON(w, http.StatusOK, struct{}{})
+	if changed {
+		slog.Info("Cluster key rotated by peer", "from", from.Name, "key_version", body.KeyVersion)
+	}
+	// The answer carries this node's key, so a sender that lost a
+	// same-version race adopts the winner.
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (n *Node) handleLeave(w http.ResponseWriter, _ *http.Request, from Member) {
