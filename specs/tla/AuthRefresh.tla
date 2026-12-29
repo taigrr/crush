@@ -30,6 +30,9 @@
 (*   Backend.ReloadConfig / reload_config tool call ReloadFromDisk          *)
 (*   (backend/config.go:46-58, agent/tools/reload_config.go:36).            *)
 (*                                                                         *)
+(* CFG-1 fix: Pre and Finish (incl. its reload) hold reloadMu, so they    *)
+(* cannot run while a reload is between RRead and RDone/RRollback.        *)
+(*                                                                         *)
 (* Abstractions: a token is an integer k carrying refresh token k; token 0 *)
 (* is the expired starting token, every issued token is unexpired. Server  *)
 (* accepts only the latest refresh token (rotation). mem is the token in   *)
@@ -68,7 +71,7 @@ Start(p) == pc[p] = "wait" /\ ~held /\
         /\ snap' = [snap EXCEPT ![p] = mem])
    /\ UNCHANGED <<disk, mem, server, onDisk, res, entry>> /\ UNCHANGED R
 
-Pre(p) == pc[p] = "pre" /\
+Pre(p) == pc[p] = "pre" /\ rpc \in {"idle", "done"} /\
    (IF disk = snap[p] THEN
         /\ onDisk' = [onDisk EXCEPT ![p] = TRUE]
         /\ pc' = [pc EXCEPT ![p] = "exch"] /\ UNCHANGED <<mem, snap, held>>
@@ -86,7 +89,7 @@ Exch(p) == pc[p] = "exch" /\ pc' = [pc EXCEPT ![p] = "fin"]
         ELSE UNCHANGED server /\ res' = [res EXCEPT ![p] = -1])
    /\ UNCHANGED <<disk, mem, snap, onDisk>> /\ UNCHANGED R /\ UNCHANGED L
 
-Finish(p) == pc[p] = "fin" /\
+Finish(p) == pc[p] = "fin" /\ rpc \in {"idle", "done"} /\
    (IF disk # snap[p] /\ ~Expired(disk) THEN
         mem' = disk /\ pc' = [pc EXCEPT ![p] = "ok"] /\ UNCHANGED disk
    ELSE IF res[p] = -1 THEN
