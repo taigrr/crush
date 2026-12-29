@@ -36,6 +36,7 @@ const preflightTimeout = 90 * time.Second
 type TransferBridge interface {
 	TransferPreflight(ctx context.Context, nodeID string, req proto.TransferPreflightRequest) (proto.TransferPreflightResponse, error)
 	TransferSend(ctx context.Context, nodeID string, plan transfer.Plan, resume bool, body io.Reader) (proto.TransferImportResponse, error)
+	TransferClaim(ctx context.Context, nodeID string, req proto.TransferClaimRequest) (proto.TransferClaimResponse, error)
 }
 
 // transferHome returns this node's home directory for mapping moved
@@ -193,19 +194,35 @@ func (b *Backend) MoveSession(ctx context.Context, req proto.MoveSessionRequest)
 		return proto.MoveSessionResponse{}, fmt.Errorf("move to %s: %w", pre.NodeName, err)
 	}
 
-	// The destination owns the session now. The local copy stays as a
-	// read-only replica that replication keeps current.
+	// The destination imported the session as a replica still owned by
+	// this node. Release it here first, then tell the destination to
+	// claim it, so at no point do two nodes own it. A failure in between
+	// leaves the session with no owner (read-only everywhere), never two.
 	q := db.New(ws.DB())
 	if err := q.SetSessionOwner(ctx, db.SetSessionOwnerParams{
 		ID:        sess.ID,
 		OwnerNode: sql.NullString{String: req.TargetNode, Valid: true},
 	}); err != nil {
-		return proto.MoveSessionResponse{}, fmt.Errorf("moved, but failed to release local ownership: %w", err)
+		return proto.MoveSessionResponse{}, fmt.Errorf("copied, but failed to release local ownership: %w", err)
 	}
 	_ = q.SetSessionMovedTo(ctx, db.SetSessionMovedToParams{
 		ID:          sess.ID,
 		MovedToNode: sql.NullString{String: pre.NodeName, Valid: true},
 	})
+	stage("handing over ownership")
+	claim, err := claimWithRetry(ctx, tb, req.TargetNode, proto.TransferClaimRequest{
+		SessionID:      sess.ID,
+		Root:           cmp.Or(res.Root, destRoot),
+		DataDirRel:     manifest.DataDirRel,
+		SourceNodeID:   cb.NodeID(),
+		SourceNodeName: cb.NodeName(),
+		Resume:         req.Resume && wasBusy,
+	})
+	if err != nil {
+		slog.Error("Move released the session but the destination did not claim it", "session", sess.ID, "to", pre.NodeName, "error", err)
+		return proto.MoveSessionResponse{}, fmt.Errorf("moved to %s, but it did not take ownership (the session is read-only until it does): %w", pre.NodeName, err)
+	}
+	res.Resumed = claim.Resumed
 	slog.Info("Session moved", "session", sess.ID, "to", pre.NodeName, "plan", pre.Plan, "root", cmp.Or(res.Root, destRoot))
 	return proto.MoveSessionResponse{
 		TargetNode:     req.TargetNode,
@@ -217,6 +234,31 @@ func (b *Backend) MoveSession(ctx context.Context, req proto.MoveSessionRequest)
 		Resumed:        res.Resumed,
 		Installs:       res.Installs,
 	}, nil
+}
+
+// claimRetries bounds attempts to hand ownership to the destination.
+const claimRetries = 5
+
+// claimWithRetry asks nodeID to claim a released session. Claims are
+// idempotent, so transient failures are retried.
+func claimWithRetry(ctx context.Context, tb TransferBridge, nodeID string, req proto.TransferClaimRequest) (proto.TransferClaimResponse, error) {
+	var err error
+	for attempt := range claimRetries {
+		var res proto.TransferClaimResponse
+		if res, err = tb.TransferClaim(ctx, nodeID, req); err == nil {
+			return res, nil
+		}
+		if !isTransient(err) || attempt == claimRetries-1 {
+			break
+		}
+		slog.Warn("Transfer claim failed; retrying", "session", req.SessionID, "target", nodeID, "error", err)
+		select {
+		case <-ctx.Done():
+			return proto.TransferClaimResponse{}, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+	return proto.TransferClaimResponse{}, err
 }
 
 func waitIdle(ctx context.Context, ws *Workspace, sessionID string, limit time.Duration) error {
@@ -355,10 +397,13 @@ func (b *Backend) ImportTransfer(ctx context.Context, r io.Reader, plan transfer
 	steps.to("registering " + root)
 	dataDir := filepath.Join(root, filepath.FromSlash(m.DataDirRel))
 
-	// The imported copy is the live one: clear any moved/archived marks
-	// carried over from an earlier hop.
+	// The imported copy stays owned by the source until it releases the
+	// session and sends a claim (see [Backend.ClaimTransfer]); until then
+	// it is a read-only replica here. Bundles without a source node
+	// (local imports) are live at once.
+	owner := sql.NullString{String: m.SourceNodeID, Valid: m.SourceNodeID != ""}
 	if conn, err := db.Connect(ctx, dataDir, db.WithDataDirLock(true)); err == nil {
-		_, _ = conn.ExecContext(ctx, `UPDATE sessions SET owner_node = NULL, moved_to_node = NULL WHERE id = ? OR parent_session_id = ?`, m.SessionID, m.SessionID)
+		_, _ = conn.ExecContext(ctx, `UPDATE sessions SET owner_node = ?, moved_to_node = NULL WHERE id = ? OR parent_session_id = ?`, owner, m.SessionID, m.SessionID)
 		_ = db.Release(dataDir)
 	}
 	if b.reg() != nil {
@@ -367,8 +412,8 @@ func (b *Backend) ImportTransfer(ctx context.Context, r io.Reader, plan transfer
 		}
 	}
 	out := proto.TransferImportResponse{Root: root, SessionID: m.SessionID, Plan: res.Plan, BackupPath: res.BackupPath}
-	if resume && m.WasBusy {
-		if err := b.resumeImported(root, m); err != nil {
+	if resume && m.WasBusy && !owner.Valid {
+		if err := b.resumeImported(root, m.SessionID, m.SourceNodeName); err != nil {
 			slog.Warn("Failed to resume moved session", "session", m.SessionID, "error", err)
 		} else {
 			out.Resumed = true
@@ -381,7 +426,49 @@ func (b *Backend) ImportTransfer(ctx context.Context, r io.Reader, plan transfer
 	return out, nil
 }
 
-func (b *Backend) resumeImported(root string, m transfer.Manifest) error {
+// ClaimTransfer takes ownership of a session imported from
+// req.SourceNodeID once that node has released it. It only flips a copy
+// still owned by the claiming source, and claiming again is a no-op.
+func (b *Backend) ClaimTransfer(ctx context.Context, req proto.TransferClaimRequest) (proto.TransferClaimResponse, error) {
+	if req.SessionID == "" || req.SourceNodeID == "" || !filepath.IsAbs(req.Root) {
+		return proto.TransferClaimResponse{}, errors.New("claim needs a session, a source node and an absolute root")
+	}
+	root := filepath.Clean(req.Root)
+	dataDir := filepath.Join(root, filepath.FromSlash(cmp.Or(req.DataDirRel, ".crush")))
+	if ws, ok := b.attachedAt(root); ok {
+		dataDir = ws.Cfg.Config().Options.DataDirectory
+	}
+	conn, err := db.Connect(ctx, dataDir, db.WithDataDirLock(true))
+	if err != nil {
+		return proto.TransferClaimResponse{}, err
+	}
+	defer func() { _ = db.Release(dataDir) }()
+	var owner, moved sql.NullString
+	if err := conn.QueryRowContext(ctx, `SELECT owner_node, moved_to_node FROM sessions WHERE id = ?`, req.SessionID).Scan(&owner, &moved); err != nil {
+		return proto.TransferClaimResponse{}, fmt.Errorf("claim %s: %w", req.SessionID, err)
+	}
+	switch {
+	case b.ownedHere(owner.String) && !moved.Valid:
+		return proto.TransferClaimResponse{}, nil // Already claimed.
+	case owner.String != req.SourceNodeID:
+		return proto.TransferClaimResponse{}, fmt.Errorf("%w: %s", ErrSessionNotOwned, b.nodeName(owner.String))
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE sessions SET owner_node = NULL, moved_to_node = NULL WHERE (id = ? OR parent_session_id = ?) AND owner_node = ?`, req.SessionID, req.SessionID, req.SourceNodeID); err != nil {
+		return proto.TransferClaimResponse{}, err
+	}
+	slog.Info("Session claimed", "session", req.SessionID, "from", req.SourceNodeName)
+	var out proto.TransferClaimResponse
+	if req.Resume {
+		if err := b.resumeImported(root, req.SessionID, req.SourceNodeName); err != nil {
+			slog.Warn("Failed to resume moved session", "session", req.SessionID, "error", err)
+		} else {
+			out.Resumed = true
+		}
+	}
+	return out, nil
+}
+
+func (b *Backend) resumeImported(root, sessionID, sourceName string) error {
 	ws, _, err := b.CreateWorkspace(proto.Workspace{Path: root, ClientID: uuid.NewString()})
 	if err != nil {
 		return err
@@ -391,8 +478,8 @@ func (b *Backend) resumeImported(root string, m transfer.Manifest) error {
 		here = cb.NodeName()
 	}
 	return b.SendMessage(ws.ID, proto.AgentMessage{
-		SessionID: m.SessionID,
-		Prompt:    fmt.Sprintf(resumePrompt, m.SourceNodeName, here),
+		SessionID: sessionID,
+		Prompt:    fmt.Sprintf(resumePrompt, sourceName, here),
 	})
 }
 

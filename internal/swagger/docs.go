@@ -1779,6 +1779,19 @@ const docTemplate = `{
                 "x-crush-scope": "sessions:read"
             }
         },
+        "/transfer/claim": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "transfer"
+                ],
+                "summary": "Claim a transferred session",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
         "/transfer/import": {
             "post": {
                 "produces": [

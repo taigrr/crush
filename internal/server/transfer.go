@@ -13,6 +13,7 @@ func (s *Server) installTransferRoutes(mux *routeMux) {
 	mux.HandleFunc("POST /v1/sessions/move", s.handleMoveSession)
 	mux.HandleFunc("POST /v1/transfer/preflight", s.handleTransferPreflight)
 	mux.HandleFunc("POST /v1/transfer/import", s.handleTransferImport)
+	mux.HandleFunc("POST /v1/transfer/claim", s.handleTransferClaim)
 	mux.HandleFunc("GET /v1/transfers", s.handleGetTransfers)
 	mux.HandleFunc("GET /v1/transfers/incoming", s.handleGetIncomingTransfers)
 	mux.HandleFunc("POST /v1/migrate/plan", s.handleMigratePlan)
@@ -45,7 +46,7 @@ func (s *Server) handleGetIncomingTransfers(w http.ResponseWriter, _ *http.Reque
 func transferStatus(err error) int {
 	var ce *transfer.ConflictError
 	switch {
-	case errors.As(err, &ce), errors.Is(err, transfer.ErrSessionOwned), errors.Is(err, transfer.ErrDestinationBusy), errors.Is(err, backend.ErrSessionMoving):
+	case errors.As(err, &ce), errors.Is(err, transfer.ErrSessionOwned), errors.Is(err, transfer.ErrDestinationBusy), errors.Is(err, backend.ErrSessionMoving), errors.Is(err, backend.ErrSessionNotOwned):
 		return http.StatusConflict
 	case errors.Is(err, transfer.ErrSchemaMismatch), errors.Is(err, transfer.ErrFormat):
 		return http.StatusPreconditionFailed
@@ -117,6 +118,26 @@ func (s *Server) handleTransferImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.backend.ImportTransfer(r.Context(), r.Body, plan, r.URL.Query().Get("resume") != "")
+	if err != nil {
+		jsonError(w, transferStatus(err), err.Error())
+		return
+	}
+	jsonEncode(w, res)
+}
+
+// handleTransferClaim handles "claim a transferred session".
+//
+//	@Summary		Claim a transferred session
+//	@Tags			transfer
+//	@Produce		json
+//	@x-crush-scope	"never"
+//	@Router			/transfer/claim [post]
+func (s *Server) handleTransferClaim(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeBody[proto.TransferClaimRequest](w, r)
+	if !ok {
+		return
+	}
+	res, err := s.backend.ClaimTransfer(r.Context(), req)
 	if err != nil {
 		jsonError(w, transferStatus(err), err.Error())
 		return

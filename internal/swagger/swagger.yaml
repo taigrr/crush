@@ -4076,6 +4076,15 @@ paths:
       tags:
       - swarm
       x-crush-scope: sessions:read
+  /transfer/claim:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Claim a transferred session
+      tags:
+      - transfer
+      x-crush-scope: never
   /transfer/import:
     post:
       produces:

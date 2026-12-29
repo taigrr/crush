@@ -159,3 +159,8 @@ func realTempDir(t *testing.T) string {
 	require.NoError(t, err)
 	return dir
 }
+
+func (l *linkBridge) TransferClaim(ctx context.Context, _ string, req proto.TransferClaimRequest) (proto.TransferClaimResponse, error) {
+	defer l.on(l.peer)()
+	return l.peer.b.ClaimTransfer(ctx, req)
+}
