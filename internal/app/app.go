@@ -549,7 +549,6 @@ func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
 	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
-	app.subscribe(ctx, "messages", app.Messages.Subscribe)
 	app.subscribe(ctx, "permissions", app.Permissions.Subscribe)
 	app.subscribe(ctx, "permissions-notifications", app.Permissions.SubscribeNotifications)
 	app.subscribe(ctx, "questions", app.Questions.Subscribe)
@@ -557,7 +556,7 @@ func (app *App) setupEvents() {
 	app.subscribe(ctx, "history", app.History.Subscribe)
 	app.subscribe(ctx, "fork-progress", app.Forks.SubscribeProgress)
 	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
-	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
+	subscribeOrderedRunCompletions(ctx, app, app.Messages.Subscribe, app.runCompletions.Subscribe)
 	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
 	app.subscribe(ctx, "lsp", app.SubscribeLSPEvents)
 	if app.Skills != nil {
@@ -602,32 +601,63 @@ func (app *App) subscribe[T any](
 	})
 }
 
-// subscribeMustDeliver is the bounded-blocking fan-in variant of
-// [App.subscribe]: it re-publishes upstream events onto the shared
-// app.events broker using PublishMustDeliver instead of Publish. Use
-// this for terminal events that subscribers cannot tolerate losing —
-// notably RunComplete, which is the authoritative end-of-run signal
-// for `crush run`. A lossy fan-in here can drop the only terminal
-// event and hang non-interactive clients waiting on it.
-func (app *App) subscribeMustDeliver[T any](
+// subscribeOrderedRunCompletions fans message updates and run
+// completions into app.events from a single goroutine so their relative
+// order is preserved. Message updates are re-published with the lossy
+// Publish; run completions use PublishMustDeliver because RunComplete is
+// the authoritative end-of-run signal for `crush run`.
+//
+// The final message update of a run is published upstream (terminal
+// updates flush synchronously) before its RunComplete, so before
+// forwarding a RunComplete every message update already buffered
+// upstream is drained and forwarded first. Two independent fan-in
+// goroutines could otherwise deliver RunComplete before the final
+// message (PS-1).
+func subscribeOrderedRunCompletions[M, R any](
 	ctx context.Context,
-	name string,
-	subscriber func(context.Context) <-chan pubsub.Event[T],
+	app *App,
+	messages func(context.Context) <-chan pubsub.Event[M],
+	runs func(context.Context) <-chan pubsub.Event[R],
 ) {
 	// Subscribe before returning so events published right after setup
 	// are not lost while the fan-in goroutine is still being scheduled.
-	subCh := subscriber(ctx)
+	msgCh := messages(ctx)
+	runCh := runs(ctx)
 	app.serviceEventsWG.Go(func() {
-		for {
+		drainMessages := func() bool {
+			for {
+				select {
+				case event, ok := <-msgCh:
+					if !ok {
+						return false
+					}
+					app.events.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+				default:
+					return true
+				}
+			}
+		}
+		for msgCh != nil || runCh != nil {
 			select {
-			case event, ok := <-subCh:
+			case event, ok := <-msgCh:
 				if !ok {
-					slog.Debug("Subscription channel closed", "name", name)
-					return
+					slog.Debug("Subscription channel closed", "name", "messages")
+					msgCh = nil
+					continue
+				}
+				app.events.Publish(pubsub.UpdatedEvent, tea.Msg(event))
+			case event, ok := <-runCh:
+				if !ok {
+					slog.Debug("Subscription channel closed", "name", "run-completions")
+					runCh = nil
+					continue
+				}
+				if msgCh != nil && !drainMessages() {
+					msgCh = nil
 				}
 				app.events.PublishMustDeliver(ctx, pubsub.UpdatedEvent, tea.Msg(event))
 			case <-ctx.Done():
-				slog.Debug("Subscription cancelled", "name", name)
+				slog.Debug("Subscription cancelled", "name", "messages+run-completions")
 				return
 			}
 		}

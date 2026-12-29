@@ -55,7 +55,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | REP-3 | ReplicaOwnership_MoveKeepsWrites | MoveKeepsWrites | prompt during move writes on source after export; lost on target | backend/transfer.go:85-92 | likely |
 | REP-4 | ReplicaOwnership_ReplicaNoRegress | ReplicaNoRegress | Apply upserts without version compare; target's older row overwrites source | replica/replica.go:322-350 | real given REP-3 |
 | REP-5 | ReplicaOwnership_ReplicaOnlyFromOwner | ReplicaOnlyFromOwner | stale in-flight batch from old owner applied after move | replica/replica.go:246-248,324-338 | likely, narrow |
-| PS-1 | PubSubBroker | RunCompleteAfterFinalMessage | messages and run-completions fan-ins race; RunComplete can reach SSE before final message | app/app.go:552-635, server/proto.go:460-482 | real |
+| PS-1 | PubSubBroker (fixed: PubSubBrokerOrdered) | RunCompleteAfterFinalMessage | messages and run-completions fan-ins race; RunComplete can reach SSE before final message | app/app.go:552-635, server/proto.go:460-482 | reproduced (app/fanin_order_test.go); fixed in PR PS1PR |
 | PS-2 | PubSubBrokerDelivery | MustDeliverRunComplete | PublishMustDeliver drops after 50ms on full buffer; ctx abort skips remaining subscribers uncounted | pubsub/broker.go:222-233 | real, partly documented |
 | PS-3 | (latent, not modelled) | - | Shutdown done check+close not atomic; double Shutdown panics | pubsub/broker.go:86-91 | latent |
 | SW-1 | SwarmDelivery / SwarmDeliveryFailed | AtMostOnce, FailedImpliesNotDelivered | no idempotency key on remote swarm send; timeout+retry double-delivers; error reported yet delivered (address=new archives a live session) | cluster/mesh.go:247,684; backend/cluster.go:260; tools/swarm.go:315 | real |
