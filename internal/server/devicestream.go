@@ -687,6 +687,12 @@ func (s *deviceStream) watch(ctx context.Context) {
 		now := time.Now()
 		interest := s.b.mesh == nil || s.b.mesh.ClientsInterest(s.subject)
 		s.mu.Lock()
+		// An ended stream has sent (or is sending) its end frame, which
+		// must be the last.
+		if s.reason != "" {
+			s.mu.Unlock()
+			return
+		}
 		if interest {
 			s.lastInterest = now
 		}

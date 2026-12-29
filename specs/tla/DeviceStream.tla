@@ -6,7 +6,7 @@
 \*                 (waitCredit 607-631, remember 496-511, sent++ 571)
 \*   Ack(q, c)     onAck, devicestream.go:392-415
 \*   Resume(a, c)  openStream resume path -> resume, releaseLocked
-\*   Heartbeat     watch tick, devicestream.go:650-659 (no reason check)
+\*   Heartbeat     watch tick (skipped once reason is set, DEV-3 fix)
 \*   WatchEnd      watch revoked/idle -> end, devicestream.go:646-648,660-663
 \*   CreditTimeout waitCredit expiry -> end, devicestream.go:620-624
 \*   Unsub         onUnsub -> end(closed), devicestream.go:376-378
@@ -80,7 +80,7 @@ Resume(a, c) == /\ phase # "closed" /\ reason = ""
                 /\ credit' = c
                 /\ UNCHANGED <<sent, ring, reason, phase, ctxDone>>
 
-Heartbeat == /\ ~ctxDone
+Heartbeat == /\ ~ctxDone /\ reason = ""
              /\ pub' = Append(pub, <<"hb", 0>>)
              /\ UNCHANGED <<sent, acked, credit, ring, reason, phase, ctxDone, replay>>
 
