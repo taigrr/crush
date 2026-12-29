@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hkdf"
@@ -96,6 +97,7 @@ func clientCAName(clusterID string) pkix.Name {
 type clientChain struct {
 	clusterID string
 	keyVer    int
+	key       []byte
 	expires   time.Time
 	cert      *tls.Certificate
 	caDER     []byte
@@ -160,14 +162,14 @@ func (n *Node) currentClientChain() (*clientChain, error) {
 	n.certMu.Lock()
 	defer n.certMu.Unlock()
 	c := n.client
-	if c != nil && c.clusterID == st.ClusterID && c.keyVer == st.KeyVersion && time.Until(c.expires) > clientLeafValidity/2 {
+	if c != nil && c.clusterID == st.ClusterID && c.keyVer == st.KeyVersion && bytes.Equal(c.key, st.Key) && time.Until(c.expires) > clientLeafValidity/2 {
 		return c, nil
 	}
 	c, err = n.issueClientChain(st.ClusterID, st.Key)
 	if err != nil {
 		return nil, err
 	}
-	c.clusterID, c.keyVer = st.ClusterID, st.KeyVersion
+	c.clusterID, c.keyVer, c.key = st.ClusterID, st.KeyVersion, bytes.Clone(st.Key)
 	n.client = c
 	return c, nil
 }

@@ -163,6 +163,10 @@ addresses (useful to pin the WireGuard IP).
   (during gossip, and when a later `rotate-key` is broadcast). A member
   that misses two rotations in a row shares no key with the others and
   must rejoin.
+- Two `rotate-key` runs started at once on different nodes pick the same
+  key version; every node keeps the larger of the two keys (the `/rotate`
+  answer carries the receiver's key, so the losing issuer adopts the
+  winner).
 - `crush cluster upgrade` restarts remote nodes by exiting; nodes not
   running under `install-service` stay down until started again.
 

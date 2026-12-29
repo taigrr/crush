@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -68,6 +69,14 @@ func caKey(clusterKey []byte) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return ed25519.NewKeyFromSeed(seed), nil
+}
+
+// keyServerName is the TLS server name a client sends to ask a peer for
+// its certificate under clusterKey rather than its current key. It is a
+// one-way digest, so it does not reveal the key.
+func keyServerName(clusterKey []byte) string {
+	sum := sha256.Sum256(append([]byte("crush-cluster-sni-v1:"), clusterKey...))
+	return hex.EncodeToString(sum[:8]) + ".crush-key"
 }
 
 // certValidity bounds node certificates. They are re-minted on every

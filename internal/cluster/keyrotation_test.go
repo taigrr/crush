@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,4 +56,40 @@ func TestKeyRotationJoinDuringBroadcast(t *testing.T) {
 	require.Equal(t, 1, mustSnapshot(t, j).KeyVersion, "joiner should have received the pre-rotation key")
 
 	requireLinked(t, ctx, a, b, j)
+}
+
+// CL-2: two rotations started concurrently on different nodes pick the
+// same key version, so peers keep whichever arrived first while each
+// issuer switches to its own key.
+func TestKeyRotationConcurrentSameVersion(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	a, b, token, _ := startCluster(t, ctx)
+	c := newGossipNode(t)
+	joinAndApprove(t, ctx, c, a, token)
+	requireLinked(t, ctx, a, b, c)
+
+	var chosen sync.WaitGroup
+	chosen.Add(2)
+	barrier := func() {
+		chosen.Done()
+		chosen.Wait()
+	}
+	a.rotateStartHook = barrier
+	b.rotateStartHook = barrier
+
+	var rotated sync.WaitGroup
+	for _, n := range []*Node{a, b} {
+		rotated.Go(func() {
+			_, _, err := n.RotateKey(ctx)
+			require.NoError(t, err)
+		})
+	}
+	rotated.Wait()
+	require.Equal(t, 2, mustSnapshot(t, a).KeyVersion)
+	require.Equal(t, 2, mustSnapshot(t, b).KeyVersion)
+
+	requireLinked(t, ctx, a, b, c)
 }

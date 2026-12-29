@@ -57,7 +57,7 @@ Init ==
   /\ hasState = [n \in Nodes |-> n \in Founders]
   /\ online = [n \in Nodes |-> TRUE]
   /\ members = Founders
-  /\ rot = [n \in Nodes |-> [pc |-> "idle", k |-> 0, v |-> 0, targets |-> {}]]
+  /\ rot = [n \in Nodes |-> [pc |-> "idle", k |-> 0, v |-> 0, o |-> None, targets |-> {}]]
   /\ joinPC = IF Joiner = NoNode THEN "none" ELSE "out"
   /\ nextKey = 1
 
@@ -66,41 +66,56 @@ RotStart(r) ==
   /\ nextKey <= MaxRot
   /\ Serial => \A n \in Nodes : rot[n].pc = "idle"
   /\ rot' = [rot EXCEPT ![r] = [pc |-> "bcast", k |-> nextKey,
-                                v |-> ver[r] + 1, targets |-> members \ {r}]]
+                                v |-> ver[r] + 1, o |-> key[r],
+                                targets |-> members \ {r}]]
   /\ nextKey' = nextKey + 1
   /\ UNCHANGED <<key, prev, ver, hasState, online, members, joinPC>>
 
-\* ops.go broadcastTo: a /rotate call rejected at the TLS layer is retried
-\* presenting a cert for PrevKey; t serves its own current cert.
-PrevLink(a, b) == hasState[a] /\ hasState[b] /\ online[a] /\ online[b]
-                  /\ prev[a] \in Trust(b) /\ key[b] \in Trust(a)
+\* ops.go sendRotate: a /rotate call rejected at the TLS layer is retried
+\* presenting a cert for the key the rotation replaces (o), then PrevKey.
+\* a presents a cert for older key k and names it in SNI; b serves its
+\* PrevKey cert when that is k, else its current one.
+AsKeyLink(a, b, k) == hasState[a] /\ hasState[b] /\ online[a] /\ online[b]
+                      /\ k # None /\ k \in Trust(b)
+                      /\ (key[b] \in Trust(a) \cup {k} \/ prev[b] = k)
+PrevLink(a, b) == AsKeyLink(a, b, prev[a])
+RotLink(r, t) == Link(r, t) \/ AsKeyLink(r, t, rot[r].o) \/ PrevLink(r, t)
+
+\* state.go adoptKey: newer version wins; on a version tie the larger key
+\* wins and PrevKey is left alone (it is the key both rotations replaced).
+Wins(k, v, n) == v > ver[n] \/ (v = ver[n] /\ k > key[n])
 
 RotSend(r, t) ==
   /\ rot[r].pc = "bcast" /\ t \in rot[r].targets
-  /\ Link(r, t) \/ PrevLink(r, t)
-  /\ IF rot[r].v > ver[t]
-       THEN /\ prev' = [prev EXCEPT ![t] = key[t]]
+  /\ RotLink(r, t)
+  /\ IF Wins(rot[r].k, rot[r].v, t)
+       THEN /\ prev' = [prev EXCEPT ![t] = IF rot[r].v > ver[t] THEN key[t] ELSE @]
             /\ key' = [key EXCEPT ![t] = rot[r].k]
             /\ ver' = [ver EXCEPT ![t] = rot[r].v]
+       \* rpc.go handleRotate replies with t's key; r adopts it if it wins.
+       ELSE IF Wins(key[t], ver[t], r)
+       THEN /\ prev' = [prev EXCEPT ![r] = IF ver[t] > ver[r] THEN key[r] ELSE @]
+            /\ key' = [key EXCEPT ![r] = key[t]]
+            /\ ver' = [ver EXCEPT ![r] = ver[t]]
        ELSE UNCHANGED <<key, prev, ver>>
   /\ rot' = [rot EXCEPT ![r].targets = @ \ {t}]
   /\ UNCHANGED <<hasState, online, members, joinPC, nextKey>>
 
 RotFail(r, t) ==
   /\ rot[r].pc = "bcast" /\ t \in rot[r].targets
-  /\ ~Link(r, t) /\ ~PrevLink(r, t)
+  /\ ~RotLink(r, t)
   /\ rot' = [rot EXCEPT ![r].targets = @ \ {t}]
   /\ UNCHANGED <<key, prev, ver, hasState, online, members, joinPC, nextKey>>
 
 RotCommit(r) ==
   /\ rot[r].pc = "bcast" /\ rot[r].targets = {}
   \* state.go adoptKey: a key pushed back to r mid-broadcast already won.
-  /\ IF rot[r].v > ver[r]
-       THEN /\ prev' = [prev EXCEPT ![r] = key[r]]
+  /\ IF Wins(rot[r].k, rot[r].v, r)
+       THEN /\ prev' = [prev EXCEPT ![r] = IF rot[r].v > ver[r] THEN key[r] ELSE @]
             /\ key' = [key EXCEPT ![r] = rot[r].k]
             /\ ver' = [ver EXCEPT ![r] = rot[r].v]
        ELSE UNCHANGED <<key, prev, ver>>
-  /\ rot' = [rot EXCEPT ![r] = [pc |-> "idle", k |-> 0, v |-> 0, targets |-> {}]]
+  /\ rot' = [rot EXCEPT ![r] = [pc |-> "idle", k |-> 0, v |-> 0, o |-> None, targets |-> {}]]
   /\ UNCHANGED <<hasState, online, members, joinPC, nextKey>>
 
 \* The inviter is a fixed founder; the joiner's token carries key 0.
@@ -130,11 +145,11 @@ JoinComplete ==
 CatchUpOK(a, b) ==
   /\ hasState[a] /\ hasState[b] /\ online[a] /\ online[b]
   /\ a \in members /\ b \in members /\ a # b
-  /\ ~Link(a, b) /\ ver[a] > ver[b] /\ PrevLink(a, b)
+  /\ ~Link(a, b) /\ Wins(key[a], ver[a], b) /\ PrevLink(a, b)
 
 CatchUp(a, b) ==
   /\ CatchUpOK(a, b)
-  /\ prev' = [prev EXCEPT ![b] = key[b]]
+  /\ prev' = [prev EXCEPT ![b] = IF ver[a] > ver[b] THEN key[b] ELSE @]
   /\ key' = [key EXCEPT ![b] = key[a]]
   /\ ver' = [ver EXCEPT ![b] = ver[a]]
   /\ UNCHANGED <<hasState, online, members, rot, joinPC, nextKey>>

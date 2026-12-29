@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
@@ -147,13 +148,18 @@ func (s *State) upsertMember(m Member) {
 }
 
 // adoptKey switches to key when version is newer than the current key,
-// keeping the current key trusted as PrevKey. It reports whether the
-// state changed.
+// keeping the current key trusted as PrevKey. Two rotations started at
+// once pick the same version; the larger key then wins everywhere, and
+// PrevKey keeps the key both replaced. It reports whether the state
+// changed.
 func (s *State) adoptKey(key []byte, version int) bool {
-	if version <= s.KeyVersion {
+	switch {
+	case version > s.KeyVersion:
+		s.PrevKey = s.Key
+	case version == s.KeyVersion && len(key) == KeySize && bytes.Compare(key, s.Key) > 0:
+	default:
 		return false
 	}
-	s.PrevKey = s.Key
 	s.Key = slices.Clone(key)
 	s.KeyVersion = version
 	return true

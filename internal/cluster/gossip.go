@@ -204,32 +204,49 @@ func (n *Node) pushKey(ctx context.Context, m Member) {
 	cctx, cancel := context.WithTimeout(ctx, gossipTimeout)
 	defer cancel()
 	body := rotateBody{Key: st.Key, KeyVersion: st.KeyVersion}
-	if err := n.callMemberPrevKey(cctx, m, http.MethodPost, rotatePath, body, nil); err != nil {
+	var reply rotateBody
+	if err := n.callMemberAsKey(cctx, st.PrevKey, m, http.MethodPost, rotatePath, body, &reply); err != nil {
 		slog.Debug("Cluster key push failed", "member", m.Name, "error", err)
 		return
 	}
+	n.adoptPeerKey(reply)
 	slog.Info("Cluster key pushed to lagging member", "member", m.Name, "key_version", st.KeyVersion)
 }
 
-// callMemberPrevKey is [Node.callMember] presenting a certificate for
-// the previous cluster key, which a member that missed the last rotation
-// still trusts.
-func (n *Node) callMemberPrevKey(ctx context.Context, m Member, method, path string, in, out any) error {
+// callMemberAsKey is [Node.callMember] presenting a certificate for
+// key, an older cluster key that a member which missed a rotation still
+// trusts. The key is named in SNI so the member answers with its
+// certificate for that key too.
+func (n *Node) callMemberAsKey(ctx context.Context, key []byte, m Member, method, path string, in, out any) error {
+	if len(key) == 0 {
+		return errors.New("no older cluster key")
+	}
 	st, err := n.store.Snapshot()
 	if err != nil {
 		return err
 	}
-	if len(st.PrevKey) == 0 {
-		return errors.New("no previous cluster key")
-	}
-	cert, err := IssueNodeCert(st.ClusterID, st.PrevKey, n.id)
+	cert, err := IssueNodeCert(st.ClusterID, key, n.id)
 	if err != nil {
 		return err
 	}
-	_, clientTLS := tlsConfigs(func() (*tls.Certificate, error) { return &cert, nil }, n.trustedKeys)
+	trusted := func() [][]byte { return append(n.trustedKeys(), key) }
+	_, clientTLS := tlsConfigs(func() (*tls.Certificate, error) { return &cert, nil }, trusted)
+	clientTLS.ServerName = keyServerName(key)
 	hc := newPeerHTTPClient(clientTLS)
 	defer hc.CloseIdleConnections()
 	return n.callMemberWith(ctx, hc, m, method, path, in, out)
+}
+
+// adoptPeerKey applies the key a member answered a /rotate with, so a
+// rotation that lost a same-version race converges on the winner.
+func (n *Node) adoptPeerKey(reply rotateBody) {
+	if len(reply.Key) != KeySize {
+		return
+	}
+	_ = n.store.Update(func(st *State) error {
+		st.adoptKey(reply.Key, reply.KeyVersion)
+		return nil
+	})
 }
 
 // peerRejectedCert reports whether err is a TLS alert from the peer, as
