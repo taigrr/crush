@@ -1936,7 +1936,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrSwarmAddressAmbiguous):
 		status = http.StatusConflict
-	case errors.Is(err, backend.ErrWorktreeBusy):
+	case errors.Is(err, backend.ErrWorktreeBusy), errors.Is(err, backend.ErrForkRestoreBusy):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrSwarmAddressInvalid), errors.Is(err, backend.ErrSwarmTargetIsSubagent):
 		status = http.StatusBadRequest

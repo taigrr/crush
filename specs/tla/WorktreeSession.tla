@@ -129,7 +129,8 @@ ToolExec == tpc = "exec"
   /\ tpc' = "idle"
   /\ UNCHANGED <<lock, row, active, dir, cpc, spc, dpc, tcwd, tools, fpc, switchLost, clobber>>
 
-ForkRestore == fpc = "idle" /\ fpc' = "done"
+\* WT-4 fix: backend/fork.go refuses an in-place fork while any turn runs.
+ForkRestore == fpc = "idle" /\ ~TurnRunning /\ fpc' = "done"
   /\ clobber' = (clobber \/ (tpc = "exec" /\ tcwd = Root))
   /\ UNCHANGED <<lock, row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, switchLost, brokenCwd>>
 
