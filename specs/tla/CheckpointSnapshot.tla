@@ -3,7 +3,7 @@
 (* Checkpoint snapshots vs concurrent tool writes and restores, as-is.     *)
 (*                                                                         *)
 (* Actions -> Go:                                                          *)
-(*   StartTurn(t)   agent/run.go:356-382  user message created, snapshot   *)
+(*   StartTurn(t)   agent/run.go user message created; with SyncSnapshot  *)
 (*                  goroutine spawned with wg.Go; the turn (LLM stream and *)
 (*                  tool calls) proceeds without waiting for it (wg.Wait   *)
 (*                  only at return, run.go:355).                           *)
@@ -30,7 +30,9 @@
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, Sequences, TLC
 
-CONSTANTS Turns, Files, FileOrder
+CONSTANTS Turns, Files, FileOrder,
+  SyncSnapshot,  \* CKPT-1 fix: Run waits for the pre-turn snapshot.
+  FsLock         \* CKPT-2/3 fix: tool writes vs snapshot/restore exclusion.
 
 VARIABLES fs, turn, snap, snapPc, snapHolder, seen, rst, lastRestoreOk
 
@@ -58,6 +60,7 @@ StartTurn(t) ==
 
 SnapLock(t) ==
   /\ turn[t] # "idle" /\ snapPc[t] = 0 /\ snapHolder = "none"
+  /\ FsLock => ~rst.active
   /\ snapHolder' = t
   /\ snapPc' = [snapPc EXCEPT ![t] = 1]
   /\ UNCHANGED <<fs, turn, snap, seen, rst, lastRestoreOk>>
@@ -84,6 +87,8 @@ SetFs(f, v) ==
 \* Each turn writes each file at most once (bounds the model).
 ToolWrite(t, f) ==
   /\ turn[t] = "running" /\ fs[f] # t
+  /\ SyncSnapshot => SnapDone(t)
+  /\ FsLock => (snapHolder = "none" /\ ~rst.active)
   /\ SetFs(f, t)
   /\ UNCHANGED <<turn, snap, snapPc, snapHolder, rst, lastRestoreOk>>
 
@@ -95,6 +100,7 @@ EndTurn(t) ==
 
 RestoreBegin(s) ==
   /\ ~rst.active /\ SnapDone(s)
+  /\ FsLock => snapHolder = "none"
   /\ rst' = [active |-> TRUE, target |-> snap[s], pc |-> 1]
   /\ UNCHANGED <<fs, turn, snap, snapPc, snapHolder, seen, lastRestoreOk>>
 
