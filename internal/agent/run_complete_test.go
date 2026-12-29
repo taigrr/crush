@@ -398,3 +398,27 @@ func TestDropQueued(t *testing.T) {
 		t.Fatal("a dropped run must publish its cancelled RunComplete")
 	}
 }
+
+// TestPublishCanceledQueueDrops_SkipsSummaryContinuation: a turn that
+// auto-summarizes re-queues itself under its own RunID and publishes that
+// RunID's terminal event when the continuation is dropped (e.g. by
+// CancelAll while it is still queued). The drop must not publish a second
+// one.
+func TestPublishCanceledQueueDrops_SkipsSummaryContinuation(t *testing.T) {
+	t.Parallel()
+
+	broker := pubsub.NewBroker[notify.RunComplete]()
+	t.Cleanup(broker.Shutdown)
+	a := NewSessionAgent(SessionAgentOptions{RunComplete: broker}).(*sessionAgent)
+
+	subCtx, subCancel := context.WithCancel(t.Context())
+	defer subCancel()
+	ch := broker.Subscribe(subCtx)
+
+	const sessionID = "drop-continuation"
+	a.publishCanceledQueueDrops([]SessionAgentCall{
+		{SessionID: sessionID, RunID: "run-self", summaryContinuation: true},
+		{SessionID: sessionID, RunID: "run-other"},
+	})
+	requireSingleCancelledRunComplete(t, ch, sessionID, "run-other")
+}

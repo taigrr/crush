@@ -207,13 +207,14 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 // must-deliver publish alive even when the run context that triggered the
 // drop is already canceled.
 func (a *sessionAgent) publishCanceledQueueDrops(drops []SessionAgentCall) {
-	if !slices.ContainsFunc(drops, func(d SessionAgentCall) bool { return d.RunID != "" }) {
+	owed := func(d SessionAgentCall) bool { return d.RunID != "" && !d.summaryContinuation }
+	if !slices.ContainsFunc(drops, owed) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, d := range drops {
-		if d.RunID == "" {
+		if !owed(d) {
 			continue
 		}
 		a.publishRunComplete(ctx, d, notify.RunComplete{

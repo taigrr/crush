@@ -924,13 +924,18 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 
 	if shouldSummarize {
-		a.clearActiveRequest(call.SessionID)
-		if summarizeErr := a.Summarize(genCtx, call.SessionID, &largeModel, call.ProviderOptions); summarizeErr != nil {
+		// Summarize inside this turn's active slot: releasing it first
+		// let another prompt become active (and IsSessionBusy report
+		// idle) before the summary registered, and the summary then
+		// overwrote and deleted that prompt's cancel func. Queued
+		// prompts are dispatched below like after any other turn.
+		if summarizeErr := a.summarize(genCtx, context.WithoutCancel(ctx), call.SessionID, &largeModel, call.ProviderOptions); summarizeErr != nil {
 			return nil, summarizeErr
 		}
 		// If the agent wasn't done...
 		if len(currentAssistant.ToolCalls()) > 0 {
 			call.Prompt = fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", call.Prompt)
+			call.summaryContinuation = true
 			// Under the dispatch lock so this append cannot interleave
 			// with enqueueCall or a dispatch-path read-modify-write.
 			mu := a.sessionMu(call.SessionID)
@@ -1072,6 +1077,9 @@ func (a *sessionAgent) dispatchNextQueued(ctx context.Context, call SessionAgent
 		}
 	}
 	firstQueuedMessage := queuedMessages[0]
+	// Once dequeued, a summary continuation owns its RunID's terminal
+	// event like any other prompt: this turn no longer publishes it.
+	firstQueuedMessage.summaryContinuation = false
 	a.messageQueue.Set(call.SessionID, queuedMessages[1:])
 	// Reserve a fresh accept for the dequeued prompt before dropping the
 	// lock so acceptedRuns > 0 across the handoff into the recursive
