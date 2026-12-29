@@ -53,8 +53,8 @@ test yet. Confidence comes from re-reading the code along each trace.
 | REP-1 | ReplicaOwnership | AtMostOneOwner | Import clears owner on target before source releases: transient dual-owner window | backend/transfer.go:185-204,322-359 | reproduced; fixed in PR #204 (release-then-claim) |
 | REP-2 | ReplicaOwnership_QuiescentOneOwner | QuiescentOneOwner | TransferSend error/crash after target import leaves both nodes owning permanently | backend/transfer.go:187-190, cluster.go:370-379 | reproduced; fixed in PR #204 |
 | REP-3 | ReplicaOwnership_MoveKeepsWrites | MoveKeepsWrites | prompt during move writes on source after export; lost on target | backend/transfer.go:85-92 | reproduced; fixed in PR #191 |
-| REP-4 | ReplicaOwnership_ReplicaNoRegress | ReplicaNoRegress | Apply upserts without version compare; target's older row overwrites source | replica/replica.go:322-350 | real given REP-3 |
-| REP-5 | ReplicaOwnership_ReplicaOnlyFromOwner | ReplicaOnlyFromOwner | stale in-flight batch from old owner applied after move | replica/replica.go:246-248,324-338 | likely, narrow |
+| REP-4 | ReplicaOwnership_ReplicaNoRegress | ReplicaNoRegress | Apply upserts without version compare; target's older row overwrites source | replica/replica.go:322-350 | reproduced; fixed in PR #206 |
+| REP-5 | ReplicaOwnership_ReplicaOnlyFromOwner | ReplicaOnlyFromOwner | stale in-flight batch from old owner applied after move | replica/replica.go:246-248,324-338 | reproduced; fixed in PR #206 (invariant restated: stale batches never repoint a copy) |
 | PS-1 | PubSubBroker | RunCompleteAfterFinalMessage | messages and run-completions fan-ins race; RunComplete can reach SSE before final message | app/app.go:552-635, server/proto.go:460-482 | real |
 | PS-2 | PubSubBrokerDelivery | MustDeliverRunComplete | PublishMustDeliver drops after 50ms on full buffer; ctx abort skips remaining subscribers uncounted | pubsub/broker.go:222-233 | real, partly documented |
 | PS-3 | (latent, not modelled) | - | Shutdown done check+close not atomic; double Shutdown panics | pubsub/broker.go:86-91 | latent |
