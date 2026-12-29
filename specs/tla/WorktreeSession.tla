@@ -1,0 +1,144 @@
+---- MODULE WorktreeSession ----
+\* Managed worktrees of ONE session, a running turn whose tools resolve their
+\* cwd from the active worktree, and a fork that restores a snapshot into the
+\* workspace root. Models the code as-is.
+\*
+\* Action -> Go:
+\*   CreateCheck   worktree/service.go:185-205  GetByName + os.Stat (no lock)
+\*   CreateGitAdd  worktree/service.go:210      git worktree add (fails if dir exists)
+\*   CreateDeact   worktree/service.go:215      DeactivateSessionWorktrees
+\*   CreateInsert  worktree/service.go:233-246  CreateWorktree(is_active=1);
+\*                                              UNIQUE(session,name) -> rollback rm
+\*   SwitchGet     worktree/service.go:263      Get
+\*   SwitchDeact   worktree/service.go:274      DeactivateSessionWorktrees
+\*   SwitchActivate worktree/service.go:279-289 SetWorktreeActive (UPDATE; 0 rows
+\*                                              is not an error) -> returns nil
+\*   DeleteGet     worktree/service.go:297      Get
+\*   DeleteDir     worktree/service.go:305      removeGitWorktree (no busy check)
+\*   DeleteRow     worktree/service.go:308      DeleteWorktree
+\*   ToolResolve   agent/coordinator.go:491-497 workingDir: GetActive (LIMIT 1,
+\*                                              any active row) else root
+\*   ToolExec      tool runs in the resolved cwd
+\*   ForkRestore   fork/service.go:271-279, backend/fork.go:14-22
+\*                 RestoreSnapshot(id, "") into the workspace dir; no busy
+\*                 check on any session.
+\*
+\* Abstracted: one session, names == worktree ids, git branch state,
+\* post-create hooks, pubsub events, Merge, snapshot contents, DB
+\* transactions (each query is one atomic step), errors other than the
+\* ones listed. Each operation runs at most once per worktree; the turn
+\* makes at most MaxTools tool calls.
+EXTENDS Naturals, FiniteSets
+CONSTANTS W, MaxTools
+Root == "root"
+
+VARIABLES row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
+          switchLost, brokenCwd, clobber
+vars == <<row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
+          switchLost, brokenCwd, clobber>>
+
+Init ==
+  /\ row = [w \in W |-> FALSE] /\ active = [w \in W |-> FALSE]
+  /\ dir = [w \in W |-> FALSE]
+  /\ cpc = [w \in W |-> "idle"] /\ spc = [w \in W |-> "idle"]
+  /\ dpc = [w \in W |-> "idle"]
+  /\ tpc = "idle" /\ tcwd = Root /\ tools = 0 /\ fpc = "idle"
+  /\ switchLost = FALSE /\ brokenCwd = FALSE /\ clobber = FALSE
+
+Ghosts == <<switchLost, brokenCwd, clobber>>
+NoAct == [w \in W |-> FALSE]
+
+CreateCheck(w) == cpc[w] = "idle"
+  /\ (IF ~row[w] /\ ~dir[w] THEN cpc' = [cpc EXCEPT ![w] = "checked"]
+                           ELSE cpc' = [cpc EXCEPT ![w] = "failed"])
+  /\ UNCHANGED <<row, active, dir, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+CreateGitAdd(w) == cpc[w] = "checked"
+  /\ (IF dir[w] THEN cpc' = [cpc EXCEPT ![w] = "failed"] /\ UNCHANGED dir
+     ELSE dir' = [dir EXCEPT ![w] = TRUE] /\ cpc' = [cpc EXCEPT ![w] = "added"])
+  /\ UNCHANGED <<row, active, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+CreateDeact(w) == cpc[w] = "added" /\ active' = NoAct
+  /\ cpc' = [cpc EXCEPT ![w] = "deact"]
+  /\ UNCHANGED <<row, dir, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+CreateInsert(w) == cpc[w] = "deact"
+  /\ (IF row[w]
+       THEN dir' = [dir EXCEPT ![w] = FALSE] /\ cpc' = [cpc EXCEPT ![w] = "failed"]
+            /\ UNCHANGED <<row, active>>
+       ELSE row' = [row EXCEPT ![w] = TRUE] /\ active' = [active EXCEPT ![w] = TRUE]
+            /\ cpc' = [cpc EXCEPT ![w] = "done"] /\ UNCHANGED dir)
+  /\ UNCHANGED <<spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+SwitchGet(w) == spc[w] = "idle"
+  /\ spc' = [spc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
+  /\ UNCHANGED <<row, active, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+SwitchDeact(w) == spc[w] = "got" /\ active' = NoAct
+  /\ spc' = [spc EXCEPT ![w] = "deact"]
+  /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+
+\* UPDATE ... WHERE id = ? affects 0 rows if the row is gone; Switch still
+\* returns nil (success).
+SwitchActivate(w) == spc[w] = "deact"
+  /\ active' = [active EXCEPT ![w] = row[w]]
+  /\ spc' = [spc EXCEPT ![w] = "done"]
+  /\ switchLost' = (switchLost \/ ~row[w])
+  /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, brokenCwd, clobber>>
+
+DeleteGet(w) == dpc[w] = "idle"
+  /\ dpc' = [dpc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
+  /\ UNCHANGED <<row, active, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+
+DeleteDir(w) == dpc[w] = "got" /\ dir' = [dir EXCEPT ![w] = FALSE]
+  /\ dpc' = [dpc EXCEPT ![w] = "removed"]
+  /\ UNCHANGED <<row, active, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+
+DeleteRow(w) == dpc[w] = "removed"
+  /\ row' = [row EXCEPT ![w] = FALSE] /\ active' = [active EXCEPT ![w] = FALSE]
+  /\ dpc' = [dpc EXCEPT ![w] = "done"]
+  /\ UNCHANGED <<dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+
+ActiveSet == {w \in W : active[w] /\ row[w]}
+
+ToolResolve == tpc = "idle" /\ tools < MaxTools
+  /\ \/ \E w \in ActiveSet : tcwd' = w
+     \/ ActiveSet = {} /\ tcwd' = Root
+  /\ tpc' = "exec" /\ tools' = tools + 1
+  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, fpc, Ghosts>>
+
+ToolExec == tpc = "exec"
+  /\ brokenCwd' = (brokenCwd \/ (tcwd # Root /\ ~dir[tcwd]))
+  /\ tpc' = "idle"
+  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, tcwd, tools, fpc, switchLost, clobber>>
+
+ForkRestore == fpc = "idle" /\ fpc' = "done"
+  /\ clobber' = (clobber \/ (tpc = "exec" /\ tcwd = Root))
+  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, switchLost, brokenCwd>>
+
+Next ==
+  \/ \E w \in W : CreateCheck(w) \/ CreateGitAdd(w) \/ CreateDeact(w)
+                  \/ CreateInsert(w) \/ SwitchGet(w) \/ SwitchDeact(w)
+                  \/ SwitchActivate(w) \/ DeleteGet(w) \/ DeleteDir(w)
+                  \/ DeleteRow(w)
+  \/ ToolResolve \/ ToolExec \/ ForkRestore
+
+Spec == Init /\ [][Next]_vars
+
+TypeOK == tpc \in {"idle", "exec"} /\ tcwd \in W \cup {Root}
+
+\* GetActive is LIMIT 1: the design assumes one active worktree per session.
+AtMostOneActive == Cardinality(ActiveSet) <= 1
+\* A tool never runs in a directory that has been removed.
+ToolCwdExists == ~brokenCwd
+\* Switch returning nil means the worktree is now active.
+SwitchNotLost == ~switchLost
+\* Restoring a snapshot into the workspace dir never happens under a live
+\* tool call running there.
+NoRestoreUnderTurn == ~clobber
+\* Every DB row has its directory and vice versa once all ops have finished.
+Quiet == /\ \A w \in W : cpc[w] \in {"idle", "done", "failed"}
+                         /\ spc[w] \in {"idle", "done", "failed"}
+                         /\ dpc[w] \in {"idle", "done", "failed"}
+QuiescentRowDir == Quiet => \A w \in W : row[w] = dir[w]
+====
