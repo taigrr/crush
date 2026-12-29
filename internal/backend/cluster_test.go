@@ -73,13 +73,11 @@ func TestClusterBridgeRoutesSwarmAndAttention(t *testing.T) {
 	_, err = b.LookupLocalSwarmAddress(ctx, sid)
 	require.ErrorIs(t, err, ErrSwarmAddressNotFound)
 
-	// Sends to a remote target go through the bridge with a re-stamped
-	// (here: unknown, so blank) sender, never the caller-supplied one.
-	out, err := b.SwarmSend(ctx, "", res, proto.SwarmMessage{Text: "hi", SenderColor: "spoofed"})
-	require.NoError(t, err)
-	require.Equal(t, "sent", out.Delivery)
-	require.Len(t, fb.sent, 1)
-	require.Empty(t, fb.sentPart.SenderColor)
+	// A sender this node cannot identify is refused, never forwarded
+	// with caller-supplied identity fields.
+	_, err = b.SwarmSend(ctx, "", res, proto.SwarmMessage{Text: "hi", SenderColor: "spoofed"})
+	require.ErrorIs(t, err, ErrSwarmSenderUnknown)
+	require.Empty(t, fb.sent)
 
 	// Locally originated attention is forwarded once, tagged; remote
 	// events are not re-forwarded.

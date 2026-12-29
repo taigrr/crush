@@ -60,7 +60,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | PS-3 | (latent, not modelled) | - | Shutdown done check+close not atomic; double Shutdown panics | pubsub/broker.go:86-91 | latent |
 | SW-1 | SwarmDelivery / SwarmDeliveryFailed | AtMostOnce, FailedImpliesNotDelivered | no idempotency key on remote swarm send; timeout+retry double-delivers; error reported yet delivered (address=new archives a live session) | cluster/mesh.go:247,684; backend/cluster.go:260; tools/swarm.go:315 | real |
 | SW-2 | SwarmDeliveryOwner | NoReplicaWrite | resurrectTargetSession Unarchives without ownership check after lookup/move race | backend/swarm.go:339,385-394; backend/agent.go:42 | real; fixed in PR (fix/sw-2) |
-| SW-3 | SwarmDeliverySpoof | NoSpoof | local path keeps caller sender fields when identity lookup misses | backend/swarm.go:327-333 | low |
+| SW-3 | SwarmDeliverySpoof | NoSpoof | local path keeps caller sender fields when identity lookup misses | backend/swarm.go:327-333 | by design (hardened); fixed in PR (fix/sw-3) |
 | SW-4 | SwarmQueueCancelFold | QueueModeNotFolded | queue-mode swarm messages (no RunID) are folded mid-turn like btw, contrary to docs | agent/queue.go:187; backend/swarm.go:349-356 | real (doc/code mismatch) |
 | SW-5 | SwarmQueueCancel | CancelDropsQueued | session cancel documented to drop queued prompts but calls Cancel, not ClearQueue | backend/session_control.go:68-69,135; agent/queue.go:307-316 | real (doc/code mismatch) |
 | LSP-1 | LifecycleLSP_AtMostOneLive | AtMostOneLive, NoLeakedClient | concurrent startServer: check sees new client as Stopped before state=Starting; two servers, one leaked | lsp/manager.go:193-233 | real |

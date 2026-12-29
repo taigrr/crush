@@ -39,3 +39,15 @@ func TestSwarmSendLocal_DoesNotUnarchiveReplica(t *testing.T) {
 	require.ErrorIs(t, err, ErrSessionNotOwned)
 	require.False(t, rows.unarchived, "replica row must not be unarchived")
 }
+
+// SW-3: a local send whose sender session cannot be found must be
+// refused instead of keeping the caller-supplied identity.
+func TestSwarmSend_UnknownSenderRefused(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	ws := insertAgentWorkspace(t, b, newBlockingCoordinator())
+
+	_, err := b.SwarmSend(t.Context(), "ghost", SwarmLookupResult{WorkspaceID: ws.ID, SessionID: "S1"},
+		proto.SwarmMessage{Text: "hi", SenderSessionID: "boss", SenderColor: "gold", SenderAnimal: "eagle"})
+	require.ErrorIs(t, err, ErrSwarmSenderUnknown)
+}
