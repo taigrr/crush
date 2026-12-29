@@ -963,3 +963,36 @@ func TestDeviceStreamResumeReplayWithinCredit(t *testing.T) {
 	s.ack(1, 4)
 	require.Equal(t, []string{"2", "3"}, received())
 }
+
+// DEV-3: once finish sent the end frame, watch sends nothing more, even
+// before closeStream cancels the stream's context.
+func TestDeviceStreamNoHeartbeatAfterEnd(t *testing.T) {
+	t.Parallel()
+	srv, c := initPhoneNode(t)
+	dev := pairPhone(t, srv, c)
+	b := srv.pairing.bridge.Load()
+	frames := make(chan streamFrame, 64)
+	s := &deviceStream{
+		b: b, id: "n_3", deviceID: dev.id, subject: "crush.client.v1." + dev.id + ".ev.n_3", cancel: func() {},
+		tune:      streamTuning{heartbeat: time.Millisecond, idle: time.Hour, tick: time.Millisecond, ring: 4},
+		lastFrame: time.Now().Add(-time.Hour), lastInterest: time.Now(),
+	}
+	s.onPublish = func(data []byte) {
+		var f streamFrame
+		require.NoError(t, json.Unmarshal(data, &f))
+		frames <- f
+	}
+	s.cond = newCond(s)
+	s.finish(&streamWriter{header: http.Header{}})
+	require.Equal(t, frameEnd, (<-frames).Type)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.watch(ctx) }()
+	select {
+	case f := <-frames:
+		t.Fatalf("frame %q sent after the end frame", f.Type)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancel()
+	<-done
+}
