@@ -770,6 +770,11 @@ definitions:
         $ref: '#/definitions/config.Attribution'
       auto_lsp:
         type: boolean
+      background_job_max_duration:
+        description: |-
+          BackgroundJobMaxDuration caps the wall-clock time of a background
+          bash job (Go duration). "0" disables the cap.
+        type: string
       context_paths:
         items:
           type: string
@@ -1417,6 +1422,11 @@ definitions:
         type: integer
       attached_clients:
         type: integer
+      background_jobs:
+        description: BackgroundJobs are the session's background shell jobs.
+        items:
+          $ref: '#/definitions/proto.BackgroundJob'
+        type: array
       color:
         description: |-
           Color and Animal are the session's swarm identity (see
@@ -1473,6 +1483,27 @@ definitions:
       file_path:
         type: string
       mime_type:
+        type: string
+    type: object
+  proto.BackgroundJob:
+    properties:
+      command:
+        type: string
+      description:
+        type: string
+      id:
+        type: string
+      pids:
+        description: PIDs are the live process group IDs the job owns.
+        items:
+          type: integer
+        type: array
+      running:
+        type: boolean
+      started_at:
+        description: StartedAt is unix seconds.
+        type: integer
+      working_dir:
         type: string
     type: object
   proto.CancelToolCallsResponse:

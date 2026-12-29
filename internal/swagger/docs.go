@@ -8013,6 +8013,10 @@ const docTemplate = `{
                 "auto_lsp": {
                     "type": "boolean"
                 },
+                "background_job_max_duration": {
+                    "description": "BackgroundJobMaxDuration caps the wall-clock time of a background\nbash job (Go duration). \"0\" disables the cap.",
+                    "type": "string"
+                },
                 "context_paths": {
                     "type": "array",
                     "items": {
@@ -8903,6 +8907,13 @@ const docTemplate = `{
                 "attached_clients": {
                     "type": "integer"
                 },
+                "background_jobs": {
+                    "description": "BackgroundJobs are the session's background shell jobs.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/proto.BackgroundJob"
+                    }
+                },
                 "color": {
                     "description": "Color and Animal are the session's swarm identity (see\n[session.Session.Color] / .Animal). Empty when the session\nhas not yet been backfilled; UI code should fall back to no\naddress label / no color square in that case.",
                     "type": "string"
@@ -8972,6 +8983,37 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "mime_type": {
+                    "type": "string"
+                }
+            }
+        },
+        "proto.BackgroundJob": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "pids": {
+                    "description": "PIDs are the live process group IDs the job owns.",
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "running": {
+                    "type": "boolean"
+                },
+                "started_at": {
+                    "description": "StartedAt is unix seconds.",
+                    "type": "integer"
+                },
+                "working_dir": {
                     "type": "string"
                 }
             }
