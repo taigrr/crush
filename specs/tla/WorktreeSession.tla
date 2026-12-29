@@ -6,12 +6,14 @@
 \* Action -> Go:
 \*   CreateCheck   worktree/service.go:185-205  GetByName + os.Stat (no lock)
 \*   CreateGitAdd  worktree/service.go:210      git worktree add (fails if dir exists)
-\*   CreateDeact   worktree/service.go:215      DeactivateSessionWorktrees
-\*   CreateInsert  worktree/service.go:233-246  CreateWorktree(is_active=1);
+\*   CreateDeact   worktree/service.go          lockActivation + Deactivate
+\*                                              SessionWorktrees (WT-1 fix)
+\*   CreateInsert  worktree/service.go          CreateWorktree(is_active=1),
+\*                                              then activeMu.Unlock;
 \*                                              UNIQUE(session,name) -> rollback rm
 \*   SwitchGet     worktree/service.go:263      Get
-\*   SwitchDeact   worktree/service.go:274      DeactivateSessionWorktrees
-\*   SwitchActivate worktree/service.go:279-289 SetWorktreeActive (UPDATE; 0 rows
+\*   SwitchDeact   worktree/service.go          lockActivation + Deactivate
+\*   SwitchActivate worktree/service.go         SetWorktreeActive, Unlock (UPDATE; 0 rows
 \*                                              is not an error) -> returns nil
 \*   DeleteGet     worktree/service.go:297      Get
 \*   DeleteDir     worktree/service.go:305      removeGitWorktree (no busy check)
@@ -32,12 +34,13 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS W, MaxTools
 Root == "root"
 
-VARIABLES row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
+VARIABLES lock, row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
           switchLost, brokenCwd, clobber
-vars == <<row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
+vars == <<lock, row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, fpc,
           switchLost, brokenCwd, clobber>>
 
 Init ==
+  /\ lock = "none"
   /\ row = [w \in W |-> FALSE] /\ active = [w \in W |-> FALSE]
   /\ dir = [w \in W |-> FALSE]
   /\ cpc = [w \in W |-> "idle"] /\ spc = [w \in W |-> "idle"]
@@ -51,30 +54,33 @@ NoAct == [w \in W |-> FALSE]
 CreateCheck(w) == cpc[w] = "idle"
   /\ (IF ~row[w] /\ ~dir[w] THEN cpc' = [cpc EXCEPT ![w] = "checked"]
                            ELSE cpc' = [cpc EXCEPT ![w] = "failed"])
-  /\ UNCHANGED <<row, active, dir, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, dir, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
 CreateGitAdd(w) == cpc[w] = "checked"
   /\ (IF dir[w] THEN cpc' = [cpc EXCEPT ![w] = "failed"] /\ UNCHANGED dir
      ELSE dir' = [dir EXCEPT ![w] = TRUE] /\ cpc' = [cpc EXCEPT ![w] = "added"])
-  /\ UNCHANGED <<row, active, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
-CreateDeact(w) == cpc[w] = "added" /\ active' = NoAct
+CreateDeact(w) == cpc[w] = "added" /\ lock = "none" /\ lock' = w
+  /\ active' = NoAct
   /\ cpc' = [cpc EXCEPT ![w] = "deact"]
   /\ UNCHANGED <<row, dir, spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
 CreateInsert(w) == cpc[w] = "deact"
   /\ (IF row[w]
        THEN dir' = [dir EXCEPT ![w] = FALSE] /\ cpc' = [cpc EXCEPT ![w] = "failed"]
-            /\ UNCHANGED <<row, active>>
+            /\ UNCHANGED <<lock, row, active>>
        ELSE row' = [row EXCEPT ![w] = TRUE] /\ active' = [active EXCEPT ![w] = TRUE]
             /\ cpc' = [cpc EXCEPT ![w] = "done"] /\ UNCHANGED dir)
+  /\ lock' = "none"
   /\ UNCHANGED <<spc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
 SwitchGet(w) == spc[w] = "idle"
   /\ spc' = [spc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
-  /\ UNCHANGED <<row, active, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
-SwitchDeact(w) == spc[w] = "got" /\ active' = NoAct
+SwitchDeact(w) == spc[w] = "got" /\ lock = "none" /\ lock' = w
+  /\ active' = NoAct
   /\ spc' = [spc EXCEPT ![w] = "deact"]
   /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, Ghosts>>
 
@@ -84,20 +90,21 @@ SwitchActivate(w) == spc[w] = "deact"
   /\ active' = [active EXCEPT ![w] = row[w]]
   /\ spc' = [spc EXCEPT ![w] = "done"]
   /\ switchLost' = (switchLost \/ ~row[w])
+  /\ lock' = "none"
   /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, brokenCwd, clobber>>
 
 DeleteGet(w) == dpc[w] = "idle"
   /\ dpc' = [dpc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
-  /\ UNCHANGED <<row, active, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
 DeleteDir(w) == dpc[w] = "got" /\ dir' = [dir EXCEPT ![w] = FALSE]
   /\ dpc' = [dpc EXCEPT ![w] = "removed"]
-  /\ UNCHANGED <<row, active, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
 DeleteRow(w) == dpc[w] = "removed"
   /\ row' = [row EXCEPT ![w] = FALSE] /\ active' = [active EXCEPT ![w] = FALSE]
   /\ dpc' = [dpc EXCEPT ![w] = "done"]
-  /\ UNCHANGED <<dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
 ActiveSet == {w \in W : active[w] /\ row[w]}
 
@@ -105,16 +112,16 @@ ToolResolve == tpc = "idle" /\ tools < MaxTools
   /\ \/ \E w \in ActiveSet : tcwd' = w
      \/ ActiveSet = {} /\ tcwd' = Root
   /\ tpc' = "exec" /\ tools' = tools + 1
-  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, fpc, Ghosts>>
+  /\ UNCHANGED <<lock, row, active, dir, cpc, spc, dpc, fpc, Ghosts>>
 
 ToolExec == tpc = "exec"
   /\ brokenCwd' = (brokenCwd \/ (tcwd # Root /\ ~dir[tcwd]))
   /\ tpc' = "idle"
-  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, tcwd, tools, fpc, switchLost, clobber>>
+  /\ UNCHANGED <<lock, row, active, dir, cpc, spc, dpc, tcwd, tools, fpc, switchLost, clobber>>
 
 ForkRestore == fpc = "idle" /\ fpc' = "done"
   /\ clobber' = (clobber \/ (tpc = "exec" /\ tcwd = Root))
-  /\ UNCHANGED <<row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, switchLost, brokenCwd>>
+  /\ UNCHANGED <<lock, row, active, dir, cpc, spc, dpc, tpc, tcwd, tools, switchLost, brokenCwd>>
 
 Next ==
   \/ \E w \in W : CreateCheck(w) \/ CreateGitAdd(w) \/ CreateDeact(w)
@@ -125,7 +132,7 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-TypeOK == tpc \in {"idle", "exec"} /\ tcwd \in W \cup {Root}
+TypeOK == lock \in W \cup {"none"} /\ tpc \in {"idle", "exec"} /\ tcwd \in W \cup {Root}
 
 \* GetActive is LIMIT 1: the design assumes one active worktree per session.
 AtMostOneActive == Cardinality(ActiveSet) <= 1

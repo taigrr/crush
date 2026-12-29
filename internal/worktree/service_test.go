@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -280,4 +281,53 @@ func TestService_GetByPath_FindsContainingWorktree(t *testing.T) {
 	// Empty path is rejected.
 	_, err = svc.GetByPath(ctx, "")
 	require.ErrorIs(t, err, ErrWorktreeNotFound)
+}
+
+// TestService_ConcurrentCreateLeavesOneActive reproduces WT-1: two Creates
+// on one session both deactivate before either inserts, so both insert an
+// active row.
+func TestService_ConcurrentCreateLeavesOneActive(t *testing.T) {
+	t.Parallel()
+	projectDir := newGitProject(t)
+	svc := newWorktreeService(t, projectDir).(*service)
+	ctx := t.Context()
+
+	contended := make(chan struct{}, 1)
+	svc.testHookActivationContended = func() { contended <- struct{}{} }
+
+	secondDone := make(chan error, 1)
+	var fired atomic.Bool
+	svc.testHookAfterDeactivate = func() {
+		if !fired.CompareAndSwap(false, true) {
+			return
+		}
+		func() {
+			go func() {
+				_, err := svc.Create(ctx, "s1", "second", "")
+				secondDone <- err
+			}()
+			// Either the second Create waits for this activation, or
+			// (without serialization) it runs to completion first.
+			select {
+			case <-contended:
+			case err := <-secondDone:
+				secondDone <- err
+			}
+		}()
+	}
+
+	_, err := svc.Create(ctx, "s1", "first", "")
+	require.NoError(t, err)
+	require.NoError(t, <-secondDone)
+
+	all, err := svc.List(ctx, "s1")
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	activeCount := 0
+	for _, wt := range all {
+		if wt.IsActive {
+			activeCount++
+		}
+	}
+	require.Equal(t, 1, activeCount, "exactly one worktree must be active")
 }

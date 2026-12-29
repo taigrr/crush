@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -120,6 +121,17 @@ type service struct {
 	worktreeDir string
 	hooks       []config.PostCreateHook
 	enabled     bool
+
+	// activeMu serializes changes to which worktree of a session is
+	// active, so concurrent Create/Switch/Delete cannot leave two
+	// active rows or activate a deleted one.
+	activeMu sync.Mutex
+
+	// Test seams. testHookActivationContended runs when an activation
+	// has to wait for another one; testHookAfterDeactivate runs inside
+	// Create's activation section between deactivate and insert.
+	testHookActivationContended func()
+	testHookAfterDeactivate     func()
 }
 
 // ServiceConfig holds configuration for the worktree service.
@@ -211,9 +223,15 @@ func (s *service) Create(ctx context.Context, sessionID string, name string, fro
 		return nil, fmt.Errorf("%w: %s", ErrWorktreeCreate, strings.TrimSpace(out))
 	}
 
-	// Deactivate other worktrees for this session.
+	// Deactivate other worktrees for this session and insert the new
+	// active row as one step, so a concurrent Create or Switch cannot
+	// interleave and leave two active worktrees.
+	s.lockActivation()
 	if err := s.queries.DeactivateSessionWorktrees(ctx, sessionID); err != nil {
 		slog.Debug("Failed to deactivate session worktrees", "error", err)
+	}
+	if s.testHookAfterDeactivate != nil {
+		s.testHookAfterDeactivate()
 	}
 
 	// Create database record.
@@ -230,7 +248,7 @@ func (s *service) Create(ctx context.Context, sessionID string, name string, fro
 		CreatedAt:      now,
 	}
 
-	if err := s.queries.CreateWorktree(ctx, db.CreateWorktreeParams{
+	err = s.queries.CreateWorktree(ctx, db.CreateWorktreeParams{
 		ID:             id,
 		SessionID:      sessionID,
 		Name:           name,
@@ -238,7 +256,9 @@ func (s *service) Create(ctx context.Context, sessionID string, name string, fro
 		BaseSnapshotID: toNullString(fromSnapshotID),
 		IsActive:       1,
 		CreatedAt:      now.UnixMilli(),
-	}); err != nil {
+	})
+	s.activeMu.Unlock()
+	if err != nil {
 		// Roll back the git worktree we just created so we don't leave
 		// an orphan on disk with no DB record.
 		s.removeGitWorktree(ctx, worktreePath)
@@ -255,6 +275,17 @@ func (s *service) Create(ctx context.Context, sessionID string, name string, fro
 	return worktree, nil
 }
 
+// lockActivation acquires activeMu, reporting contention to the test seam.
+func (s *service) lockActivation() {
+	if s.activeMu.TryLock() {
+		return
+	}
+	if s.testHookActivationContended != nil {
+		s.testHookActivationContended()
+	}
+	s.activeMu.Lock()
+}
+
 func (s *service) Switch(ctx context.Context, sessionID string, worktreeID string) error {
 	if !s.enabled {
 		return ErrWorktreesDisabled
@@ -269,6 +300,9 @@ func (s *service) Switch(ctx context.Context, sessionID string, worktreeID strin
 	if worktree.SessionID != sessionID {
 		return ErrWorktreeNotFound
 	}
+
+	s.lockActivation()
+	defer s.activeMu.Unlock()
 
 	// Deactivate all worktrees for session.
 	if err := s.queries.DeactivateSessionWorktrees(ctx, sessionID); err != nil {
