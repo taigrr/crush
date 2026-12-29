@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/taigrr/crush/internal/config"
 	"github.com/taigrr/crush/internal/message"
+	"github.com/taigrr/crush/internal/pubsub"
 	"github.com/taigrr/crush/internal/session"
 	"github.com/taigrr/crush/internal/ui/dialog"
 	"github.com/taigrr/crush/internal/workspace"
@@ -87,4 +88,34 @@ func TestLoadSession_OutOfOrderResultsKeepLastSelection(t *testing.T) {
 	m.Update(msgB)
 	m.Update(msgA)
 	require.Equal(t, "b", m.session.ID)
+}
+
+// messageEvent builds a pubsub created event for a new message.
+func messageEvent(sessionID, id string) pubsub.Event[message.Message] {
+	return pubsub.Event[message.Message]{
+		Type:    pubsub.CreatedEvent,
+		Payload: message.Message{ID: id, SessionID: sessionID, Role: message.User},
+	}
+}
+
+// TestLoadSession_EventDuringFetchDoesNotCacheStaleBundle reproduces UI-3:
+// a message event invalidates the session while its bundle fetch is in
+// flight; the stale bundle must not be cached afterwards.
+func TestLoadSession_EventDuringFetchDoesNotCacheStaleBundle(t *testing.T) {
+	t.Parallel()
+	ws := newSwitchStub()
+	m := newPreviewTestUI(t, &ws.previewStubWorkspace, "")
+	m.com.Workspace = ws
+	m.dialog = dialog.NewOverlay()
+
+	load := m.loadSession("b")
+	msg := loadMsgFrom(t, load)
+	ws.addMessage("b", message.Message{ID: "b2", SessionID: "b", Role: message.User})
+	m.Update(messageEvent("b", "b2"))
+	m.Update(msg)
+
+	cached, ok := m.bundles.get("b")
+	if ok {
+		require.Len(t, cached.Messages, 2, "cached bundle is older than the server")
+	}
 }

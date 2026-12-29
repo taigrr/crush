@@ -19,6 +19,27 @@ const bundleCacheSize = 32
 type bundleCache struct {
 	entries map[string]workspace.SessionBundle
 	order   []string
+	// gens counts invalidations per session. A fetch records the gen when
+	// it starts; a bundle fetched before a later invalidation is stale
+	// and must not be cached.
+	gens map[string]uint64
+}
+
+// gen returns the invalidation generation of id.
+func (c *bundleCache) gen(id string) uint64 {
+	return c.gens[id]
+}
+
+// fresh reports whether no invalidation of id happened since gen.
+func (c *bundleCache) fresh(id string, gen uint64) bool {
+	return c.gens[id] == gen
+}
+
+// putIfFresh caches b unless id was invalidated after gen was taken.
+func (c *bundleCache) putIfFresh(id string, b workspace.SessionBundle, gen uint64) {
+	if c.fresh(id, gen) {
+		c.put(id, b)
+	}
 }
 
 func (c *bundleCache) get(id string) (workspace.SessionBundle, bool) {
@@ -43,13 +64,21 @@ func (c *bundleCache) put(id string, b workspace.SessionBundle) {
 // invalidate drops the bundle for sessionID and any bundle that embeds it
 // as a nested agent-tool session.
 func (c *bundleCache) invalidate(sessionID string) {
-	if sessionID == "" || len(c.entries) == 0 {
+	if sessionID == "" {
+		return
+	}
+	if c.gens == nil {
+		c.gens = map[string]uint64{}
+	}
+	c.gens[sessionID]++
+	if len(c.entries) == 0 {
 		return
 	}
 	for id, b := range c.entries {
 		_, nested := b.Children[sessionID]
 		if id == sessionID || nested || (strings.Contains(sessionID, "$$") && nestedOwner(b, sessionID)) {
 			delete(c.entries, id)
+			c.gens[id]++
 		}
 	}
 	kept := c.order[:0]
@@ -77,6 +106,7 @@ func nestedOwner(b workspace.SessionBundle, sessionID string) bool {
 type bundleLoadedMsg struct {
 	id     string
 	bundle workspace.SessionBundle
+	gen    uint64
 }
 
 // prefetchBundle loads id in the background unless it is cached.
@@ -88,12 +118,13 @@ func (m *UI) prefetchBundle(id, root string) tea.Cmd {
 		return nil
 	}
 	ws := m.com.Workspace
+	gen := m.bundles.gen(id)
 	return func() tea.Msg {
 		b, err := ws.SessionBundle(context.Background(), root, id)
 		if err != nil {
 			return nil
 		}
-		return bundleLoadedMsg{id: id, bundle: b}
+		return bundleLoadedMsg{id: id, bundle: b, gen: gen}
 	}
 }
 

@@ -43,6 +43,9 @@ type loadSessionMsg struct {
 	// seq is the loadSeq of the request that produced this message.
 	// Loads run concurrently, so only the latest request may commit.
 	seq uint64
+	// bundleGen is the cache generation of the session when the fetch
+	// started, so a bundle invalidated mid-flight is not cached.
+	bundleGen uint64
 }
 
 // loadSessionRequestMsg asks Update to load a session. Cmds use it instead
@@ -117,12 +120,14 @@ func (m *UI) loadSession(sessionID string) tea.Cmd {
 		}
 		return tea.Batch(func() tea.Msg { return msg }, m.reportCurrentSession(sessionID))
 	}
+	bundleGen := m.bundles.gen(sessionID)
 	load := func() tea.Msg {
 		msg, err := m.fetchSession(sessionID)
 		if err != nil {
 			return util.ReportError(err)
 		}
 		msg.seq = seq
+		msg.bundleGen = bundleGen
 		return msg
 	}
 	return tea.Batch(load, m.reportCurrentSession(sessionID))
@@ -147,12 +152,14 @@ func (m *UI) reportCurrentSession(sessionID string) tea.Cmd {
 func (m *UI) loadSessionAndSwitchWorktree(sessionID, worktreeID string) tea.Cmd {
 	m.loadSeq++
 	seq := m.loadSeq
+	bundleGen := m.bundles.gen(sessionID)
 	return func() tea.Msg {
 		msg, err := m.fetchSession(sessionID)
 		if err != nil {
 			return util.ReportError(err)
 		}
 		msg.seq = seq
+		msg.bundleGen = bundleGen
 		return loadSessionAndSwitchWorktreeMsg{loadSessionMsg: msg, worktreeID: worktreeID}
 	}
 }
