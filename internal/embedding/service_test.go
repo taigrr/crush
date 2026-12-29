@@ -31,6 +31,14 @@ func newTestService(t *testing.T, hybrid bool) *service {
 	conn, err := db.Connect(t.Context(), db.TempDataDir(t))
 	require.NoError(t, err)
 	q := db.New(conn)
+	// Vectors may only reference existing messages, so seed the rows the
+	// tests embed against.
+	_, err = q.CreateSession(t.Context(), db.CreateSessionParams{ID: "sess", Title: "sess"})
+	require.NoError(t, err)
+	for _, msgID := range []string{"m1", "m2", "m3"} {
+		_, err := q.CreateMessage(t.Context(), db.CreateMessageParams{ID: msgID, SessionID: "sess", Role: "user", Parts: "[]"})
+		require.NoError(t, err)
+	}
 	return &service{
 		store:     newStore(q),
 		cfg:       &Config{Model: "fake", Hybrid: hybrid},
