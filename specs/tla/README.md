@@ -90,7 +90,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | ID | Spec/cfg | Invariant | Summary | Go | Confidence |
 |---|---|---|---|---|---|
 | DEV-1 | DeviceStream | UnackedResumable | ring (512) smaller than max credit (1024): unacked frames evicted, resume after loss fails | server/devicestream.go:29,57,258,410,496-511 | real (design gap); fixed in PR #164 |
-| DEV-2 | DeviceStreamReplay | ReplayWithinCredit | resume replays all buffered frames after after_seq ignoring the new credit | server/devicestream.go:472-493 | likely |
+| DEV-2 | DeviceStreamReplay | ReplayWithinCredit | resume replays all buffered frames after after_seq ignoring the new credit | server/devicestream.go:472-493 | likely; fixed in PR #175 |
 | DEV-3 | DeviceStreamEndLast | EndIsLast | watch can send a heartbeat after finish's end frame before closeStream cancels ctx | server/devicestream.go:578-602,318-321,650-659 | low |
 | UI-1 | UISessionSwitch | ShownIsLastSelected | concurrent loadSession cmds have no generation; an out-of-order loadSessionMsg leaves the UI on an older selection | ui/model/session.go:93-117, session_messages.go:46-58, update.go:177 | real (unreproduced) |
 | UI-2 | UISessionSwitchChat | ChatComplete | message event between SessionBundle snapshot and applySessionLoad is dropped (m.session not yet target), then the snapshot overwrites the chat; message missing until reload | ui/model/session.go:146-163, update.go:283-322, session_messages.go:70 | real |
