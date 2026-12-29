@@ -2,6 +2,7 @@ package pubsub
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -86,4 +87,30 @@ func TestPublishMustDeliverReleasedByUnsubscribe(t *testing.T) {
 	cancel()
 	<-published
 	require.LessOrEqual(t, b.MustDeliverDropCount(), uint64(1))
+}
+
+// TestShutdownConcurrent covers PS-3: concurrent Shutdown calls must not
+// close b.done twice.
+func TestShutdownConcurrent(t *testing.T) {
+	t.Parallel()
+
+	for range 2000 {
+		b := NewBroker[int]()
+		start := make(chan struct{})
+		panics := make(chan any, 2)
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				defer func() { panics <- recover() }()
+				<-start
+				b.Shutdown()
+			})
+		}
+		close(start)
+		wg.Wait()
+		close(panics)
+		for recovered := range panics {
+			require.Nil(t, recovered)
+		}
+	}
 }
