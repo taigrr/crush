@@ -361,23 +361,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	userMsgCreated = true
 
-	// Create snapshot of filesystem state (best-effort, don't block on failure).
+	// Snapshot the filesystem before the turn's tools can run, so the
+	// checkpoint for this message never contains the turn's own edits.
+	// Best-effort: failures are logged and the turn proceeds.
 	if a.checkpoints != nil && a.checkpoints.IsEnabled() && !a.isSubAgent {
-		snapshotParent := context.WithoutCancel(ctx)
-		wg.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					slog.Error("Panic in snapshot goroutine", "recover", r, "session_id", call.SessionID)
-				}
-			}()
-			// Detached from the request so a cancel does not abort the
-			// snapshot, but tracked on the turn's wait group and bounded.
-			snapshotCtx, cancel := context.WithTimeout(snapshotParent, 30*time.Second)
-			defer cancel()
-			if _, err := a.checkpoints.CreateSnapshot(snapshotCtx, call.SessionID, userMsg.ID, call.Prompt); err != nil {
-				slog.Debug("Failed to create snapshot", "error", err, "session_id", call.SessionID)
-			}
-		})
+		a.createPreTurnSnapshot(context.WithoutCancel(ctx), call.SessionID, userMsg.ID, call.Prompt)
 	}
 
 	// Add the session to the context.
@@ -1119,4 +1107,19 @@ func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []a
 		fields = append(fields, "message", err.Message)
 	}
 	return fields
+}
+
+// createPreTurnSnapshot synchronously snapshots the work tree for a user
+// message. It is bounded so a slow snapshot cannot stall the turn forever.
+func (a *sessionAgent) createPreTurnSnapshot(ctx context.Context, sessionID, messageID, prompt string) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("Panic creating snapshot", "recover", r, "session_id", sessionID)
+		}
+	}()
+	snapshotCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if _, err := a.checkpoints.CreateSnapshot(snapshotCtx, sessionID, messageID, prompt); err != nil {
+		slog.Debug("Failed to create snapshot", "error", err, "session_id", sessionID)
+	}
 }
