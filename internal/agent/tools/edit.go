@@ -271,7 +271,7 @@ func deleteContent(edit editContext, filePath, oldString string, replaceAll bool
 		newContent, _ = fsext.ToWindowsLineEndings(newContent)
 	}
 
-	err = checkpoint.WriteFile(filePath, []byte(newContent), 0o644)
+	err = checkpoint.WriteFileIfUnchanged(filePath, content, []byte(newContent), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}
@@ -405,7 +405,7 @@ func replaceWith(edit editContext, filePath string, call fantasy.ToolCall, apply
 		newContent, _ = fsext.ToWindowsLineEndings(newContent)
 	}
 
-	err = checkpoint.WriteFile(filePath, []byte(newContent), 0o644)
+	err = checkpoint.WriteFileIfUnchanged(filePath, content, []byte(newContent), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}

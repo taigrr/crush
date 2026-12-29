@@ -365,7 +365,7 @@ func processMultiEditExistingFile(edit editContext, params MultiEditParams, call
 	}
 
 	// Write the updated content
-	err = checkpoint.WriteFile(params.FilePath, []byte(currentContent), 0o644)
+	err = checkpoint.WriteFileIfUnchanged(params.FilePath, content, []byte(currentContent), 0o644)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to write file: %s", err)), nil
 	}
