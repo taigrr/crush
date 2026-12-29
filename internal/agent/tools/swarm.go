@@ -16,6 +16,11 @@ import (
 	"github.com/taigrr/crush/internal/swarm"
 )
 
+// ErrSwarmDeliveryUnknown reports that a swarm send gave up waiting for
+// the target node's answer. The message may or may not have landed, so
+// callers must neither report a plain failure nor resend blindly.
+var ErrSwarmDeliveryUnknown = errors.New("swarm delivery outcome unknown: the message may have been delivered")
+
 // SwarmToolName is the tool identifier exposed to the model.
 const SwarmToolName = "swarm"
 
@@ -248,6 +253,9 @@ func sendSwarmPart(ctx context.Context, be SwarmBackend, sender swarmSender, pro
 	part := buildSwarmPart(sender.id, sender.workspaceID, sender.ident, prompt, btw)
 	delivery, err := be.Send(ctx, sender.id, target, part)
 	if err != nil {
+		if errors.Is(err, ErrSwarmDeliveryUnknown) && ctx.Err() == nil {
+			return "", nil, err
+		}
 		if isContextErr(err) {
 			return "", err, nil
 		}
@@ -307,6 +315,15 @@ func runSwarmNew(ctx context.Context, be SwarmBackend, sender swarmSender, param
 	if hardErr != nil {
 		return fantasy.ToolResponse{}, hardErr
 	}
+	if errors.Is(softErr, ErrSwarmDeliveryUnknown) {
+		// The first message may already be in the new session, so keep
+		// it: archiving would hide a live conversation.
+		return fantasy.NewTextResponse(fmt.Sprintf(
+			"swarm: created %s (workspace=%s, session=%s) but %s. Do not resend; check it with the session tool (action=status) first.",
+			swarm.FormatAddress(swarm.Identity{Color: newSess.Color, Animal: newSess.Animal}, newSess.ID),
+			workspaceID, newSess.ID, softErr,
+		)), nil
+	}
 	if softErr != nil {
 		// Compensating cleanup: archive the empty session we just
 		// created so retries don't leak ghosts. Failures here are
@@ -355,6 +372,12 @@ func runSwarmDeliver(ctx context.Context, be SwarmBackend, sender swarmSender, a
 	delivery, hardErr, softErr := sendSwarmPart(ctx, be, sender, prompt, btw, target)
 	if hardErr != nil {
 		return fantasy.ToolResponse{}, hardErr
+	}
+	if errors.Is(softErr, ErrSwarmDeliveryUnknown) {
+		return fantasy.NewTextResponse(fmt.Sprintf(
+			"swarm: %s (to %s). Do not resend; check the target with the session tool (action=status) first.",
+			softErr, swarm.FormatAddress(swarm.Identity{Color: target.Color, Animal: target.Animal}, target.SessionID),
+		)), nil
 	}
 	if softErr != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("swarm: %s", softErr)), nil

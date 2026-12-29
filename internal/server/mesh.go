@@ -243,10 +243,25 @@ func (m *meshBridge) SwarmSend(ctx context.Context, target backend.SwarmLookupRe
 	if err != nil {
 		return backend.SwarmSendResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	return requestSwarmSend(ctx, swarmSendTimeout, func(ctx context.Context) (*nats.Msg, error) {
+		return m.request(ctx, subjSwarmSend+target.NodeID, target.NodeID, data)
+	})
+}
+
+const swarmSendTimeout = 30 * time.Second
+
+// requestSwarmSend runs one swarm send with a deadline. Running out of
+// time while the caller is still waiting means the owner may have
+// delivered the message without its reply arriving, so that outcome is
+// reported as [backend.ErrSwarmDeliveryUnknown] rather than a failure.
+func requestSwarmSend(ctx context.Context, timeout time.Duration, do func(context.Context) (*nats.Msg, error)) (backend.SwarmSendResult, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	msg, err := m.request(ctx, subjSwarmSend+target.NodeID, target.NodeID, data)
+	msg, err := do(reqCtx)
 	if err != nil {
+		if ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)) {
+			return backend.SwarmSendResult{}, fmt.Errorf("%w (no reply within %s: %v)", backend.ErrSwarmDeliveryUnknown, timeout, err)
+		}
 		return backend.SwarmSendResult{}, err
 	}
 	var rep swarmSendReply

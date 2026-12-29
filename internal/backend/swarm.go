@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/agent/tools"
 	"github.com/taigrr/crush/internal/home"
 	"github.com/taigrr/crush/internal/permission"
 	"github.com/taigrr/crush/internal/proto"
@@ -29,6 +30,9 @@ var (
 	ErrSwarmWorkspaceNotFound = errors.New("swarm target workspace not found")
 	ErrSwarmPathNotDir        = errors.New("swarm path does not exist or is not a directory")
 	ErrSwarmAddressInvalid    = errors.New("invalid swarm address")
+	// ErrSwarmDeliveryUnknown: a remote send timed out after it may
+	// have been delivered.
+	ErrSwarmDeliveryUnknown = tools.ErrSwarmDeliveryUnknown
 )
 
 // SwarmLookupResult describes a resolved swarm address across all
