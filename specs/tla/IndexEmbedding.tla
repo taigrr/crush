@@ -6,9 +6,10 @@
 (*   Finish(m)     message.Service Update publishes the finished message   *)
 (*                 (internal/message/message.go); delivered only if the    *)
 (*                 indexer has subscribed (pubsub has no replay).          *)
-(*   Reconcile     RunIndexer: emb.Reconcile before messages.Subscribe     *)
-(*                 (internal/historysearch/indexer.go:26-30).              *)
-(*   Subscribe     messages.Subscribe (indexer.go:30).                     *)
+(*   Subscribe     StartIndexer: messages.Subscribe, synchronously in      *)
+(*                 app.New before agents run (IDX-2 fix).                  *)
+(*   Reconcile     returned run func: emb.Reconcile, after Subscribe; events *)
+(*                 queue in the subscription meanwhile.                    *)
 (*   Recv(m)       select event (indexer.go:35-39).                        *)
 (*   Check(m)      embeddableMessage + HasVector (indexer.go:46-61).       *)
 (*   Embed(m)      emb.Embed -> store.upsert (indexer.go:62,               *)
@@ -45,10 +46,13 @@ None == "none"
 
 Init ==
     /\ exists = {} /\ finished = {} /\ vec = {} /\ created = {}
-    /\ pc = "reconcile" /\ subscribed = FALSE
+    /\ pc = "subscribe" /\ subscribed = FALSE
     /\ queue = <<>> /\ cur = None
 
+\* IDX-2 fix: app.New calls StartIndexer, which subscribes synchronously,
+\* before any agent can write messages.
 Create(m) ==
+    /\ subscribed
     /\ m \notin created
     /\ created' = created \cup {m}
     /\ exists' = exists \cup {m}
@@ -71,12 +75,12 @@ Delete(m) ==
 
 Reconcile ==
     /\ pc = "reconcile"
-    /\ pc' = "subscribe"
+    /\ pc' = "idle"
     /\ UNCHANGED <<exists, finished, vec, subscribed, queue, cur, created>>
 
 Subscribe ==
     /\ pc = "subscribe"
-    /\ subscribed' = TRUE /\ pc' = "idle"
+    /\ subscribed' = TRUE /\ pc' = "reconcile"
     /\ UNCHANGED <<exists, finished, vec, queue, cur, created>>
 
 Recv ==
