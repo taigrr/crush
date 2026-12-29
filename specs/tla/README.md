@@ -65,7 +65,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | SW-5 | SwarmQueueCancel | CancelDropsQueued | session cancel documented to drop queued prompts but calls Cancel, not ClearQueue | backend/session_control.go:68-69,135; agent/queue.go:307-316 | real (doc/code mismatch) |
 | LSP-1 | LifecycleLSP_AtMostOneLive | AtMostOneLive, NoLeakedClient | concurrent startServer: check sees new client as Stopped before state=Starting; two servers, one leaked | lsp/manager.go:193-233 | real |
 | LSP-2 | LifecycleLSP_MapClientAlive | MapClientAlive | lsp_restart during WaitForServerReady; startServer sets Ready on closed client; InitFail Del deletes others' client | lsp/manager.go:241,249; lsp/client.go:220-240 | likely |
-| MCP-1 | LifecycleMCP | NoLeakedSession | initClient sessions.Set overwrites live session without Close, no renewLock | agent/tools/mcp/init.go:299-358,499-503 | reproduced; fixed in PR #MCP1 |
+| MCP-1 | LifecycleMCP | NoLeakedSession | initClient sessions.Set overwrites live session without Close, no renewLock | agent/tools/mcp/init.go:299-358,499-503 | reproduced; fixed in PR #171 |
 | HOOK-1 | LifecycleHooksFailOpen | TimedOutDenyBlocks | timed-out deny hook fails open | hooks/runner.go:225-248 | intended (document) |
 | SCH-1 | ScheduleFire | NoLostFire | failed fire still Runs++ and advances NextRun; wake-up silently lost, counts toward max_runs | schedule/schedule.go:488-504; backend/schedule.go:161-179 | real |
 | SCH-2 | ScheduleFireCrash | FireAtMostOncePerSlot, MaxRunsRespected | fire before persist; crash re-fires same slot, can exceed max_runs | schedule/schedule.go:424,487-504 | likely |
