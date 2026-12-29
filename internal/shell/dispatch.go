@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/taigrr/crush/internal/filepathext"
 	"mvdan.cc/sh/v3/expand"
@@ -212,29 +211,7 @@ func dispatchShebang(ctx context.Context, scriptPath string, probe []byte, args 
 		return err
 	}
 
-	// Set up cancellation handler to kill the process group.
-	stopCancel := context.AfterFunc(ctx, func() {
-		if killTimeout <= 0 {
-			_ = killCmd(cmd)
-			return
-		}
-		_ = interruptCmd(cmd)
-		time.Sleep(killTimeout)
-		_ = killCmd(cmd)
-	})
-	defer stopCancel()
-
-	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			code := exitErr.ExitCode()
-			if code < 0 {
-				code = 1
-			}
-			return interp.ExitStatus(uint8(code))
-		}
-		return err
-	}
-	return nil
+	return waitGroup(ctx, cmd, strings.Join(cmdArgs, " "))
 }
 
 // resolveInterpreter tries the literal shebang path first, then falls back

@@ -752,6 +752,21 @@ func (app *App) Shutdown() {
 		}
 	}
 
+	// Collect this workspace's sessions before the DB is released below.
+	// Only their background jobs are killed: the shell manager is
+	// process-wide and other workspaces keep running. The backend kills
+	// the rest on server shutdown.
+	var sessionIDs []string
+	if app.Sessions != nil {
+		sessions, err := app.Sessions.List(shutdownCtx)
+		if err != nil {
+			slog.Error("Failed to list sessions to stop background jobs", "error", err)
+		}
+		for _, sess := range sessions {
+			sessionIDs = append(sessionIDs, sess.ID)
+		}
+	}
+
 	// Now run remaining cleanup tasks in parallel.
 	var wg sync.WaitGroup
 
@@ -761,7 +776,7 @@ func (app *App) Shutdown() {
 
 	// Kill all background shells.
 	wg.Go(func() {
-		shell.GetBackgroundShellManager().KillAll(shutdownCtx)
+		shell.GetBackgroundShellManager().KillSessions(shutdownCtx, sessionIDs)
 	})
 
 	// Shutdown all LSP clients.

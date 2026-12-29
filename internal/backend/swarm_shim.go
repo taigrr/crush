@@ -301,19 +301,20 @@ func (s *swarmShim) ListSessions(ctx context.Context, stopReason string, busyOnl
 
 func toToolSessionStatus(info SessionStatusInfo) tools.SessionStatus {
 	st := tools.SessionStatus{
-		SessionID:     info.SessionID,
-		Address:       info.Address,
-		Title:         info.Title,
-		WorkspaceID:   info.WorkspaceID,
-		WorkspaceRoot: info.WorkspaceRoot,
-		NodeID:        info.NodeID,
-		NodeName:      info.NodeName,
-		Busy:          info.Busy,
-		QueuedPrompts: info.QueuedPrompts,
-		LastActivity:  unixTime(info.LastActivity),
-		Archived:      info.Archived,
-		StopReason:    info.StopReason,
-		Canceled:      info.Canceled,
+		SessionID:      info.SessionID,
+		Address:        info.Address,
+		Title:          info.Title,
+		WorkspaceID:    info.WorkspaceID,
+		WorkspaceRoot:  info.WorkspaceRoot,
+		NodeID:         info.NodeID,
+		NodeName:       info.NodeName,
+		Busy:           info.Busy,
+		QueuedPrompts:  info.QueuedPrompts,
+		LastActivity:   unixTime(info.LastActivity),
+		Archived:       info.Archived,
+		StopReason:     info.StopReason,
+		Canceled:       info.Canceled,
+		BackgroundJobs: info.BackgroundJobs,
 	}
 	for _, t := range info.RunningTools {
 		st.RunningTools = append(st.RunningTools, tools.SessionRunningTool{Name: t.Name, StartedAt: time.UnixMilli(t.StartedAt)})
