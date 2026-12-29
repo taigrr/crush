@@ -119,3 +119,55 @@ func TestLoadSession_EventDuringFetchDoesNotCacheStaleBundle(t *testing.T) {
 		require.Len(t, cached.Messages, 2, "cached bundle is older than the server")
 	}
 }
+
+// TestLoadSession_EventDuringFetchIsNotLost reproduces UI-2: a message
+// event for the target session arrives while its bundle is in flight (so
+// it is not appended: m.session is still the old session); after the
+// stale snapshot is applied the chat must still end up with the message.
+func TestLoadSession_EventDuringFetchIsNotLost(t *testing.T) {
+	t.Parallel()
+	ws := newSwitchStub()
+	m := newPreviewTestUI(t, &ws.previewStubWorkspace, "")
+	m.com.Workspace = ws
+	m.dialog = dialog.NewOverlay()
+
+	m.Update(loadMsgFrom(t, m.loadSession("a")))
+	require.Equal(t, "a", m.session.ID)
+
+	msg := loadMsgFrom(t, m.loadSession("b"))
+	ws.addMessage("b", message.Message{ID: "b2", SessionID: "b", Role: message.User})
+	m.Update(messageEvent("b", "b2"))
+	_, cmd := m.Update(msg)
+
+	// Run follow-up loads the apply asked for, as the runtime would.
+	for range 3 {
+		if m.chat.MessageItem("b2") != nil {
+			break
+		}
+		next := findLoadMsg(cmd)
+		if next == nil {
+			break
+		}
+		_, cmd = m.Update(*next)
+	}
+	require.NotNil(t, m.chat.MessageItem("b2"), "message persisted during the switch is missing")
+}
+
+// findLoadMsg runs cmd (recursing into batches and sequences) and returns
+// the first loadSessionMsg it yields.
+func findLoadMsg(cmd tea.Cmd) *loadSessionMsg {
+	if cmd == nil {
+		return nil
+	}
+	switch msg := cmd().(type) {
+	case loadSessionMsg:
+		return &msg
+	case tea.BatchMsg:
+		for _, c := range msg {
+			if found := findLoadMsg(c); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}

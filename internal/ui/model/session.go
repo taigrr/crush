@@ -117,6 +117,7 @@ func (m *UI) loadSession(sessionID string) tea.Cmd {
 			children:  b.Children,
 			yolo:      yolo,
 			seq:       seq,
+			bundleGen: m.bundles.gen(sessionID),
 		}
 		return tea.Batch(func() tea.Msg { return msg }, m.reportCurrentSession(sessionID))
 	}

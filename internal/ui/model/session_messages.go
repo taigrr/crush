@@ -92,6 +92,12 @@ func (m *UI) applySessionLoad(msg loadSessionMsg, expandPills bool) ([]tea.Cmd, 
 	m.historyReset()
 	cmds = append(cmds, m.loadPromptHistory())
 	m.updateLayoutAndSize()
+	// Events for this session that arrived while the snapshot was in
+	// flight were not appended (m.session was still the previous session)
+	// and are missing from it, so load again to pick them up.
+	if !m.bundles.fresh(m.session.ID, msg.bundleGen) {
+		cmds = append(cmds, m.loadSession(m.session.ID))
+	}
 	return cmds, true
 }
 
