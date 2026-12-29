@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/taigrr/crush/internal/checkpoint"
 	"github.com/taigrr/crush/internal/diff"
 	"github.com/taigrr/crush/internal/filepathext"
 	"github.com/taigrr/crush/internal/filetracker"
@@ -136,7 +137,7 @@ func NewWriteTool(
 				return resp, nil
 			}
 
-			err = os.WriteFile(filePath, []byte(params.Content), 0o644)
+			err = checkpoint.WriteFile(filePath, []byte(params.Content), 0o644)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error writing file: %s", err)), nil
 			}

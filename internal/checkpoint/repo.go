@@ -205,6 +205,8 @@ func (r *Repo) CreateSnapshotCtx(ctx context.Context, description string) (strin
 
 	r.snapshotMu.Lock()
 	defer r.snapshotMu.Unlock()
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
 	if r.loadIgnorer != nil {
 		r.ignorer = r.loadIgnorer()
 		r.loadIgnorer = nil
@@ -468,6 +470,9 @@ func (r *Repo) buildTree(ctx context.Context, dir string, relPath string) (plumb
 
 			isSymlink := info.Mode()&fs.ModeSymlink != 0
 			blobHash, err := r.addBlob(entryPath, isSymlink)
+			if afterBlobHook != nil {
+				afterBlobHook(entryRelPath)
+			}
 			if err != nil {
 				return plumbing.ZeroHash, err
 			}
