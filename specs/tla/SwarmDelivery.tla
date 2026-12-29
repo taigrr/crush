@@ -97,8 +97,9 @@ LocalSend ==
   /\ tool = "unarched"
   /\ IF owner = "A"
        THEN /\ delivered' = delivered + 1 /\ tool' = "done"
-            \* lookupSenderIdentity may miss; caller fields are then kept.
-            /\ \E s \in {"trusted", "caller"} : senderStamp' = senderStamp \cup {s}
+            \* SW-3 fix: SwarmSend stamps the trusted identity up front and
+            \* refuses the send when the sender lookup misses.
+            /\ senderStamp' = senderStamp \cup {"trusted"}
        ELSE /\ tool' = "failed" /\ UNCHANGED <<delivered, senderStamp>>
   /\ UNCHANGED <<owner, arch, tgt, attempts, net, replies, replicaWrite, phase>>
 
