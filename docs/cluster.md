@@ -268,6 +268,12 @@ garbage-collect the `.crush/git` snapshot repository first.
   never overwrites a session it owns. Identical rows are skipped, and
   replicated writes are removed from the receiver's `_changelog`, so
   applying a peer's rows never announces a local change.
+- Session rows only move forward: a row older (`updated_at`) than the
+  local copy is skipped, and a row that changes the owner must be
+  strictly newer. Moves bump `updated_at` on import and on claim, so a
+  batch the old owner served before a move cannot take a replica back.
+  With clock skew between nodes larger than a move, replicas keep the
+  old owner's (read-only) copy until the new owner writes past it.
 - Drift healing is diff based: every 10 minutes a replica compares
   per-session digests (`/v1/replication/digest`) with the owner and
   re-fetches only the sessions that differ (`/v1/replication/repair`).

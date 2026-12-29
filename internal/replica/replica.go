@@ -325,6 +325,20 @@ func Apply(ctx context.Context, db *sql.DB, peer string, batch Batch) (Stats, er
 						st.Skipped++
 						continue
 					}
+					// Session rows only move forward: a batch served before a
+					// newer one (an in-flight pull racing a move's import, or
+					// a stale batch from a previous owner) must not roll the
+					// row or its owner back.
+					cur, _ := owner(id)
+					stale, err := staleSessionRow(ctx, stmts, id, c.Row["updated_at"], cur != "" && cur != peer)
+					if err != nil {
+						return st, err
+					}
+					if stale {
+						slog.Debug("Replica skipped stale session row", "session", id, "peer", peer)
+						st.Skipped++
+						continue
+					}
 					if cur, exists := owner(id); exists && cur != peer {
 						if cur == "" {
 							// We own it; never let a peer overwrite it.
@@ -375,6 +389,32 @@ func Apply(ctx context.Context, db *sql.DB, peer string, batch Batch) (Stats, er
 		}
 	}
 	return st, tx.Commit()
+}
+
+// staleSessionRow reports whether a replicated session row is older than
+// the local copy. A row that changes the owner must be strictly newer:
+// handoffs bump updated_at, so a tie means the row predates the move.
+func staleSessionRow(ctx context.Context, stmts *stmtCache, id string, incoming transfer.Value, ownerChange bool) (bool, error) {
+	v, err := transfer.DecodeValue(incoming)
+	if err != nil {
+		return false, err
+	}
+	in, ok := v.(int64)
+	if !ok {
+		return false, nil
+	}
+	var local sql.NullInt64
+	err = stmts.queryRow(ctx, `SELECT updated_at FROM sessions WHERE id = ?`, id).Scan(&local)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !local.Valid {
+		return false, nil
+	}
+	return in < local.Int64 || (ownerChange && in == local.Int64), nil
 }
 
 func deleteIfPeerOwned(ctx context.Context, tx *sql.Tx, c Change, peer string, owner func(string) (string, bool)) (bool, error) {
