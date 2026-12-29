@@ -97,8 +97,15 @@ HaltImpliesDeny == halt => agg = "deny"
 DedupUnique == \A i, j \in Idx : i # j => Deduped[i] # Deduped[j]
 \* Timed-out hooks never hang the tool call.
 Terminates == <>aggDone
-\* Documented fail-open: a hook that would deny but times out does not deny.
-\* (Expected to FAIL; kept to surface the fail-open semantics.)
+\* HOOK-1: intended fail-open, documented in docs/hooks/README.md (Timeouts)
+\* and the crush-hooks skill. TimedOutDenyBlocks states the opposite and is
+\* violated by design; LifecycleHooksFailOpen.cfg checks FailOpen instead.
+\* A hook "answered" if its result is what its shell intended (it beat the
+\* timeout). Only answered hooks can deny; timed-out ones count as none.
+Answered(h) == res[h] = intended[h]
+FailOpen == aggDone =>
+  /\ (agg = "deny" <=> \E h \in Idx : Answered(h) /\ Dec(intended[h]) = "deny")
+  /\ \A h \in Idx : ~Answered(h) => Dec(res[h]) = "none"
 TimedOutDenyBlocks == aggDone =>
   ((\E h \in Idx : Dec(intended[h]) = "deny") => agg = "deny")
 ====

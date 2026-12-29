@@ -198,7 +198,10 @@ preserved.
 
 ## Debugging
 
-- Timeouts kill the hook silently and the tool call proceeds. Bump `timeout` if needed.
+- Hooks fail open: a hook that times out is killed silently and counts as
+  "no opinion", even if it would have denied (`exit 2`) or halted. The tool
+  call proceeds. Keep deny hooks fast, or bump `timeout`; never rely on a
+  hook that can time out as a security gate.
 - Non-zero exit codes other than 2/49 are logged but don't block — check Crush logs.
 - Use `echo "debug info" >&2` for logging without corrupting stdout JSON.
 - `matcher` is a regex against the tool name. Use `^bash$` (not `bash`) if you

@@ -398,6 +398,12 @@ When multiple hooks match the same tool call:
 
 ### Timeouts
 
+**Hooks fail open.** A hook that times out has no say in the decision,
+even if it would have blocked: a slow `exit 2` or `"decision": "deny"` is
+dropped and the tool call proceeds (other hooks still count). Do not rely
+on a hook that can time out as a security boundary; keep deny hooks fast
+or raise their `timeout`.
+
 If a hook exceeds its timeout, Crush cancels its context and treats the
 result as a non-blocking error so the tool call proceeds. The default
 timeout is 30 seconds. Shebang-dispatched subprocesses are killed through
