@@ -73,6 +73,12 @@ type ConfigStore struct {
 
 	mu       sync.Mutex // serialises config file writes
 	reloadMu sync.Mutex // serialises ReloadFromDisk calls
+
+	// refreshMu holds one *sync.Mutex per provider ID so in-process
+	// refreshes of the same token run one at a time. A rotating provider
+	// revokes a refresh token once used, so a second concurrent exchange
+	// would fail.
+	refreshMu sync.Map
 }
 
 // Config returns the pure-data config struct (read-only after load).
@@ -455,6 +461,20 @@ func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, provid
 
 	if providerConfig.OAuthToken == nil {
 		return fmt.Errorf("provider %s does not have an OAuth token", providerID)
+	}
+
+	mu, _ := s.refreshMu.LoadOrStore(providerID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+
+	// Another refresh in this process may have finished while we waited.
+	started := providerConfig.OAuthToken
+	providerConfig, exists = s.Config().Providers.Get(providerID)
+	if !exists || providerConfig.OAuthToken == nil {
+		return fmt.Errorf("provider %s no longer has an OAuth token", providerID)
+	}
+	if !sameToken(started, providerConfig.OAuthToken) {
+		return nil
 	}
 
 	onDisk, done, err := s.precheckRefresh(scope, providerID, &providerConfig)

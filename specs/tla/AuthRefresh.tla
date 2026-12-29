@@ -3,10 +3,13 @@
 (* OAuth token refresh racing other refreshes and config reload.          *)
 (*                                                                         *)
 (* Action -> Go code:                                                      *)
-(*   Start(p)     coordinator.refreshTokenIfExpired / retryAfterUnauthorized*)
+(*   Enter(p)     coordinator.refreshTokenIfExpired / retryAfterUnauthorized*)
 (*                -> ConfigStore.RefreshOAuthToken reads providerConfig    *)
 (*                from Config() (agent/coordinator.go:2067-2105,           *)
-(*                config/store.go:450-455)                                 *)
+(*                config/store.go:450-460)                                 *)
+(*   Start(p)     take the per-provider refreshMu; return ok if another    *)
+(*                refresh changed the in-memory token meanwhile (AUTH-1    *)
+(*                fix, config/store.go:466-478)                            *)
 (*   Pre(p)       precheckRefresh under lockConfig (s.mu + flock):         *)
 (*                adopt unexpired saved token, or take expired saved one   *)
 (*                as the exchange input (config/store.go:491-512)          *)
@@ -37,9 +40,9 @@
 EXTENDS Integers
 CONSTANTS Procs, EnableReload
 
-VARIABLES disk, mem, server, pc, snap, onDisk, res, rpc, rread, rold
+VARIABLES disk, mem, server, pc, snap, onDisk, res, rpc, rread, rold, entry, held
 
-vars == <<disk, mem, server, pc, snap, onDisk, res, rpc, rread, rold>>
+vars == <<disk, mem, server, pc, snap, onDisk, res, rpc, rread, rold, entry, held>>
 
 Expired(t) == t = 0
 
@@ -48,30 +51,40 @@ Init == disk = 0 /\ mem = 0 /\ server = 0
      /\ onDisk = [p \in Procs |-> FALSE] /\ res = [p \in Procs |-> -1]
      /\ rpc = (IF EnableReload THEN "idle" ELSE "done")
      /\ rread = 0 /\ rold = 0
+     /\ entry = [p \in Procs |-> 0] /\ held = FALSE
 
 R == <<rpc, rread, rold>>
 
-Start(p) == pc[p] = "idle" /\ pc' = [pc EXCEPT ![p] = "pre"]
-         /\ snap' = [snap EXCEPT ![p] = mem]
-         /\ UNCHANGED <<disk, mem, server, onDisk, res>> /\ UNCHANGED R
+L == <<entry, held>>
+
+Enter(p) == pc[p] = "idle" /\ pc' = [pc EXCEPT ![p] = "wait"]
+         /\ entry' = [entry EXCEPT ![p] = mem]
+         /\ UNCHANGED <<disk, mem, server, snap, onDisk, res, held>> /\ UNCHANGED R
+
+Start(p) == pc[p] = "wait" /\ ~held /\
+   (IF mem # entry[p] THEN
+        pc' = [pc EXCEPT ![p] = "ok"] /\ UNCHANGED <<snap, held>>
+   ELSE /\ pc' = [pc EXCEPT ![p] = "pre"] /\ held' = TRUE
+        /\ snap' = [snap EXCEPT ![p] = mem])
+   /\ UNCHANGED <<disk, mem, server, onDisk, res, entry>> /\ UNCHANGED R
 
 Pre(p) == pc[p] = "pre" /\
    (IF disk = snap[p] THEN
         /\ onDisk' = [onDisk EXCEPT ![p] = TRUE]
-        /\ pc' = [pc EXCEPT ![p] = "exch"] /\ UNCHANGED <<mem, snap>>
+        /\ pc' = [pc EXCEPT ![p] = "exch"] /\ UNCHANGED <<mem, snap, held>>
    ELSE IF ~Expired(disk) THEN
         /\ mem' = disk /\ pc' = [pc EXCEPT ![p] = "ok"]
-        /\ UNCHANGED <<onDisk, snap>>
+        /\ UNCHANGED <<onDisk, snap>> /\ held' = FALSE
    ELSE /\ snap' = [snap EXCEPT ![p] = disk]
         /\ onDisk' = [onDisk EXCEPT ![p] = TRUE]
-        /\ pc' = [pc EXCEPT ![p] = "exch"] /\ UNCHANGED mem)
-   /\ UNCHANGED <<disk, server, res>> /\ UNCHANGED R
+        /\ pc' = [pc EXCEPT ![p] = "exch"] /\ UNCHANGED <<mem, held>>)
+   /\ UNCHANGED <<disk, server, res, entry>> /\ UNCHANGED R
 
 Exch(p) == pc[p] = "exch" /\ pc' = [pc EXCEPT ![p] = "fin"]
    /\ (IF snap[p] = server
         THEN server' = server + 1 /\ res' = [res EXCEPT ![p] = server + 1]
         ELSE UNCHANGED server /\ res' = [res EXCEPT ![p] = -1])
-   /\ UNCHANGED <<disk, mem, snap, onDisk>> /\ UNCHANGED R
+   /\ UNCHANGED <<disk, mem, snap, onDisk>> /\ UNCHANGED R /\ UNCHANGED L
 
 Finish(p) == pc[p] = "fin" /\
    (IF disk # snap[p] /\ ~Expired(disk) THEN
@@ -81,18 +94,19 @@ Finish(p) == pc[p] = "fin" /\
    ELSE /\ disk' = res[p] /\ pc' = [pc EXCEPT ![p] = "ok"]
         \* applyToken, then autoReload re-reads disk unless reload running
         /\ mem' = res[p])
-   /\ UNCHANGED <<server, snap, onDisk, res>> /\ UNCHANGED R
+   /\ held' = FALSE
+   /\ UNCHANGED <<server, snap, onDisk, res, entry>> /\ UNCHANGED R
 
 RRead == rpc = "idle" /\ rpc' = "read" /\ rread' = disk
-      /\ UNCHANGED <<disk, mem, server, pc, snap, onDisk, res, rold>>
+      /\ UNCHANGED <<disk, mem, server, pc, snap, onDisk, res, rold>> /\ UNCHANGED L
 RStore == rpc = "read" /\ rpc' = "stored" /\ rold' = mem /\ mem' = rread
-      /\ UNCHANGED <<disk, server, pc, snap, onDisk, res, rread>>
+      /\ UNCHANGED <<disk, server, pc, snap, onDisk, res, rread>> /\ UNCHANGED L
 RDone == rpc = "stored" /\ rpc' = "done"
-      /\ UNCHANGED <<disk, mem, server, pc, snap, onDisk, res, rread, rold>>
+      /\ UNCHANGED <<disk, mem, server, pc, snap, onDisk, res, rread, rold>> /\ UNCHANGED L
 RRollback == rpc = "stored" /\ rpc' = "done" /\ mem' = rold
-      /\ UNCHANGED <<disk, server, pc, snap, onDisk, res, rread, rold>>
+      /\ UNCHANGED <<disk, server, pc, snap, onDisk, res, rread, rold>> /\ UNCHANGED L
 
-Next == (\E p \in Procs : Start(p) \/ Pre(p) \/ Exch(p) \/ Finish(p))
+Next == (\E p \in Procs : Enter(p) \/ Start(p) \/ Pre(p) \/ Exch(p) \/ Finish(p))
      \/ RRead \/ RStore \/ RDone \/ RRollback
 
 Spec == Init /\ [][Next]_vars
