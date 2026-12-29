@@ -36,7 +36,8 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Subs, Cap, NONE,
-          OrderedFanIn  \* TRUE: fix for PS-1, one goroutine for fm+fr
+          OrderedFanIn, \* TRUE: fix for PS-1, one goroutine for fm+fr
+          NoTimeout     \* TRUE: fix for PS-2, MustDeliverNoTimeout
 
 Fans == {"fm", "fr"}
 Mode == [f \in Fans |-> IF f = "fm" THEN "lossy" ELSE "must"]
@@ -50,6 +51,8 @@ vars == <<done, writer, readers, subs, open, buf, recv, sctx, cpc,
           panic, lostTimeout, lostOther>>
 
 LockFree == writer = NONE /\ readers = {}
+
+Live(s) == cpc[s] = "active" /\ ~sctx[s]
 
 Init ==
   /\ done = FALSE /\ writer = NONE /\ readers = {}
@@ -182,8 +185,11 @@ FBlockSend(f) ==
   /\ UNCHANGED <<readers, up, fev, blk, panic, lostTimeout, lostOther>>
   /\ UNCHANGED FUnch
 
+\* With NoTimeout the timer is disabled; the send instead gives up when the
+\* blocked subscriber leaves (broker.go sendMustDeliver, case <-gone).
 FTimeout(f) ==
   /\ fpc[f] = "block"
+  /\ NoTimeout => ~Live(blk[f])
   /\ lostTimeout' = [lostTimeout EXCEPT ![blk[f]] = @ \cup {fev[f]}]
   /\ targets' = [targets EXCEPT ![f] = @ \ {blk[f]}]
   /\ fpc' = [fpc EXCEPT ![f] = "send"]
@@ -258,12 +264,14 @@ TypeOK == /\ subs \subseteq Subs /\ readers \subseteq Fans
 \* No send on / close of a closed channel.
 NoPanic == ~panic
 
-Live(s) == cpc[s] = "active" /\ ~sctx[s]
-
 \* app.go:605-611 claims RunComplete is not lost by the fan-in for clients
 \* that keep reading.
+\* Once the app shuts down (appCtx) a ctx-aborted fan-out may skip live
+\* subscribers; the Go code counts those drops. Any loss before shutdown is
+\* still caught because the invariant is checked in every earlier state.
 MustDeliverRunComplete ==
-  \A s \in Subs : Live(s) => "rc" \notin (lostTimeout[s] \cup lostOther[s])
+  \A s \in Subs : (Live(s) /\ ~appCtx) =>
+    "rc" \notin (lostTimeout[s] \cup lostOther[s])
 
 Pos(seq, e) == CHOOSE i \in 1..Len(seq) : seq[i] = e
 InSeq(seq, e) == \E i \in 1..Len(seq) : seq[i] = e
