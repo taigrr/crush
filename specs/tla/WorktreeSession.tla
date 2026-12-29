@@ -16,8 +16,12 @@
 \*   SwitchActivate worktree/service.go         SetWorktreeActive, Unlock (UPDATE; 0 rows
 \*                                              is not an error) -> returns nil
 \*   DeleteGet     worktree/service.go:297      Get
-\*   DeleteDir     worktree/service.go:305      removeGitWorktree (no busy check)
 \*   DeleteRow     worktree/service.go          DeleteWorktree under activeMu
+\*                                              (row first since WT-2 fix)
+\*   DeleteDir     worktree/service.go          removeGitWorktree
+\*   Residual WT-2 window: a turn admitted after DeleteGet's busy check
+\*   whose tool resolves the worktree before DeleteRow and runs after
+\*   DeleteDir. WorktreeSessionCwd.cfg still finds it.
 \*   ToolResolve   agent/coordinator.go:491-497 workingDir: GetActive (LIMIT 1,
 \*                                              any active row) else root
 \*   ToolExec      tool runs in the resolved cwd
@@ -95,17 +99,21 @@ SwitchActivate(w) == spc[w] = "deact"
   /\ lock' = "none"
   /\ UNCHANGED <<row, dir, cpc, dpc, tpc, tcwd, tools, fpc, brokenCwd, clobber>>
 
+\* WT-2 fix: backend/worktree.go DeleteWorktree refuses the active worktree
+\* of a session with a running turn (tpc # "idle" or more tools to come).
+TurnRunning == tpc = "exec" \/ (tools > 0 /\ tools < MaxTools)
 DeleteGet(w) == dpc[w] = "idle"
-  /\ dpc' = [dpc EXCEPT ![w] = IF row[w] THEN "got" ELSE "failed"]
+  /\ dpc' = [dpc EXCEPT ![w] = IF row[w] /\ ~(active[w] /\ TurnRunning)
+                                THEN "got" ELSE "failed"]
   /\ UNCHANGED <<lock, row, active, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
-DeleteDir(w) == dpc[w] = "got" /\ dir' = [dir EXCEPT ![w] = FALSE]
-  /\ dpc' = [dpc EXCEPT ![w] = "removed"]
+DeleteDir(w) == dpc[w] = "removed" /\ dir' = [dir EXCEPT ![w] = FALSE]
+  /\ dpc' = [dpc EXCEPT ![w] = "done"]
   /\ UNCHANGED <<lock, row, active, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
-DeleteRow(w) == dpc[w] = "removed" /\ lock = "none"
+DeleteRow(w) == dpc[w] = "got" /\ lock = "none"
   /\ row' = [row EXCEPT ![w] = FALSE] /\ active' = [active EXCEPT ![w] = FALSE]
-  /\ dpc' = [dpc EXCEPT ![w] = "done"]
+  /\ dpc' = [dpc EXCEPT ![w] = "removed"]
   /\ UNCHANGED <<lock, dir, cpc, spc, tpc, tcwd, tools, fpc, Ghosts>>
 
 ActiveSet == {w \in W : active[w] /\ row[w]}

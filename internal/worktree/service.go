@@ -346,12 +346,9 @@ func (s *service) Delete(ctx context.Context, worktreeID string) error {
 		return err
 	}
 
-	// Remove the linked git worktree (deletes the directory and the
-	// repo's admin entry). Falls back to a plain directory removal if
-	// git can't manage it (e.g. a legacy copy-based worktree).
-	s.removeGitWorktree(ctx, worktree.Path)
-
-	// Delete database record. Holding activeMu keeps the delete from
+	// Delete the database record first so tools that resolve their cwd
+	// from the active worktree fall back to the project root before the
+	// directory disappears. Holding activeMu keeps the delete from
 	// landing inside a Switch's check-and-activate section.
 	s.lockActivation()
 	err = s.queries.DeleteWorktree(ctx, worktreeID)
@@ -359,6 +356,11 @@ func (s *service) Delete(ctx context.Context, worktreeID string) error {
 	if err != nil {
 		return fmt.Errorf("delete worktree record: %w", err)
 	}
+
+	// Remove the linked git worktree (deletes the directory and the
+	// repo's admin entry). Falls back to a plain directory removal if
+	// git can't manage it (e.g. a legacy copy-based worktree).
+	s.removeGitWorktree(ctx, worktree.Path)
 
 	s.Publish(pubsub.DeletedEvent, *worktree)
 
