@@ -20,6 +20,23 @@ func (a *sessionAgent) setStopReason(ctx context.Context, sessionID string, reas
 	}
 }
 
+// finishStopReason records how a turn ended unless another turn already
+// owns the session. A turn that handed off (released its active slot,
+// released == true) can return after a different turn became active, for
+// example when the prompt it dequeued had to queue behind a turn admitted
+// in between; writing then would replace that turn's running. The check
+// and the write share the dispatch lock, which every admission takes
+// before it writes running, so a turn admitted later always writes after.
+func (a *sessionAgent) finishStopReason(ctx context.Context, sessionID string, reason session.StopReason, released bool) {
+	mu := a.sessionMu(sessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	if released && a.isSessionActive(sessionID) {
+		return
+	}
+	a.setStopReason(ctx, sessionID, reason)
+}
+
 // turnStopReason classifies a finished turn. A canceled parent context
 // means the server is shutting down underneath the turn, which is
 // recorded as interrupted rather than as a user cancel.
