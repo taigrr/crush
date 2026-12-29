@@ -72,7 +72,9 @@ func TestGossipRepairsMissedApproveThroughThirdMember(t *testing.T) {
 
 	require.NoError(t, b.Start(bAddr))
 	require.Eventually(t, func() bool { return hasMember(t, b, c.Identity().ID) }, 10*time.Second, 20*time.Millisecond)
-	require.True(t, b.GossipSynced())
+	// Endpoint re-advertisement can deliver C's row before B's own gossip
+	// round completes, so wait for the round rather than assuming order.
+	require.Eventually(t, b.GossipSynced, 10*time.Second, 20*time.Millisecond)
 
 	st := mustSnapshot(t, b)
 	got, _ := st.Member(c.Identity().ID)

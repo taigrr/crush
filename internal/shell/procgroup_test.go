@@ -154,6 +154,12 @@ func TestReapOrphanGroups(t *testing.T) {
 	pids := readTreePIDs(t, dir)
 	killAfterTest(t, &pids)
 	t.Cleanup(func() { bg.cancel() })
+	// A child can write its PID file before the interpreter records its
+	// group, so wait for all three top-level groups to be persisted.
+	require.Eventually(t, func() bool {
+		list, err := readGroupState(state)
+		return err == nil && len(list) >= 3
+	}, 10*time.Second, 20*time.Millisecond)
 
 	// A recycled PID must not be killed: record a live, unrelated
 	// process with the wrong start time.
