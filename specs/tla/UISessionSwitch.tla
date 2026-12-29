@@ -71,11 +71,15 @@ Fetch(f) ==
        {[id |-> f.id, s |-> f.s, snap |-> cnt[f.s], put |-> TRUE]}
   /\ UNCHANGED <<cnt, shown, chat, cache, lastSel, nsel, events>>
 
+\* loadSessionMsg carries seq; results of superseded loads are dropped
+\* (UI-1 fix, session_messages.go handleLoadSession).
 Apply(r) ==
   /\ results' = results \ {r}
-  /\ shown' = r.s
-  /\ chat' = 1..r.snap
-  /\ cache' = IF r.put THEN [cache EXCEPT ![r.s] = r.snap] ELSE cache
+  /\ IF r.id = nsel - 1
+       THEN /\ shown' = r.s
+            /\ chat' = 1..r.snap
+            /\ cache' = IF r.put THEN [cache EXCEPT ![r.s] = r.snap] ELSE cache
+       ELSE UNCHANGED <<shown, chat, cache>>
   /\ UNCHANGED <<cnt, lastSel, nsel, fetches, events>>
 
 TotalMsgs == LET F[S \in SUBSET Sessions] ==

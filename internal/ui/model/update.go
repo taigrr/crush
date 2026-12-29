@@ -174,6 +174,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.handlePreviewRestore(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case loadSessionRequestMsg:
+		cmds = append(cmds, m.loadSession(msg.sessionID))
 	case loadSessionMsg:
 		cmds = append(cmds, m.handleLoadSession(msg)...)
 
