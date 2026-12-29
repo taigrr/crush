@@ -223,6 +223,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 	}
 
+	// RunComplete is the only terminal signal for `crush run`; never drop
+	// it for a subscriber that is still reading (PS-2).
+	app.runCompletions.SetMustDeliverTimeout(pubsub.MustDeliverNoTimeout)
+	app.events.SetMustDeliverTimeout(pubsub.MustDeliverNoTimeout)
 	app.setupEvents()
 
 	// Backfill swarm identities for any legacy sessions that predate
