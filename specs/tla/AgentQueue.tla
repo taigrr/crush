@@ -28,15 +28,14 @@
 (*              dispatchNextQueued (normal, cancel, provider error).       *)
 (*  ErrLate     `return nil, err` after the RunComplete defer and before a *)
 (*              dispatch: run.go:801,830,839,877,915 (and 931 below).      *)
-(*  SumStart    run.go:928 clearActiveRequest before Summarize.            *)
-(*  SumSet      summarize.go:50-51 activeRequests.Set(sessionID, cancel)   *)
-(*              (blind overwrite of whatever is registered).               *)
+(*  SumStart    run.go shouldSummarize: the turn keeps its active slot     *)
+(*              (AQ-3/AQ-5 fix) and calls the internal summarize.          *)
+(*  SumSet      no-op kept for trace shape: summarize registers nothing.   *)
 (*  SumFail     summarize error -> run.go:931 return nil, summarizeErr     *)
 (*              (deferred clearActiveRequest summarize.go:52 + deferred    *)
 (*              releaseActiveOnce + RunComplete defer; no dispatch).       *)
-(*  SumEnd      summarize.go:164-173 clearActiveRequest + popQueuedCall    *)
-(*              (no dispatch lock, no cancel-mark check) + Run(next).      *)
-(*  SumWait     summarize.go:173 waits for the inner Run to return.        *)
+(*  SumEnd      summarize returns; queued prompts are left for Dispatch.   *)
+(*  SumWait     unreachable since the AQ-3 fix (no inner Run).             *)
 (*  SumRequeue  run.go:934-944 continuation (same call, same RunID,        *)
 (*              acceptSeq as carried by the call: 0 unless it came from    *)
 (*              the queue) appended under sessionMu.  Modelled as proc k.  *)
@@ -114,8 +113,11 @@ Hooked(x) == direct[x]
 PubRC(x) == IF Hooked(x) THEN rc ELSE [rc EXCEPT ![RID(x)] = @ + 1]
 PubHP(x) == IF Hooked(x) THEN hp \cup {RID(x)} ELSE hp
 EHooked(e) == e.id = K /\ direct[K]
-DropRC(r, ids) == [p \in Prompts |-> r[p] + Cardinality({i \in ids : RID(queue[i].id) = p /\ ~EHooked(queue[i])})]
-DropHP(h, ids) == h \cup {RID(queue[i].id) : i \in {j \in ids : EHooked(queue[j])}}
+\* A dropped summary continuation (id K) publishes nothing: the turn that
+\* queued it still owns its RunID and publishes on its own exit
+\* (SessionAgentCall.summaryContinuation, queue.go publishCanceledQueueDrops).
+DropRC(r, ids) == [p \in Prompts |-> r[p] + Cardinality({i \in ids : RID(queue[i].id) = p /\ queue[i].id # K})]
+DropHP(h, ids) == h \cup {RID(queue[i].id) : i \in {j \in ids : EHooked(queue[j]) /\ ~queue[j].cont}}
 RCount(p) == rc[p] + (IF p \in hp THEN 1 ELSE 0)
 
 \* Ghost bookkeeping for a mark-drop of proc x.
@@ -152,7 +154,7 @@ Entry(x) ==
         /\ MarkDropGhost({x})
         /\ UNCHANGED <<queue, active, released>>
      ELSE IF active # None THEN
-        /\ queue' = Append(queue, [id |-> x, qs |-> seq[x]])
+        /\ queue' = Append(queue, [id |-> x, qs |-> seq[x], cont |-> FALSE])
         /\ pc' = [pc EXCEPT ![x] = "queued"]
         /\ UNCHANGED <<rc, hp, active, released, badPoison, badQDrop>>
      ELSE
@@ -165,7 +167,7 @@ Entry(x) ==
 InprocEntry(x) ==
   /\ pc[x] = "inproc"
   /\ IF active # None THEN
-        /\ queue' = Append(queue, [id |-> x, qs |-> origQ[x]])
+        /\ queue' = Append(queue, [id |-> x, qs |-> origQ[x], cont |-> FALSE])
         /\ pc' = [pc EXCEPT ![x] = "queued"]
         /\ UNCHANGED <<active, released>>
      ELSE
@@ -234,11 +236,11 @@ ErrLate(x) ==
 
 SumStart(x) ==
   /\ EnableSum /\ x = SumProc /\ pc[x] = "stream" /\ ~sumDone
-  /\ sumDone' = TRUE /\ active' = None /\ epoch' = epoch + 1
+  /\ sumDone' = TRUE
   /\ pc' = [pc EXCEPT ![x] = "sum1"]
-  /\ UNCHANGED <<seq, origQ, direct, released, queue, canceled, seqGen, cnt,
+  /\ UNCHANGED <<seq, origQ, direct, released, queue, active, canceled, seqGen, cnt,
                  mark, rc, stop, waitFor, cancels, errs, subClk, inQAtCancel,
-                 badPoison, badQDrop, wpc, wep, badIdle, child, hp>>
+                 badPoison, badQDrop, epoch, wpc, wep, badIdle, child, hp>>
 
 SumSet(x) ==
   /\ pc[x] = "sum1" /\ active' = x /\ pc' = [pc EXCEPT ![x] = "sum2"]
@@ -261,18 +263,11 @@ SumFail(x) ==
 
 SumEnd(x) ==
   /\ pc[x] = "sum2" /\ x \notin canceled
-  /\ active' = None /\ epoch' = epoch + 1
-  /\ IF queue # <<>> THEN
-        /\ queue' = Tail(queue)
-        /\ waitFor' = Head(queue).id
-        /\ origQ' = [origQ EXCEPT ![Head(queue).id] = Head(queue).qs]
-        /\ pc' = [pc EXCEPT ![x] = "sumwait", ![Head(queue).id] = "inproc"]
-     ELSE
-        /\ pc' = [pc EXCEPT ![x] = "sumreq"]
-        /\ UNCHANGED <<queue, waitFor, origQ>>
-  /\ UNCHANGED <<seq, direct, released, canceled, seqGen, cnt, mark, rc, stop,
-                 sumDone, cancels, errs, subClk, inQAtCancel, badPoison,
-                 badQDrop, wpc, wep, badIdle, child, hp>>
+  /\ pc' = [pc EXCEPT ![x] = "sumreq"]
+  /\ UNCHANGED <<seq, origQ, direct, released, queue, active, canceled, seqGen,
+                 cnt, mark, rc, stop, sumDone, waitFor, cancels, errs, subClk,
+                 inQAtCancel, badPoison, badQDrop, epoch, wpc, wep, badIdle,
+                 child, hp>>
 
 SumWait(x) ==
   /\ pc[x] = "sumwait" /\ pc[waitFor] \in {"done", "queued"}
@@ -284,7 +279,7 @@ SumWait(x) ==
 SumRequeue(x) ==
   /\ pc[x] = "sumreq"
   /\ \/ /\ pc[K] = "new"
-        /\ queue' = Append(queue, [id |-> K, qs |-> origQ[x]])
+        /\ queue' = Append(queue, [id |-> K, qs |-> origQ[x], cont |-> TRUE])
         /\ pc' = [pc EXCEPT ![x] = "sumrel", ![K] = "queued"]
         /\ direct' = [direct EXCEPT ![K] = direct[x]]
      \/ /\ pc' = [pc EXCEPT ![x] = "sumrel"]
