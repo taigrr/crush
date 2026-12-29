@@ -309,7 +309,10 @@ func (r *Repo) RestoreSnapshot(commitHash string, targetDir string) error {
 		return fmt.Errorf("get tree: %w", err)
 	}
 
-	// Restore files.
+	// Restore files with tool writes and snapshots held off, so a
+	// successful restore leaves exactly the snapshot on disk.
+	worktreeMu.Lock()
+	defer worktreeMu.Unlock()
 	return r.restoreTree(tree, targetDir, "")
 }
 
@@ -654,6 +657,9 @@ func (r *Repo) restoreTree(tree *object.Tree, targetDir string, relPath string) 
 		entryRelPath := filepath.Join(relPath, entry.Name)
 		if err := r.restoreEntry(entry, targetPath, entryRelPath); err != nil {
 			return err
+		}
+		if afterRestoreHook != nil {
+			afterRestoreHook(entryRelPath)
 		}
 	}
 

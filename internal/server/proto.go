@@ -1958,6 +1958,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrSnapshotsDisabled):
 		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrWorkspaceBusy):
+		status = http.StatusConflict
 	case errors.Is(err, backend.ErrWorktreesDisabled):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrForksDisabled):

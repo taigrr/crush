@@ -24,3 +24,6 @@ func WriteFile(name string, data []byte, perm os.FileMode) error {
 // afterBlobHook, when set by tests, runs after each file is read into a
 // snapshot.
 var afterBlobHook func(relPath string)
+
+// afterRestoreHook, when set by tests, runs after each entry is restored.
+var afterRestoreHook func(relPath string)
