@@ -13,7 +13,7 @@ Before the first use in a session, load the tla-model-checking skill for the wor
 - spec: path of the root .tla module; config: its .cfg (default: same name). Other modules it EXTENDS or INSTANCEs are read from the same directory. Write the files first with the write tool.
 - action: check (default), validate (parse and bind the config, quick), parse (list definitions), conform (with trace).
 - Start with small constants. Checks stop at max_states (default 1,000,000) and timeout_seconds (default 60); both mean nothing was proven.
-- Only one check runs at a time per Crush process.
+- Several checks can run at once; past a per-process limit (half the cores, at least 4) a check waits for a free slot. The wait counts against the caller, not timeout_seconds.
 </usage>
 
 <limits>

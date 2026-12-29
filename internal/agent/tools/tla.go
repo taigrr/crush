@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/taigrr/crush/internal/filepathext"
@@ -52,9 +51,12 @@ type TLAParams struct {
 	Stutter        bool   `json:"stutter,omitempty" description:"conform only: an observation without an action may be a snapshot of an unchanged state"`
 }
 
-// tlaMu enforces goat's one-check-per-process limit without making a second
-// caller wait behind a long check.
-var tlaMu sync.Mutex
+// tlaSlots bounds how many checks run at once in this process. goat keeps
+// all check state per call, so checks are independent; the bound only
+// stops many parallel checks from exhausting memory. Each check already
+// spreads over half the cores, so a few at once saturate the machine.
+// Callers beyond the bound wait for a slot rather than fail.
+var tlaSlots = make(chan struct{}, max(4, runtime.NumCPU()/2))
 
 // NewTLATool returns the tla tool, which runs the goat TLA+ model checker
 // in-process. Specs run sandboxed: commands, file writes and environment
@@ -99,10 +101,19 @@ func NewTLATool(permissions permission.Service, workingDir WorkingDirFunc) fanta
 				config = paths[1]
 			}
 
-			if !tlaMu.TryLock() {
-				return fantasy.NewTextErrorResponse("another TLA+ check is running in this Crush process; try again when it finishes"), nil
+			switch action {
+			case tlaActionParse:
+				return tlaParse(spec)
+			case tlaActionValidate:
+				return tlaValidate(spec, config)
 			}
-			defer tlaMu.Unlock()
+
+			select {
+			case tlaSlots <- struct{}{}:
+			case <-ctx.Done():
+				return fantasy.NewTextErrorResponse("cancelled while waiting for other TLA+ checks in this Crush process to finish"), nil
+			}
+			defer func() { <-tlaSlots }()
 
 			timeout := tlaDefaultTimeout
 			if params.TimeoutSeconds > 0 {
@@ -111,12 +122,7 @@ func NewTLATool(permissions permission.Service, workingDir WorkingDirFunc) fanta
 			ctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
-			switch action {
-			case tlaActionParse:
-				return tlaParse(spec)
-			case tlaActionValidate:
-				return tlaValidate(spec, config)
-			case tlaActionConform:
+			if action == tlaActionConform {
 				return tlaConform(ctx, spec, config, paths[len(paths)-1], params)
 			}
 			return tlaCheck(ctx, spec, config, params, timeout)
