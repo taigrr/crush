@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/taigrr/crush/internal/agent/notify"
+	"github.com/taigrr/crush/internal/message"
 	"github.com/taigrr/crush/internal/permission"
 )
 
@@ -184,7 +185,7 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 			}
 			continue
 		}
-		if queued.RunID != "" || queued.PermissionPolicy != activePolicy {
+		if queued.RunID != "" || queued.PermissionPolicy != activePolicy || isQueueModeSwarm(queued) {
 			keep = append(keep, queued)
 			continue
 		}
@@ -195,6 +196,14 @@ func (a *sessionAgent) drainQueueForStep(sessionID string, activePolicy permissi
 		a.toolCancels.clearBackgroundRequest(sessionID)
 	}
 	return fold, canceledWithRunID
+}
+
+// isQueueModeSwarm reports whether call is a swarm message sent in queue
+// mode. The swarm tool documents that such a message waits for the
+// target's current turn to end and runs as a new turn; only btw swarm
+// asides are folded into the active turn.
+func isQueueModeSwarm(call SessionAgentCall) bool {
+	return len(call.SwarmParts) > 0 && !slices.ContainsFunc(call.SwarmParts, func(p message.SwarmMessage) bool { return p.BTW })
 }
 
 // publishCanceledQueueDrops emits a terminal cancelled RunComplete for
