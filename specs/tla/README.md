@@ -35,6 +35,14 @@ fixed code and change the expectation to `ok`.
 | `ScheduleFire`, `ScheduleWake` | Loop/cron firing, workspace sleep/wake |
 | `SwarmDelivery`, `SwarmQueueCancel` | Swarm delivery, dedupe, session control |
 | `LifecycleLSP`, `LifecycleMCP`, `LifecycleHooks` | LSP/MCP client lifecycle, hook runner |
+| `DeviceStream` | Device stream credit, ring buffer, resume |
+| `UISessionSwitch` | TUI session switching and bundle cache |
+| `IndexEmbedding` | History search embedding indexer |
+| `WorktreeSession` | Worktree create/switch/delete, fork restore |
+| `ClusterKeyRotation`, `ClusterPairOffer` | Cluster key rotation and mTLS trust, device pairing offer approval |
+| `AuthRefresh` | OAuth token refresh and config reload |
+| `HeadlessWatch` | `crush session wait` / MCP wait outcome tracking |
+| `CheckpointSnapshot`, `CheckpointEdit`, `GitSync` | Checkpoint snapshot/restore, edit staleness, git ref sync |
 
 ## Findings
 
@@ -76,3 +84,36 @@ test yet. Confidence comes from re-reading the code along each trace.
 | AQ-4 | AgentQueueSumStrand | NoStrandedQueue | canceled summarize returns without dispatch; queue stranded | agent/run.go:931; summarize.go:168 | fixed in PR #205 (auto-summarize half by #202; cancel-on-entry strand reproduced: TestRun_CancelOnEntryHandsOffQueue) |
 | AQ-5 | AgentQueueSumIdle | IdleMeansIdle | WaitForIdle/IsBusy report idle mid-turn during summarize gap | agent/run.go:928; summarize.go:51 | fixed in PR #197 with AQ-3 (same gap, same test) |
 | AQ-6 | AgentQueueStaleStop | StopRunningWhileStreaming | previous turn's deferred setStopReason writes completed over next turn's running | agent/run.go:211-213,951,994 | fixed in PR #208 (reproduced: TestRun_StaleStopReasonAfterHandOff) |
+
+### Round 2
+
+| ID | Spec/cfg | Invariant | Summary | Go | Confidence |
+|---|---|---|---|---|---|
+| DEV-1 | DeviceStream | UnackedResumable | ring (512) smaller than max credit (1024): unacked frames evicted, resume after loss fails | server/devicestream.go:29,57,258,410,496-511 | real (design gap) |
+| DEV-2 | DeviceStreamReplay | ReplayWithinCredit | resume replays all buffered frames after after_seq ignoring the new credit | server/devicestream.go:472-493 | likely |
+| DEV-3 | DeviceStreamEndLast | EndIsLast | watch can send a heartbeat after finish's end frame before closeStream cancels ctx | server/devicestream.go:578-602,318-321,650-659 | low |
+| UI-1 | UISessionSwitch | ShownIsLastSelected | concurrent loadSession cmds have no generation; an out-of-order loadSessionMsg leaves the UI on an older selection | ui/model/session.go:93-117, session_messages.go:46-58, update.go:177 | real (unreproduced) |
+| UI-2 | UISessionSwitchChat | ChatComplete | message event between SessionBundle snapshot and applySessionLoad is dropped (m.session not yet target), then the snapshot overwrites the chat; message missing until reload | ui/model/session.go:146-163, update.go:283-322, session_messages.go:70 | real |
+| UI-3 | UISessionSwitchCache | CacheFresh | invalidate-on-event runs before the stale fetched bundle is put; later switches serve the stale cache without refetch | ui/model/session_messages.go:66-68, update.go:232,284, session.go:94-105 | real |
+| IDX-1 | IndexEmbedding | NoOrphanVector | Message/session delete never removes embeddings (DeleteEmbeddingsBy* unused, no FK); an in-flight indexer event also re-embeds a just-deleted message | message/message.go:141-224, session/session.go:293, db/sql/embeddings.sql:57-61, historysearch/indexer.go:54-62 | real |
+| IDX-2 | IndexEmbeddingMissed / IndexEmbeddingLive | QuiescentIndexed, EventuallyIndexed | Indexer runs Reconcile before Subscribe and pubsub has no replay, so messages finished in that window are never embedded without a manual backfill | historysearch/indexer.go:26-30, app/app.go:265 | real, narrow |
+| WT-1 | WorktreeSession | AtMostOneActive | concurrent Create on one session: both deactivate then both insert is_active=1; GetActive LIMIT 1 ambiguous | worktree/service.go:215,233 | real |
+| WT-2 | WorktreeSessionCwd | ToolCwdExists | Delete removes active worktree dir with no busy check; running turn's tools resolve cwd to a removed dir | worktree/service.go:297-308; agent/coordinator.go:491-497 | real |
+| WT-3 | WorktreeSessionSwitch | SwitchNotLost | Delete between Switch's Get and SetWorktreeActive: 0-row UPDATE returns nil; Switch reports success, session left with no active worktree | worktree/service.go:263-289; backend/backend.go:1079 | real |
+| WT-4 | WorktreeSessionFork | NoRestoreUnderTurn | Fork without worktree restores snapshot into workspace dir with no busy check on any session; clobbers live turn's files | fork/service.go:271-279; backend/fork.go:14-22 | likely |
+| CL-1 | ClusterKeyRotation | MembersConnected | join approved during a rotate-key broadcast: joiner gets the old key, no PrevKey, not targeted; partitioned permanently | cluster/ops.go:143-166,186-215,250-266; rpc.go:296-322 | real |
+| CL-2 | ClusterKeyRotation_Concurrent | KeyAgreement, MembersConnected | concurrent RotateKey runs pick the same KeyVersion; peers drop the second (`<=`) but its issuer switches anyway; permanent split | cluster/ops.go:252,261-265; rpc.go:388 | real (needs concurrent operators) |
+| CL-3 | ClusterKeyRotation_Offline | MembersConnected | a member offline during one rotation trusts only the old key and rejects new-key certs; no retry or gossip of keys; contradicts docs/cluster.md:159 | cluster/ops.go:260; pki.go:141-150,165-190; node.go:117-143 | real |
+| AUTH-1 | AuthRefresh | NoSpuriousError | two concurrent refreshes of a rotating token: loser exchanges revoked refresh token and finishes before winner persists; finishRefresh sees unchanged disk and returns error (no singleflight) | config/store.go:450-539; agent/coordinator.go:2080-2108 | likely (needs rotating provider) |
+| CFG-1 | ConfigReloadAuth | QuiescentMemMatchesDisk | reload reads disk, refresh writes+applies new token (autoReload skipped by TryLock), reload Store/rollback overwrites memory with stale token; Store before setup is not atomic | config/store.go:838-930,955-971,568-582 | real (partly documented, self-heals on next 401) |
+| CFG-2 | (latent, not modelled) | - | applyToken writes start-of-refresh providerConfig snapshot, clobbering concurrent provider edits/reload | config/store.go:450-455,568-582 | likely, narrow |
+| HL-1 | HeadlessWatchIdle | ReturnsWhenIdle | session wait/MCP wait sees session idle between releaseActiveOnce and dispatch BeginAccepted; returns previous turn while follow-up still queued | headless/watch.go:82-89,112-115; agent/run.go:951,1077-1083 | real, narrow |
+| HL-2 | HeadlessWatch | ReturnsLatest | follow-session Watch holds earlier turn's RunComplete; next turn releases before publishing its own RC; poll returns stale held outcome | headless/watch.go:103-115,153-156; agent/run.go:403-455,951 | real |
+| CKPT-1 | CheckpointSnapshot | SnapshotPreTurn | snapshot goroutine runs concurrently with the turn's tools; checkpoint for message can include that turn's own edits, restore doesn't undo it | agent/run.go:355,365-382; checkpoint/repo.go:206-262 | real, timing-dependent |
+| CKPT-2 | CheckpointSnapshotTorn | SnapshotConsistent | buildTree reads files one at a time with only snapshotMu; concurrent tool writes give a torn snapshot | checkpoint/repo.go:405-519; tools/edit.go:273 | real |
+| CKPT-3 | CheckpointSnapshotRestore | RestoreExact | restore has no busy check and no lock; tool writes interleave, restore returns success but tree differs from snapshot | backend/snapshot.go:59-67; checkpoint/service.go:211-237; repo.go:637-699 | real |
+| CKPT-4 | CheckpointEdit | NoLostUpdate | edit reads, waits for permission, writes without staleness check; concurrent write silently lost | tools/edit.go:220-273; filetracker/service.go:43-52 | real |
+| CKPT-5 | (not modelled) | - | pre-fork stash uses constant messageID; unique index + dedupe returns first stash forever, any session | fork/service.go:188; checkpoint/service.go:168-171 | real (deterministic) |
+| CKPT-6 | (not modelled) | - | concurrent CreateSnapshot same message: loser's cleanup DeleteSnapshotRef removes winner's ref | checkpoint/service.go:168-204 | likely, narrow |
+
+`GitSync` and `ClusterPairOffer` found no violations.
