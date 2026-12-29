@@ -305,7 +305,7 @@ func TestDispatchNextQueued_DeadParentContextDropsQueue(t *testing.T) {
 	deadCancel() // simulate a workspace shutdown: the parent is already done.
 
 	var skipRunComplete bool
-	result, err := sa.dispatchNextQueued(deadCtx, SessionAgentCall{SessionID: sessionID, RunID: "run-main"}, nil, nil, context.Canceled, &skipRunComplete)
+	result, err := sa.dispatchNextQueued(deadCtx, SessionAgentCall{SessionID: sessionID, RunID: "run-main"}, nil, nil, context.Canceled, &skipRunComplete, false)
 	require.Nil(t, result)
 	require.ErrorIs(t, err, context.Canceled)
 
