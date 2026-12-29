@@ -169,13 +169,18 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				RunID:     call.RunID,
 				Cancelled: true,
 			}
-			if err := a.persistCanceledTurn(ctx, call, false); err != nil {
-				complete.Error = err.Error()
-				a.publishRunComplete(ctx, call, complete)
-				return nil, err
+			var persistErr error
+			if persistErr = a.persistCanceledTurn(ctx, call, false); persistErr != nil {
+				complete.Error = persistErr.Error()
 			}
 			a.publishRunComplete(ctx, call, complete)
-			return nil, nil
+			// A dequeued prompt canceled on entry still hands off the
+			// rest of the queue: its predecessor's dispatch already
+			// returned, so nothing else would drop the prompts the same
+			// cancel covers (and publish their RunComplete) or run the
+			// ones queued after it.
+			var skip bool
+			return a.dispatchNextQueued(ctx, call, nil, nil, persistErr, &skip, true)
 		}
 
 		if a.isSessionActive(call.SessionID) {
