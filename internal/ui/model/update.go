@@ -99,7 +99,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case builtDialogMsg:
 		m.handleBuiltDialog(msg)
 	case bundleLoadedMsg:
-		m.bundles.put(msg.id, msg.bundle)
+		m.bundles.putIfFresh(msg.id, msg.bundle, msg.gen)
 	case transfersMsg:
 		if cmd := m.handleTransfers(msg); cmd != nil {
 			cmds = append(cmds, cmd)

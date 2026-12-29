@@ -70,7 +70,7 @@ func (m *UI) applySessionLoad(msg loadSessionMsg, expandPills bool) ([]tea.Cmd, 
 	}
 	cmds = append(cmds, m.startLSPs(msg.lspFilePaths()))
 	if msg.bundle != nil {
-		m.bundles.put(m.session.ID, *msg.bundle)
+		m.bundles.putIfFresh(m.session.ID, *msg.bundle, msg.bundleGen)
 	}
 	if cmd := m.setSessionMessagesWith(msg.messages, msg.children); cmd != nil {
 		cmds = append(cmds, cmd)

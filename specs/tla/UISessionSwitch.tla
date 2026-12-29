@@ -39,9 +39,10 @@ VARIABLES cnt,      \* server: number of persisted messages per session
           nsel,     \* number of selections made (bound)
           fetches,  \* outstanding fetch cmds: set of [id, s]
           results,  \* completed cmds awaiting Update: set of [id,s,snap,put]
-          events    \* FIFO of pubsub message events <<s, msgid>>
+          events,   \* FIFO of pubsub message events <<s, msgid>>
+          inv       \* bundleCache.gens: invalidations per session
 
-vars == <<cnt, shown, chat, cache, lastSel, nsel, fetches, results, events>>
+vars == <<cnt, shown, chat, cache, lastSel, nsel, fetches, results, events, inv>>
 
 Init == /\ cnt = [s \in Sessions |-> 0]
         /\ shown = "none"
@@ -52,6 +53,7 @@ Init == /\ cnt = [s \in Sessions |-> 0]
         /\ fetches = {}
         /\ results = {}
         /\ events = <<>>
+        /\ inv = [s \in Sessions |-> 0]
 
 Select(s) ==
   /\ nsel < MaxSel
@@ -59,28 +61,30 @@ Select(s) ==
   /\ lastSel' = s
   /\ IF cache[s] # NoCache
        THEN /\ results' = results \cup
-                 {[id |-> nsel, s |-> s, snap |-> cache[s], put |-> FALSE]}
+                 {[id |-> nsel, s |-> s, snap |-> cache[s], put |-> FALSE, g |-> inv[s]]}
             /\ UNCHANGED fetches
-       ELSE /\ fetches' = fetches \cup {[id |-> nsel, s |-> s]}
+       ELSE /\ fetches' = fetches \cup {[id |-> nsel, s |-> s, g |-> inv[s]]}
             /\ UNCHANGED results
-  /\ UNCHANGED <<cnt, shown, chat, cache, events>>
+  /\ UNCHANGED <<cnt, shown, chat, cache, events, inv>>
 
 Fetch(f) ==
   /\ fetches' = fetches \ {f}
   /\ results' = results \cup
-       {[id |-> f.id, s |-> f.s, snap |-> cnt[f.s], put |-> TRUE]}
-  /\ UNCHANGED <<cnt, shown, chat, cache, lastSel, nsel, events>>
+       {[id |-> f.id, s |-> f.s, snap |-> cnt[f.s], put |-> TRUE, g |-> f.g]}
+  /\ UNCHANGED <<cnt, shown, chat, cache, lastSel, nsel, events, inv>>
 
 \* loadSessionMsg carries seq; results of superseded loads are dropped
-\* (UI-1 fix, session_messages.go handleLoadSession).
+\* (UI-1 fix, session_messages.go handleLoadSession). A fetched bundle is
+\* cached only if the session was not invalidated since the load started
+\* (UI-3 fix, bundleCache.putIfFresh).
 Apply(r) ==
   /\ results' = results \ {r}
   /\ IF r.id = nsel - 1
        THEN /\ shown' = r.s
             /\ chat' = 1..r.snap
-            /\ cache' = IF r.put THEN [cache EXCEPT ![r.s] = r.snap] ELSE cache
+            /\ cache' = IF r.put /\ r.g = inv[r.s] THEN [cache EXCEPT ![r.s] = r.snap] ELSE cache
        ELSE UNCHANGED <<shown, chat, cache>>
-  /\ UNCHANGED <<cnt, lastSel, nsel, fetches, events>>
+  /\ UNCHANGED <<cnt, lastSel, nsel, fetches, events, inv>>
 
 TotalMsgs == LET F[S \in SUBSET Sessions] ==
                    IF S = {} THEN 0
@@ -91,12 +95,13 @@ Produce(s) ==
   /\ TotalMsgs < MaxMsgs
   /\ cnt' = [cnt EXCEPT ![s] = @ + 1]
   /\ events' = Append(events, <<s, cnt[s] + 1>>)
-  /\ UNCHANGED <<shown, chat, cache, lastSel, nsel, fetches, results>>
+  /\ UNCHANGED <<shown, chat, cache, lastSel, nsel, fetches, results, inv>>
 
 Event ==
   /\ events # <<>>
   /\ LET e == Head(events) IN
        /\ cache' = [cache EXCEPT ![e[1]] = NoCache]
+       /\ inv' = [inv EXCEPT ![e[1]] = @ + 1]
        /\ chat' = IF shown = e[1] THEN chat \cup {e[2]} ELSE chat
   /\ events' = Tail(events)
   /\ UNCHANGED <<cnt, shown, lastSel, nsel, fetches, results>>
