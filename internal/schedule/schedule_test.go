@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -247,4 +248,32 @@ func TestActiveSessionsIndex(t *testing.T) {
 	reloaded, err := NewStore(path).ActiveSessions()
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"b": true}, reloaded, "index rebuilt on load")
+}
+
+func TestFailedFireIsRetriedAndNotCounted(t *testing.T) {
+	t.Parallel()
+	s, clock, rec, _ := newTestScheduler(t)
+	rec.err = errors.New("workspace torn down")
+	j, err := NewLoop(LoopSpec{SessionID: "s", Prompt: "x", Delay: time.Minute}, clock.Now())
+	require.NoError(t, err)
+	require.NoError(t, s.Add(j))
+
+	clock.Advance(time.Minute)
+	s.Tick(t.Context())
+	require.Equal(t, 1, rec.count())
+	jobs, err := s.Store().List()
+	require.NoError(t, err)
+	require.Len(t, jobs, 1, "failed one-shot must not be dropped")
+	require.Equal(t, 0, jobs[0].Runs, "failed fire must not count toward max_runs")
+	require.True(t, jobs[0].NextRun.After(clock.Now()), "retry must not hot-loop")
+
+	rec.mu.Lock()
+	rec.err = nil
+	rec.mu.Unlock()
+	clock.Advance(retryDelay)
+	s.Tick(t.Context())
+	require.Equal(t, 2, rec.count())
+	jobs, err = s.Store().List()
+	require.NoError(t, err)
+	require.Empty(t, jobs)
 }

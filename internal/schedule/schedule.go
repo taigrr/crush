@@ -431,6 +431,10 @@ func (s *Scheduler) Start(ctx context.Context) {
 // clock changes) are noticed promptly.
 const maxSleep = 30 * time.Second
 
+// retryDelay is how long a job whose delivery failed waits before the same
+// run is attempted again. A failed delivery does not count as a run.
+const retryDelay = time.Minute
+
 func (s *Scheduler) run(ctx context.Context) {
 	for {
 		wait := s.Tick(ctx)
@@ -492,6 +496,10 @@ func (s *Scheduler) fireOne(ctx context.Context, j Job, now time.Time) {
 	err := s.store.Update(j.ID, func(cur *Job) bool {
 		if errors.Is(fireErr, ErrGone) {
 			return false
+		}
+		if fireErr != nil {
+			cur.NextRun = now.Add(retryDelay)
+			return true
 		}
 		cur.Runs++
 		cur.LastRun = now
