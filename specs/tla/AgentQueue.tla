@@ -24,8 +24,9 @@
 (*  InstallRC   run.go:422 (RunComplete defer installed).                  *)
 (*  DrainStep   run.go:520 drainQueueForStep (queue.go:174-197) drops      *)
 (*              mark-covered queued calls and publishes their RunComplete. *)
-(*  ErrEarly/ErrLate/SumFail now hand off too (AQ-1): Run's fallback defer *)
-(*              releases and calls dispatchNextQueued (edisp/ldisp).       *)
+(*  Cancel-on-entry (AQ-4) and ErrEarly/ErrLate/SumFail (AQ-1) also hand  *)
+(*              off to dispatchNextQueued (edisp/ldisp); for errors via    *)
+(*              Run's fallback defer.                                      *)
 (*  Finish      run.go:806/812/924/951 releaseActiveOnce then              *)
 (*              dispatchNextQueued (normal, cancel, provider error).       *)
 (*  ErrLate     `return nil, err` after the RunComplete defer and before a *)
@@ -151,7 +152,8 @@ Entry(x) ==
   /\ pc[x] = "acc"
   /\ cnt' = CloseCnt /\ mark' = CloseMark /\ epoch' = CloseEpoch
   /\ IF mark > 0 /\ seq[x] <= mark THEN
-        /\ pc' = [pc EXCEPT ![x] = "done"]
+        \* Cancel-on-entry publishes its RunComplete, then hands off (AQ-4).
+        /\ pc' = [pc EXCEPT ![x] = "ldisp"]
         /\ rc' = PubRC(x) /\ hp' = PubHP(x)
         /\ MarkDropGhost({x})
         /\ UNCHANGED <<queue, active, released>>
