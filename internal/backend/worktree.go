@@ -117,6 +117,15 @@ func (b *Backend) DeleteWorktree(ctx context.Context, workspaceID, worktreeID st
 	if ws.Worktrees == nil || !ws.Worktrees.IsEnabled() {
 		return ErrWorktreesDisabled
 	}
+	// A running turn resolves its tools' cwd from the session's active
+	// worktree; removing that directory mid-turn breaks every later tool.
+	wt, err := ws.Worktrees.Get(ctx, worktreeID)
+	if err != nil {
+		return err
+	}
+	if wt.IsActive && ws.AgentCoordinator != nil && ws.AgentCoordinator.IsSessionBusy(wt.SessionID) {
+		return ErrWorktreeBusy
+	}
 	return ws.Worktrees.Delete(ctx, worktreeID)
 }
 
@@ -155,3 +164,7 @@ func (b *Backend) ListGitBranches(ctx context.Context, workspaceID string) ([]st
 	}
 	return branches, nil
 }
+
+// ErrWorktreeBusy is returned when a worktree cannot be changed because a
+// running turn is using it.
+var ErrWorktreeBusy = errors.New("worktree is in use by a running turn")
