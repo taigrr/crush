@@ -331,3 +331,29 @@ func TestService_ConcurrentCreateLeavesOneActive(t *testing.T) {
 	}
 	require.Equal(t, 1, activeCount, "exactly one worktree must be active")
 }
+
+// TestService_SwitchToDeletedWorktreeFails reproduces WT-3: a Delete that
+// lands between Switch's Get and its activation used to make Switch report
+// success while leaving the session with no active worktree.
+func TestService_SwitchToDeletedWorktreeFails(t *testing.T) {
+	t.Parallel()
+	projectDir := newGitProject(t)
+	svc := newWorktreeService(t, projectDir).(*service)
+	ctx := t.Context()
+
+	target, err := svc.Create(ctx, "s1", "target", "")
+	require.NoError(t, err)
+	current, err := svc.Create(ctx, "s1", "current", "")
+	require.NoError(t, err)
+
+	svc.testHookSwitchAfterGet = func() {
+		require.NoError(t, svc.Delete(ctx, target.ID))
+	}
+
+	err = svc.Switch(ctx, "s1", target.ID)
+	require.ErrorIs(t, err, ErrWorktreeNotFound)
+
+	active, err := svc.GetActive(ctx, "s1")
+	require.NoError(t, err, "session must keep an active worktree")
+	require.Equal(t, current.ID, active.ID)
+}
