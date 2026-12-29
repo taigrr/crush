@@ -93,3 +93,26 @@ func TestKeyRotationConcurrentSameVersion(t *testing.T) {
 
 	requireLinked(t, ctx, a, b, c)
 }
+
+// CL-3: a member offline during a rotation trusts only the old key once
+// it is back, so every member must reach it with that key.
+func TestKeyRotationOfflineMemberCatchesUp(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	a, b, token, _ := startCluster(t, ctx)
+	c := newGossipNode(t)
+	joinAndApprove(t, ctx, c, a, token)
+	requireLinked(t, ctx, a, b, c)
+
+	cAddr := c.Listening()
+	require.NoError(t, c.Stop(ctx))
+	_, errs, err := a.RotateKey(ctx)
+	require.NoError(t, err)
+	require.Len(t, errs, 1)
+	require.Equal(t, 1, mustSnapshot(t, c).KeyVersion)
+
+	require.NoError(t, c.Start(cAddr))
+	requireLinked(t, ctx, a, b, c)
+}
