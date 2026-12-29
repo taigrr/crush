@@ -46,7 +46,16 @@ func TestKeyRotationJoinDuringBroadcast(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	a, b, token, _ := startCluster(t, ctx)
+	a, b := newGossipNode(t), newGossipNode(t)
+	// B already holds the new key while A's hook runs; its gossip would
+	// push that key to A (the CL-1 repair) and so end A's broadcast
+	// window before the join below lands in it.
+	b.gossipInterval = -1
+	aAddr := freeAddr(t)
+	token, err := a.Init([]Endpoint{{Kind: EndpointDirect, Addr: aAddr}})
+	require.NoError(t, err)
+	require.NoError(t, a.Start(aAddr))
+	joinAndApprove(t, ctx, b, a, token)
 	j := newGossipNode(t)
 	a.rotateHook = func() { joinAndApprove(t, ctx, j, a, token) }
 
