@@ -262,7 +262,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 
 	// Embed messages in the background for hybrid history search. No-op
 	// when no embedder is configured.
-	go historysearch.RunIndexer(ctx, app.Messages, app.embeddings)
+	go historysearch.StartIndexer(ctx, app.Messages, app.embeddings)()
 
 	// Release the shared database connection on shutdown. The pool
 	// closes the underlying *sql.DB when the last reference is released.
