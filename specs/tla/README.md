@@ -22,6 +22,19 @@ Configs that reproduce a defect in the current code expect a violation
 (`safety`, `liveness`). When the Go fix lands, update the model to match the
 fixed code and change the expectation to `ok`.
 
+## Coverage
+
+```sh
+specs/tla/coverage.py        # concurrent files with no model or exemption
+specs/tla/coverage.py --all  # every concurrent file and what covers it
+```
+
+`coverage.py` lists every Go file under `internal/` that uses goroutines,
+channels, `select`, `sync` or `sync/atomic`, and checks that a spec cites it
+by its path relative to `internal/` (a `\* Covers:` line works too) or that
+`coverage-exempt.txt` lists it with a reason. It exits non-zero when a file
+is neither.
+
 ## Models
 
 | Module | Subsystem |
@@ -43,6 +56,15 @@ fixed code and change the expectation to `ok`.
 | `AuthRefresh` | OAuth token refresh and config reload |
 | `HeadlessWatch` | `crush session wait` / MCP wait outcome tracking |
 | `CheckpointSnapshot`, `CheckpointEdit`, `GitSync` | Checkpoint snapshot/restore, edit staleness, git ref sync |
+| `AgentToolsBackground` | Per-tool-call cancel registry and /btw background requests |
+| `OAuthCallback`, `OAuthSavingToken` | MCP OAuth callback handler and saving token source |
+| `PairingCreds`, `PairingRevoke` | Credential file sync between nodes, device revoke and re-pair |
+| `McpServerRun` | `crush run` following one RunID, exit-code mapping |
+| `DeviceBridge`, `DeviceBridgeGate` | Bridged device requests, idempotency, revocation, listener gate |
+| `BackendCacheStallGuard`, `BackendCacheStamp`, `BackendCacheNameIndex`, `BackendCacheAttention` | Data-dir stall guard, stamp caches, name index, attention forwarding |
+| `ClusterNodeUpgrade`, `ClusterNodeRoam`, `ClusterNodePeerDial` | Upgrade acks, endpoint roaming, identity-checked peer dialing |
+| `WorkspaceSubscribe`, `WorkspaceStateCache`, `WorkspaceUIOrder` | Client subscribe/reconnect loop, state cache, TUI workspace switching |
+| `UtilCsync`, `UtilDiscoverPool`, `UtilMarkdownLock` | csync primitives, session-import worker pool, markdown renderer locks |
 
 ## Findings
 
@@ -116,4 +138,56 @@ test yet. Confidence comes from re-reading the code along each trace.
 | CKPT-5 | (not modelled) | - | pre-fork stash uses constant messageID; unique index + dedupe returns first stash forever, any session | fork/service.go:188; checkpoint/service.go:168-171 | real, reproduced (with FKs on the stash insert always failed); fixed in PR #198 |
 | CKPT-6 | (not modelled) | - | concurrent CreateSnapshot same message: loser's cleanup DeleteSnapshotRef removes winner's ref | checkpoint/service.go:168-204 | real, reproduced; fixed in PR #199 |
 
+| GIT-1 | GitSync / GitSyncSafety | RefsHaveObjects, RefsMatchHeld, Converges | no violation: Build reads current refs rather than the snapshot SHAs, but Apply checks every head is present, so a rewrite race only gives a transient ErrMissingObjects | gitsync/gitsync.go:381-432,442-531; backend/gitsync.go:461-478 | ok (model) |
+
 `GitSync` and `ClusterPairOffer` found no violations.
+
+### Round 3
+
+Closes the coverage gaps: every concurrent file in `internal/` is now modelled
+or listed in `coverage-exempt.txt` with a reason. None of these findings has a
+Go test or a fix yet.
+
+| ID | Spec/cfg | Invariant | Summary | Go | Confidence |
+|---|---|---|---|---|---|
+| AT-1 | AgentToolsBackground.cfg | NoStraySignal | PromoteNextQueuedToBTW sets bgPending after unlocking; a step that already folded the aside leaves bgPending stuck, so every later tool call in the turn backgrounds itself after 10s | agent/queue.go:406-439,175-198; agent/tool_cancel.go:94-117,151-168; agent/tools/bash.go:385-394 | real |
+| AT-2 | AgentToolsBackgroundMismatch.cfg | NoStraySignal | a /btw with a different permission policy still requests background, but is never folded and never clears bgPending | agent/queue.go:105-123,175-198 | likely |
+| OA-1 | OAuthCallback.cfg | OwnResult | sync.Once and cap-1 authChan outlive a flow: a cancelled flow's redirect is read by the next Authorize on the same handler | oauth/mcp/handler.go:108,360,372-385,417-427 | likely (needs a second Authorize on one Handler) |
+| OA-2 | OAuthCallbackLive.cfg | CallbackDelivered | once already fired, so a later flow's redirect is dropped and its fetcher blocks until ctx/Close | oauth/mcp/handler.go:372-385,417 | likely |
+| OA-3 | OAuthCallbackClose.cfg | CloseReleasesListener | close() is a no-op while r.server is nil; serve then starts and leaks the listener; r.server read outside r.mu (data race) | oauth/mcp/handler.go:142,236-240,388-391,430-436 | real, narrow |
+| OA-4 | OAuthSavingToken.cfg | NoOlderOverwrite | concurrent Token(): Compare is `last != tok` with no ordering and saves run outside the lock, so an older token overwrites a newer one on disk | oauth/mcp/savingtokensource.go:51-72; oauth/mcp/handler.go:320-347 | real |
+| OA-5 | OAuthSavingTokenOnce.cfg | SavedOnce | same flip-flop saves one token more than once | oauth/mcp/savingtokensource.go:61-72 | real, low |
+| PAIR-1 | PairingCreds / PairingCredsConverge | NewestWins, Converges | credsSync.receive checks mtime then writes the peer file with no re-check; a local credentials write in between is overwritten and never re-announced (lastSum set to peer sum), lost cluster-wide | server/credsync.go:157-176 | real, narrow |
+| MCPS-1 | McpServerRunBlocked | BlockedIsOurs | our turn ended, a foreign turn asks permission, our late user-message event flips Started and blocked() reads session-wide pending: exit 2 for a finished run | headless/watch.go:58-75,143-152 | real |
+| MCPS-2 | McpServerRunForeignCancel | NoForeignCancel | Ctrl+C wins the select over a buffered RunComplete after our turn ended; interruptRun cancels the next (foreign) turn and exits 4 | cmd/run_headless.go:123-132,334-345; headless/watch.go:174 | real |
+| MCPS-3 | McpServerRunTimeout | TimeoutMeansUnfinished | deadline and a buffered RunComplete both ready; select picks deadline: exit 124 for a completed run (and --isolated then interrupts) | headless/watch.go:156-172 | real, narrow |
+| MCPS-4 | McpServerRunSendErr | FailureMeansNoRun | SendAgentMessage transport error after the server accepted: exit 1 while the run proceeds, and an --isolated run is orphaned | headless/watch.go:177-184; cmd/run_headless.go:98-132; backend/agent.go:63-79 | likely |
+| MCPS-5 | McpServerRunLegacyZero | ZeroMeansCompleted | legacy text loop exits 0 when the event stream closes before RunComplete | cmd/run.go:452-456 | real |
+| DB-1 | DeviceBridgeLateReply | NoReplyAfterRevokeNotice | reply checks ctx and active(d), then a revoke and its notice land, then the reply still goes out (check-then-act) | server/devicebridge.go:521-526,1119-1126; server/pairing.go:126-136 | real, low |
+| DB-2 | DeviceBridgeRevokedRun | NoHandlerForRevoked | a request admitted before revoke runs its handler with a born-cancelled ctx; after closeDevice's idem.forget an in-flight retry re-runs an action that already succeeded | server/devicebridge.go:219-224,514-517,584-603,790-840; server/deviceidem.go:143-147 | likely, low |
+| BC-1 | BackendCacheNameIndex | LookupFresh | periodic refresh reads names, then commits after a lookup already re-read a newer version; commit checks gen only, so the older index overwrites and the lookup misses a session written before it began | backend/name_index.go:142-178,240-250 | real, narrow, low |
+| BC-2 | BackendCacheStallGuardProgress | NoFalseFire | stall guard acquire is not FIFO; fresh arrivals barge, so a waiter times out with ErrDataDirUnavailable though no call ran past the limit | backend/stall_guard.go:56-81 | real, partly by design |
+| BC-3 | BackendCacheAttention / BackendCacheAttentionRead | NoStickyAttention, ReadClears | forwarder select reorders Resolved/Blocked around a directly published Idle, leaving attentionPending stuck with no prompt; viewing the session does not clear it | backend/attention.go:67-85; backend/agent.go:123-124; ui/model/attention.go:29-52 | real, likely under load |
+| NODE-1 | ClusterNodeUpgradeCtxEnd | HungIsUnresponsive | classifyTransport dials under the caller's already-expired ctx, so a hung member is reported offline; a cancel during backoff also runs another attempt with a dead ctx | cluster/upgrade.go:122-143,158-176 | real |
+| NODE-2 | ClusterNodeUpgradeViaDevice | HungIsUnresponsive | classifyTransport only dials direct endpoints, but callMember also dials device-record hosts; a hung member reachable only via VPN/Tailscale is reported offline | cluster/upgrade.go:163-174; cluster/peerdial.go:47-71 | real, narrow |
+| NODE-3 | ClusterNodeRoamRelease | ReleaseMonotonic | touch writes the header version without re-checking, so a late request from the old process writes the old release back | cluster/rpc.go:164-187 | likely, low |
+| WS-1 | WorkspaceSubscribe | SwitchSticks | reattach after a 404 writes the old cached path back over a concurrent SwitchWorkspace and the next loop top clears switchRequested; client stays on the old workspace while the UI believes it switched | workspace/client_workspace.go:1318,1332-1340,1567-1585,1591-1618 | real (needs a server restart racing a switch) |
+| WS-2 | WorkspaceSubscribePulse | PulseOnlyAfterSwitch | requestSwitch pulses reconnectNow after the loop already consumed the switch; the leftover pulse skips one backoff after a later drop | workspace/client_workspace.go:1312-1328,1535-1548,1627-1640 | real, low |
+| WS-3 | WorkspaceStateCache / WorkspaceStateCacheSet | NoFreshStaleValue | refresh applies a pre-event fetch after invalidate() and clears stale; served as fresh for up to 2s; same shape overwrites a newer local set() | workspace/state_cache.go:59-84,92-107 | real, low |
+| WS-4 | WorkspaceUIOrder | SessionInAttachedWorkspace | two concurrent navigator switch cmds reorder ws writes and msgs; UI loads session B while attached to workspace A | ui/model/sessionsidebar_wiring.go:572-580; ui/model/update.go:559-575; workspace/client_workspace.go:1567 | likely |
+| WS-5 | WorkspaceUIOrderArchive | ArchiveViewMatches | optimistic archive then unarchive dispatch independent cmds; out-of-order RPCs leave server archived while the dialog shows active | ui/dialog/sessions.go:904-925,932-970 | likely, low |
+| WS-6 | WorkspaceSubscribeFlake | TestObservesReconnect | Windows CI flake: Reconnecting lasts ~20ms, the 10ms Eventually poll ticks at ~15.6ms on Windows and can miss it; test should assert on recorded send-callback states | workspace/connection_integration_test.go:83-85; workspace/client_workspace.go:1404-1434 | likely (test bug) |
+| UT-1 | UtilCsyncVersion | VersionMatchesContent | VersionedMap.Set/Del bump the version after unlocking, so a reader can see new content at the old version | csync/versionedmap.go:27-36 | real, benign unless cached by version |
+| UT-2 | UtilMarkdownLock | NoConcurrentRender | InvalidateMarkdownRendererCache clears the per-renderer locks while a render holds one; a second caller gets a new mutex and renders the same renderer concurrently | ui/common/markdown.go:91-102,130-139; ui/model/theme.go:23 | real, low (renders mostly on the Update goroutine) |
+| UT-3 | UtilCsyncGetOrSet | GetOrSetSingleValue | concurrent GetOrSet on an absent key both run fn; documented in maps.go:81-86 | csync/maps.go:87-95 | by design (documented) |
+
+### Production incidents
+
+Found in operation rather than by a model; fixed alongside the findings.
+
+| ID | Spec/cfg | Invariant | Summary | Go | Confidence |
+|---|---|---|---|---|---|
+| JOB-4 | (not modelled) | - | finished background jobs held one of the 50 process-wide slots until reaped, so enough sessions locked everyone out of bash | shell/background.go | real (observed); fixed in PR #201 (TestFinishedJobsDoNotHoldSlots) |
+| OPS-1 | (not modelled) | - | external commands did not get their own process group, so `sh -c`, `nohup`, `&` and worker trees outlived kill, cancel and timeout (mini3: ~12 GB for 50h) | shell/run.go, shell/process_unix.go | real (observed); fixed in PR #201 (TestProcessTreeKilled, TestReapOrphanGroups) |
+| OPS-2 | (not modelled) | - | `crush cluster upgrade` had no per-member ack or retry, and ping could not tell a node that accepts TCP but hangs from a healthy one | cluster/upgrade.go, cmd/cluster.go | real (observed); fixed in PR #182 (TestUpgradeMembersReportsHungMember) |
+| OPS-3 | (not modelled) | - | endpoints pinned at join were never re-advertised; callMember's sequential 5s budget was used up by a stale address, and a reassigned address answered as the wrong node with "ok" | cluster/peer.go, cluster/roam.go, cluster/peerdial.go | real (observed); fixed in PR #209 (roaming_test.go) |

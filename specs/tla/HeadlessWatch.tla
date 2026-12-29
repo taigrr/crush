@@ -1,4 +1,5 @@
 ---- MODULE HeadlessWatch ----
+\* Covers: agent/agent.go
 (***************************************************************************)
 (* `crush session wait` / MCP `wait` (headless.WaitSession) following a    *)
 (* whole session (Tracker.runID == "") across queued turns, as-is.         *)

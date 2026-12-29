@@ -1,4 +1,5 @@
 ---- MODULE SwarmDelivery ----
+\* Covers: cluster/mesh.go
 (***************************************************************************)
 (* Swarm message delivery across two cluster nodes, as-is.                 *)
 (*                                                                         *)
