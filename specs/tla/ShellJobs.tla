@@ -116,10 +116,10 @@ WatchWake ==
 WatchNotify ==
   /\ wpc = "woke"
   /\ wpc' = "end"
-  /\ IF ws = "up"
-       THEN notices' = notices + 1 /\ UNCHANGED lostNotices
-       ELSE lostNotices' = lostNotices + 1 /\ UNCHANGED notices
-  /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, ws,
+  \* JOB-3 fix: backend/job_notify.go wakes a sleeping/closing workspace
+  \* (reattach by session, as swarm send does) and delivers there.
+  /\ ws' = "up" /\ notices' = notices + 1
+  /\ UNCHANGED <<gpc, exitErr, ctxCancel, killedFlag, inMgr, kpc, lostNotices,
                  killReports, opc, outDone, natural, abandoned>>
 
 OutputStart ==
