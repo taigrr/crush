@@ -89,6 +89,11 @@ tasks:
     cmds:
       - ./test/cluster/run.sh
 
+  test:tla:
+    desc: Model-check the TLA+ specs in specs/tla against their expected results
+    cmds:
+      - ./specs/tla/check.sh
+
   test:record:
     desc: Run tests and record all VCR cassettes again
     aliases: [record]
