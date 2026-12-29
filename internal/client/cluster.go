@@ -108,6 +108,12 @@ func (c *Client) ClusterPing(ctx context.Context) ([]proto.ClusterPingResult, er
 	return clusterCall[[]proto.ClusterPingResult](ctx, c, http.MethodGet, "/cluster/ping", nil)
 }
 
+// ClusterRefreshEndpoints re-detects this node's endpoints and pushes
+// them to every member.
+func (c *Client) ClusterRefreshEndpoints(ctx context.Context) (proto.ClusterRefreshEndpointsResponse, error) {
+	return clusterCall[proto.ClusterRefreshEndpointsResponse](ctx, c, http.MethodPost, "/cluster/refresh-endpoints", nil)
+}
+
 // ClusterDashboard returns live health and resources for every node.
 func (c *Client) ClusterDashboard(ctx context.Context) ([]cluster.NodeDashboard, error) {
 	return clusterCall[[]cluster.NodeDashboard](ctx, c, http.MethodGet, "/cluster/dashboard", nil)

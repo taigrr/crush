@@ -191,6 +191,12 @@ definitions:
         items:
           $ref: '#/definitions/cluster.Endpoint'
         type: array
+      endpoints_version:
+        description: |-
+          EndpointsVersion increases every time the member re-advertises its
+          endpoints (0: never re-advertised, or an older member). Only the
+          member itself may move it forward; see [mergeEndpoints].
+        type: integer
       joined_at:
         type: string
       last_seen:
@@ -3399,6 +3405,15 @@ paths:
       - application/json
       responses: {}
       summary: Ping every member
+      tags:
+      - cluster
+      x-crush-scope: never
+  /cluster/refresh-endpoints:
+    post:
+      produces:
+      - application/json
+      responses: {}
+      summary: Re-advertise this node's endpoints
       tags:
       - cluster
       x-crush-scope: never

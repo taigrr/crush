@@ -47,6 +47,15 @@ type Node struct {
 	api   http.Handler
 
 	endpoints endpointCache
+	// predialed holds probe connections for the next request to use.
+	predialed predialPool
+	// endpointsClock numbers this node's endpoint advertisements.
+	endpointsClock endpointsVersionClock
+	// detectHook, when set (tests only), replaces interface detection.
+	detectHook atomic.Pointer[detectFunc]
+	// endpointWatchInterval is the pause between endpoint re-detections
+	// (negative: never, a seam for tests).
+	endpointWatchInterval time.Duration
 	// probeHook, when set (tests only), replaces network RTT probes;
 	// probeRounds numbers the probe rounds it sees.
 	probeHook   atomic.Pointer[probeFunc]
@@ -199,6 +208,7 @@ func (n *Node) httpClient() *http.Client {
 	}
 	_, clientTLS := tlsConfigs(n.currentCert, n.trustedKeys)
 	n.peerClient, n.peerGen = newPeerHTTPClient(clientTLS), gen
+	n.peerClient.Transport.(*http.Transport).DialTLSContext = n.peerDialTLS(clientTLS)
 	return n.peerClient
 }
 
@@ -256,6 +266,7 @@ func (n *Node) Start(addr string) error {
 	n.listenOn = ln.Addr().String()
 	n.life, n.stopLife = context.WithCancel(context.Background())
 	go n.gossipLoop(n.life, n.gossipInterval)
+	go n.endpointWatchLoop(n.life, n.endpointWatchInterval)
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("Cluster listener stopped", "error", err)

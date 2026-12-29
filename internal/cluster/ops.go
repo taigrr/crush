@@ -159,6 +159,7 @@ func (n *Node) completeJoin(clusterID string, rsp joinResponse, addr, inviterID 
 			}
 			existing, _ := st.Member(m.NodeID)
 			m.Device = mergeDevice(m.NodeID, inviterID, existing.Device, m.Device)
+			m.EndpointsVersion = introducedVersion(m.NodeID, inviterID, m.EndpointsVersion)
 			st.upsertMember(m)
 		}
 		return nil
@@ -298,10 +299,35 @@ func (n *Node) UpgradeAll(ctx context.Context, version string) []error {
 
 // Ping fetches a member's info.
 func (n *Node) Ping(ctx context.Context, m Member) (NodeInfo, time.Duration, error) {
+	res := n.PingMember(ctx, m)
+	return res.Info, res.RTT, res.Err
+}
+
+// PingResult is the outcome of [Node.PingMember].
+type PingResult struct {
+	Info NodeInfo
+	RTT  time.Duration
+	// Endpoint is the address that answered (or was tried last).
+	Endpoint string
+	// WrongPeer names the node that answered at one of the member's
+	// addresses in its place (a stale address now held by someone else).
+	WrongPeer string
+	Err       error
+}
+
+// PingMember fetches a member's info, reporting the endpoint used and
+// any identity mismatch seen on the way.
+func (n *Node) PingMember(ctx context.Context, m Member) PingResult {
 	start := time.Now()
-	var info NodeInfo
-	err := n.callMember(ctx, m, http.MethodGet, "/cluster/v1/info", nil, &info)
-	return info, time.Since(start), err
+	var res PingResult
+	res.Endpoint, res.Err = n.callMemberAt(ctx, m, http.MethodGet, "/cluster/v1/info", nil, &res.Info)
+	res.RTT = time.Since(start)
+	res.WrongPeer = WrongPeerName(res.Err)
+	if res.Err == nil && res.Info.NodeID != m.NodeID {
+		res.Err = fmt.Errorf("%s answered as %s: %w", res.Endpoint, res.Info.Name, errWrongPeer)
+		res.WrongPeer = res.Info.Name
+	}
+	return res
 }
 
 // sendRotate distributes body to every other member. A member that

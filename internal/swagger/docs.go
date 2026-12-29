@@ -769,6 +769,19 @@ const docTemplate = `{
                 "x-crush-scope": "never"
             }
         },
+        "/cluster/refresh-endpoints": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "cluster"
+                ],
+                "summary": "Re-advertise this node's endpoints",
+                "responses": {},
+                "x-crush-scope": "never"
+            }
+        },
         "/cluster/rotate": {
             "post": {
                 "produces": [
@@ -7270,6 +7283,10 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/cluster.Endpoint"
                     }
+                },
+                "endpoints_version": {
+                    "description": "EndpointsVersion increases every time the member re-advertises its\nendpoints (0: never re-advertised, or an older member). Only the\nmember itself may move it forward; see [mergeEndpoints].",
+                    "type": "integer"
                 },
                 "joined_at": {
                     "type": "string"

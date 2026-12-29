@@ -361,7 +361,12 @@ func (n *Node) handleMembers(w http.ResponseWriter, r *http.Request, from Member
 			if m.NodeID == n.id.ID || st.departed(m) {
 				continue
 			}
-			existing, _ := st.Member(m.NodeID)
+			existing, known := st.Member(m.NodeID)
+			if known {
+				m.Endpoints, m.EndpointsVersion = mergeEndpoints(m.NodeID, from.NodeID, existing, m)
+			} else {
+				m.EndpointsVersion = introducedVersion(m.NodeID, from.NodeID, m.EndpointsVersion)
+			}
 			m.Device = mergeDevice(m.NodeID, from.NodeID, existing.Device, m.Device)
 			m.Version = gossipVersion(existing.Version, m.Version)
 			m.LastSeen = time.Time{}

@@ -136,7 +136,8 @@ rejected with an upgrade hint.
 | `crush cluster approve <request\|name>` / `deny` | Decide a pending request (the TUI also prompts). |
 | `crush cluster token` | Print the current join token. |
 | `crush cluster rotate-key` | New key; old tokens stop working. |
-| `crush cluster ping` | Reachability, RTT, and version of each member. |
+| `crush cluster ping` | Reachability, RTT, version, and answering endpoint of each member; flags identity mismatches (`--json`). |
+| `crush cluster refresh-endpoints` | Re-detect this node's addresses now and push them to every member. |
 | `crush cluster name <name>` | Rename this node. |
 | `crush cluster leave` | Leave the cluster. |
 | `crush cluster upgrade [version]` | Upgrade this node, then every member, to one release, and wait until each reports it (`--no-wait`, `--timeout`). |
@@ -149,7 +150,52 @@ rejected with an upgrade hint.
 | `crush run --balance` | Start a new job on the least loaded online node (see Phase 7). |
 
 `--advertise host:port` on `init`/`join` overrides auto-detected
-addresses (useful to pin the WireGuard IP).
+addresses (useful to pin the WireGuard IP). Explicit endpoints are
+authoritative: they are recorded as pinned (`self_endpoints_pinned` in
+`cluster.json`) and never re-detected. Nodes that joined before pinning
+was recorded are treated as pinned when their stored endpoints contain a
+hostname or a loopback address, which detection never produces.
+
+### Roaming
+
+A node's addresses change (DHCP, a new Wi-Fi, a laptop moving between
+networks). Every node re-detects its own direct endpoints every 15s
+(Go has no portable interface-change notification, and listing the
+interfaces is cheap) and, when they changed, stores them under a new
+`endpoints_version` (wall-clock nanoseconds, strictly increasing) and
+pushes its own member record to every member.
+
+- **Authentication.** A known member's endpoints change only when the
+  member itself sends a higher `endpoints_version` over its own
+  mTLS-authenticated connection (an announcement it POSTs, or a gossip
+  pull answered by it). Records relayed by any other member never
+  rewrite them, whatever version they claim. A rejoining member is
+  unknown again (its departure drops the record), so the approver's
+  announcement installs its endpoints.
+- **Gossip** applies the same rule instead of always keeping the stored
+  endpoints, so a member that missed the push learns the new set on its
+  next pull from the roamed node. The set is persisted in `cluster.json`.
+- **Compatibility.** `endpoints_version` is optional JSON; a record
+  without it is version 0 and never replaces a versioned set. Older
+  (v0.95.47) nodes ignore the field and accept a pushed record as before,
+  so a mixed cluster converges.
+
+Every member call (gossip, announcements, broadcasts including
+`upgrade`, ping) picks its endpoint with the same parallel probe as the
+API proxy: every candidate is dialed at once, the fastest node that
+proves to be the member (certificate node ID) wins and is cached, so a
+dead address costs at most the 2s dial timeout, not the call's budget;
+the verified probe connection is handed to the request, so choosing
+costs no extra handshake. Every request also checks the answering
+certificate before anything is written, on fresh and pooled connections
+alike: an endpoint that answers as another node (a stale LAN address now
+held by another member, or by the caller itself) never receives the
+request, is an error rather than a success, and is evicted from the
+cache. Only such never-sent failures are retried, once, on the remaining
+candidates, so no request runs twice; an attempt followed by another has
+its own timeout. `crush cluster ping` shows
+the endpoint that answered and reports `IDENTITY MISMATCH` (JSON
+`wrong_peer`) when a stale address reached the wrong node.
 
 ### Known phase 1 limitations
 

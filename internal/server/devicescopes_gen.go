@@ -102,6 +102,7 @@ var deviceRoutes = map[string]string{
 	"POST /v1/cluster/pairing/offers":                                   "never",
 	"POST /v1/cluster/pairing/offers/{offer_id}/approve":                "never",
 	"POST /v1/cluster/pairing/offers/{offer_id}/reject":                 "never",
+	"POST /v1/cluster/refresh-endpoints":                                "never",
 	"POST /v1/cluster/rotate":                                           "never",
 	"POST /v1/cluster/upgrade":                                          "never",
 	"POST /v1/control":                                                  "never",
