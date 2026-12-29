@@ -50,8 +50,8 @@ test yet. Confidence comes from re-reading the code along each trace.
 | JOB-1 | ShellJobs | ReportedAtMostOnce | natural exit then job_kill: kill reports "terminated" and watcher also sends finished notice | shell/background.go:166,197-209; tools/bash.go:228-232 | real |
 | JOB-2 | ShellJobs | SuppressOnlyIfKilled | kill between ExecStream return and killed computation marks natural exit as killed, notice dropped | shell/background.go:163-166 | real, narrow |
 | JOB-3 | ShellJobs | NoLostNotice | notice dropped when workspace detached/closing; no retry or wake | tools/bash.go:233, backend/backend.go:420-424, backend/agent.go:46,66 | real |
-| REP-1 | ReplicaOwnership | AtMostOneOwner | Import clears owner on target before source releases: transient dual-owner window | backend/transfer.go:185-204,322-359 | real, transient |
-| REP-2 | ReplicaOwnership_QuiescentOneOwner | QuiescentOneOwner | TransferSend error/crash after target import leaves both nodes owning permanently | backend/transfer.go:187-190, cluster.go:370-379 | real |
+| REP-1 | ReplicaOwnership | AtMostOneOwner | Import clears owner on target before source releases: transient dual-owner window | backend/transfer.go:185-204,322-359 | reproduced; fixed in PR #204 (release-then-claim) |
+| REP-2 | ReplicaOwnership_QuiescentOneOwner | QuiescentOneOwner | TransferSend error/crash after target import leaves both nodes owning permanently | backend/transfer.go:187-190, cluster.go:370-379 | reproduced; fixed in PR #204 |
 | REP-3 | ReplicaOwnership_MoveKeepsWrites | MoveKeepsWrites | prompt during move writes on source after export; lost on target | backend/transfer.go:85-92 | reproduced; fixed in PR #191 |
 | REP-4 | ReplicaOwnership_ReplicaNoRegress | ReplicaNoRegress | Apply upserts without version compare; target's older row overwrites source | replica/replica.go:322-350 | real given REP-3 |
 | REP-5 | ReplicaOwnership_ReplicaOnlyFromOwner | ReplicaOnlyFromOwner | stale in-flight batch from old owner applied after move | replica/replica.go:246-248,324-338 | likely, narrow |
