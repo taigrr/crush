@@ -9,8 +9,8 @@
 (*  GosGet(p)      csync/maps.go:88 m.Get under RLock                      *)
 (*  GosFn(p)       csync/maps.go:92 fn() runs with no lock (creates obj p) *)
 (*  GosSet(p)      csync/maps.go:93 m.Set under Lock                       *)
-(*  VSetMap(p)     csync/versionedmap.go:28 m.m.Set (map lock)             *)
-(*  VSetVer(p)     csync/versionedmap.go:29 m.v.Add(1), after unlock       *)
+(*  VSet(p)        csync/versionedmap.go Set/Del: write and m.v.Add(1)     *)
+(*                 both under the map lock (one atomic step).              *)
 (*  VRead          versionedmap.go:22,54 Get/Version (separate calls)      *)
 (*                                                                         *)
 (* Abstracted: RWMutex reader concurrency (all lock-held bodies are one    *)
@@ -33,7 +33,7 @@ VARIABLES
   ret,      \* p -> object returned by GetOrSet
   vmap,     \* VersionedMap: number of Sets visible in map
   vver,     \* VersionedMap: version counter
-  vpc       \* p -> "idle" | "ver" | "done"
+  vpc       \* p -> "idle" | "done"
 
 vars == <<cnt, updDone, takeVal, takers, tpc, gval, gpc, ret, vmap, vver, vpc>>
 None == "none"
@@ -65,14 +65,12 @@ GosSet(p) == gpc[p] = "set" /\ gval' = p
   /\ gpc' = [gpc EXCEPT ![p] = "done"] /\ ret' = [ret EXCEPT ![p] = p]
   /\ UNCHANGED <<cnt, updDone, takeVal, takers, tpc, vmap, vver, vpc>>
 
-VSetMap(p) == vpc[p] = "idle" /\ vmap' = vmap + 1 /\ vpc' = [vpc EXCEPT ![p] = "ver"]
-  /\ UNCHANGED <<cnt, updDone, takeVal, takers, tpc, gval, gpc, ret, vver>>
-
-VSetVer(p) == vpc[p] = "ver" /\ vver' = vver + 1 /\ vpc' = [vpc EXCEPT ![p] = "done"]
-  /\ UNCHANGED <<cnt, updDone, takeVal, takers, tpc, gval, gpc, ret, vmap>>
+VSet(p) == vpc[p] = "idle" /\ vmap' = vmap + 1 /\ vver' = vver + 1
+  /\ vpc' = [vpc EXCEPT ![p] = "done"]
+  /\ UNCHANGED <<cnt, updDone, takeVal, takers, tpc, gval, gpc, ret>>
 
 Next == \E p \in Procs : Update(p) \/ Take(p) \/ GosGet(p) \/ GosFn(p) \/ GosSet(p)
-                         \/ VSetMap(p) \/ VSetVer(p)
+                         \/ VSet(p)
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
@@ -87,6 +85,6 @@ GetOrSetSingleValue ==
   \A p, q \in Procs : gpc[p] = "done" /\ gpc[q] = "done" => ret[p] = ret[q]
 \* A reader seeing Version()=v sees at least v Sets (true) ...
 VersionNotAhead == vver <= vmap
-\* ... but map content can be newer than Version() (versionedmap.go:28-29).
+\* ... and map content is never newer than Version() (bumped under the lock).
 VersionMatchesContent == vver = vmap
 ====

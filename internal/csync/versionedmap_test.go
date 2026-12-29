@@ -87,3 +87,31 @@ func TestVersionedMap_ConcurrentAccess(t *testing.T) {
 	require.GreaterOrEqual(t, vm.Version(), expectedMinVersion)
 	require.Equal(t, 0, vm.Len())
 }
+
+// TestVersionedMap_VersionMatchesContent checks that no reader can observe
+// new content at the old version (UtilCsyncVersion, VersionMatchesContent).
+func TestVersionedMap_VersionMatchesContent(t *testing.T) {
+	t.Parallel()
+
+	vm := NewVersionedMap[string, int]()
+	var stale []string
+	check := func(op string, wantVersion uint64) func() {
+		return func() {
+			if !vm.m.mu.TryRLock() {
+				return
+			}
+			defer vm.m.mu.RUnlock()
+			if vm.v.Load() < wantVersion {
+				stale = append(stale, op)
+			}
+		}
+	}
+
+	vm.afterWrite = check("set", 1)
+	vm.Set("key", 1)
+	vm.afterWrite = check("del", 2)
+	vm.Del("key")
+
+	require.Empty(t, stale, "content visible at an older version")
+	require.Equal(t, uint64(2), vm.Version())
+}
