@@ -114,17 +114,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// another turn's stack does not inherit that turn's policy.
 	ctx = permission.WithPolicy(ctx, call.PermissionPolicy)
 
-	// genCtx/cancel are the run context and its cancel func. For the
-	// accepted (fire-and-forget) dispatch path they are created under
-	// dispatchMu below so a concurrent Cancel can observe the
-	// activeRequests entry before the assistant message exists. For
-	// the in-process path they stay nil here and are created later,
-	// preserving the original ordering.
+	// genCtx/cancel are the run context and its cancel func. They are
+	// created and registered under dispatchMu below, on both the
+	// accepted and the in-process path, so a concurrent Cancel or a
+	// second Run observes the activeRequests entry before any DB work.
 	var (
-		genCtx           context.Context
-		cancel           context.CancelFunc
-		activeRegistered bool
-		userMsgCreated   bool
+		genCtx         context.Context
+		cancel         context.CancelFunc
+		userMsgCreated bool
 		// activeReleased guards releaseActiveOnce below: a queue
 		// hand-off (success or cancel) keeps this call's frame on the
 		// stack until the entire recursive chain of queued turns
@@ -192,20 +189,32 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		genCtx, cancel = context.WithCancel(runCtx)
 		a.activeRequests.Set(call.SessionID, cancel)
 		a.activeTurns.set(call.SessionID, activeTurn{runID: call.RunID, policy: call.PermissionPolicy})
-		activeRegistered = true
 		call.Accepted.Close()
 		mu.Unlock()
 
 		defer a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
-	} else if a.enqueueIfActive(call) {
-		// Queued behind the active turn. enqueueCall strips OnComplete:
-		// the caller that supplied the hook (typically coordinator.Run)
-		// has its own retry/coalesce scope that ends when it returns, so
-		// by the time the queue drains nobody is left to consume the
-		// buffered terminal event. The recursive Run will fall back to
-		// the default broker publish, which is what existing subscribers
-		// expect for queued turns.
-		return nil, nil
+	} else {
+		// In-process path (no accept reservation). The busy check and
+		// the active registration happen under one hold of the dispatch
+		// lock, exactly like the accepted path above: checking under the
+		// lock and registering later let a second turn pass the same
+		// check and stream concurrently, with Cancel reaching only one
+		// of them. A queued call has OnComplete stripped by enqueueCall
+		// (see its doc).
+		mu := a.sessionMu(call.SessionID)
+		mu.Lock()
+		if a.isSessionActive(call.SessionID) {
+			a.enqueueCall(call)
+			mu.Unlock()
+			return nil, nil
+		}
+		runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+		genCtx, cancel = context.WithCancel(runCtx)
+		a.activeRequests.Set(call.SessionID, cancel)
+		a.activeTurns.set(call.SessionID, activeTurn{runID: call.RunID, policy: call.PermissionPolicy})
+		mu.Unlock()
+
+		defer a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
 	}
 
 	a.setStopReason(ctx, call.SessionID, session.StopReasonRunning)
@@ -371,17 +380,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Add the session to the context.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 
-	// For the accepted dispatch path the run context and cancel func
-	// were already created and registered under dispatchMu above; reuse
-	// them. For the in-process path create them here, preserving the
-	// original ordering.
-	if !activeRegistered {
-		genCtx, cancel = context.WithCancel(ctx)
-		a.activeRequests.Set(call.SessionID, cancel)
-		a.activeTurns.set(call.SessionID, activeTurn{runID: call.RunID, policy: call.PermissionPolicy})
-
-		defer a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
-	}
 	// skipRunComplete is set just before the queued-recursion path so
 	// the outer Run doesn't publish a RunComplete that would race
 	// with — and be superseded by — the recursive call's own

@@ -2,8 +2,9 @@
 \* Models sessionAgent.Run admission for one session
 \* (internal/agent/run.go, internal/agent/queue.go).
 \*  - Accepted path: busy check + activeRequests.Set atomic under dispatchMu.
-\*  - In-process path: enqueueIfActive checks busy under dispatchMu, but
-\*    activeRequests.Set happens later, outside the lock (run.go:392).
+\*  - In-process path: Fixed=FALSE is the pre-fix code (busy check under
+\*    dispatchMu, activeRequests.Set later outside it). Fixed=TRUE is the
+\*    current code: check and register under one hold of dispatchMu.
 \*  - releaseActiveOnce deletes activeRequests[session] unconditionally.
 \*  - Cancel cancels whatever cancel func is registered.
 EXTENDS Naturals, FiniteSets
