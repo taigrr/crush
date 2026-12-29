@@ -20,7 +20,8 @@
 (***************************************************************************)
 EXTENDS FiniteSets
 
-CONSTANTS Editors, Others
+CONSTANTS Editors, Others,
+  CheckUnchanged  \* CKPT-4 fix: checkpoint.WriteFileIfUnchanged.
 
 VARIABLES file, pc, readAs, applied
 
@@ -40,6 +41,7 @@ EditRead(e) ==
 
 EditWrite(e) ==
   /\ pc[e] = "await"
+  /\ CheckUnchanged => file = readAs[e]
   /\ file' = readAs[e] \cup {e}
   /\ applied' = applied \cup {e}
   /\ pc' = [pc EXCEPT ![e] = "done"]
@@ -51,7 +53,13 @@ OtherWrite(o) ==
   /\ applied' = applied \cup {o}
   /\ UNCHANGED <<pc, readAs>>
 
-Next == \/ \E e \in Editors : EditRead(e) \/ EditWrite(e)
+\* WriteFileIfUnchanged saw a different file: ErrFileChanged, nothing written.
+EditReject(e) ==
+  /\ CheckUnchanged /\ pc[e] = "await" /\ file # readAs[e]
+  /\ pc' = [pc EXCEPT ![e] = "done"]
+  /\ UNCHANGED <<file, readAs, applied>>
+
+Next == \/ \E e \in Editors : EditRead(e) \/ EditWrite(e) \/ EditReject(e)
         \/ \E o \in Others : OtherWrite(o)
 
 Spec == Init /\ [][Next]_vars

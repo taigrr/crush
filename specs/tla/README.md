@@ -112,7 +112,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | CKPT-1 | CheckpointSnapshot | SnapshotPreTurn | snapshot goroutine runs concurrently with the turn's tools; checkpoint for message can include that turn's own edits, restore doesn't undo it | agent/run.go:355,365-382; checkpoint/repo.go:206-262 | real, reproduced; fixed in PR #169 |
 | CKPT-2 | CheckpointSnapshotTorn | SnapshotConsistent | buildTree reads files one at a time with only snapshotMu; concurrent tool writes give a torn snapshot | checkpoint/repo.go:405-519; tools/edit.go:273 | real, reproduced; fixed in PRs #184 + #192 |
 | CKPT-3 | CheckpointSnapshotRestore | RestoreExact | restore has no busy check and no lock; tool writes interleave, restore returns success but tree differs from snapshot | backend/snapshot.go:59-67; checkpoint/service.go:211-237; repo.go:637-699 | real, reproduced; fixed in PR #192 |
-| CKPT-4 | CheckpointEdit | NoLostUpdate | edit reads, waits for permission, writes without staleness check; concurrent write silently lost | tools/edit.go:220-273; filetracker/service.go:43-52 | real |
+| CKPT-4 | CheckpointEdit | NoLostUpdate | edit reads, waits for permission, writes without staleness check; concurrent write silently lost | tools/edit.go:220-273; filetracker/service.go:43-52 | real, reproduced; fixed in PR #196 |
 | CKPT-5 | (not modelled) | - | pre-fork stash uses constant messageID; unique index + dedupe returns first stash forever, any session | fork/service.go:188; checkpoint/service.go:168-171 | real (deterministic) |
 | CKPT-6 | (not modelled) | - | concurrent CreateSnapshot same message: loser's cleanup DeleteSnapshotRef removes winner's ref | checkpoint/service.go:168-204 | likely, narrow |
 
