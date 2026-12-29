@@ -46,7 +46,8 @@
 (*  Dispatch    run.go:994-1100 dispatchNextQueued under sessionMu: mark   *)
 (*              filter, empty -> clear mark if no accepted, else pop head, *)
 (*              outerOwesRunComplete, BeginAccepted, recurse.              *)
-(*  Exit        run.go:213 deferred setStopReason(final) + RunComplete     *)
+(*  Exit        deferred finishStopReason (skipped if another turn is      *)
+(*              active, AQ-6) + RunComplete                                *)
 (*              defer when skipRunComplete is false.                       *)
 (*  Cancel      queue.go:290-345 Cancel/cancelLocked; coordinator.go:1908. *)
 (*  CancelAll   queue.go:440-450 cancelAndClearQueue (one pass of          *)
@@ -340,7 +341,9 @@ Dispatch(x) ==
                  errs, subClk, epoch, wpc, wep, badIdle>>
 
 Exit(x) ==
-  /\ pc[x] = "exit" /\ stop' = "done" /\ pc' = [pc EXCEPT ![x] = "done"]
+  /\ pc[x] = "exit" /\ pc' = [pc EXCEPT ![x] = "done"]
+  \* AQ-6: finishStopReason skips the write once another turn is active.
+  /\ stop' = IF active = None THEN "done" ELSE stop
   /\ UNCHANGED <<seq, origQ, direct, released, queue, active, canceled,
                  seqGen, cnt, mark, rc, sumDone, waitFor, cancels, errs,
                  subClk, inQAtCancel, badPoison, badQDrop, epoch, wpc, wep, badIdle, child, hp>>
@@ -349,7 +352,8 @@ Exit(x) ==
 \* recursive Run it handed off to has returned.
 TailExit(x) ==
   /\ pc[x] = "tail" /\ pc[child[x]] = "done"
-  /\ stop' = "done" /\ pc' = [pc EXCEPT ![x] = "done"]
+  /\ stop' = IF active = None THEN "done" ELSE stop
+  /\ pc' = [pc EXCEPT ![x] = "done"]
   /\ UNCHANGED <<seq, origQ, direct, released, queue, active, canceled,
                  seqGen, cnt, mark, rc, sumDone, waitFor, cancels, errs,
                  subClk, inQAtCancel, badPoison, badQDrop, epoch, wpc, wep,

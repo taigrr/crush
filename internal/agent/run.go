@@ -260,7 +260,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 	a.setStopReason(ctx, call.SessionID, session.StopReasonRunning)
 	defer func() {
-		a.setStopReason(ctx, call.SessionID, turnStopReason(ctx, retErr))
+		a.finishStopReason(ctx, call.SessionID, turnStopReason(ctx, retErr), activeReleased)
 	}()
 
 	// Copy mutable fields under lock to avoid races with

@@ -83,7 +83,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | AQ-3 | AgentQueueSumOverlap | OneTurn | active cleared before Summarize registers; second turn goes active; summarize overwrites/deletes its cancel | agent/run.go:928,951; summarize.go:51 | fixed in PR #197 (reproduced: TestRun_AutoSummarizeKeepsTurnActive) |
 | AQ-4 | AgentQueueSumStrand | NoStrandedQueue | canceled summarize returns without dispatch; queue stranded | agent/run.go:931; summarize.go:168 | fixed in PR #205 (auto-summarize half by #202; cancel-on-entry strand reproduced: TestRun_CancelOnEntryHandsOffQueue) |
 | AQ-5 | AgentQueueSumIdle | IdleMeansIdle | WaitForIdle/IsBusy report idle mid-turn during summarize gap | agent/run.go:928; summarize.go:51 | fixed in PR #197 with AQ-3 (same gap, same test) |
-| AQ-6 | AgentQueueStaleStop | StopRunningWhileStreaming | previous turn's deferred setStopReason writes completed over next turn's running | agent/run.go:211-213,951,994 | real, low |
+| AQ-6 | AgentQueueStaleStop | StopRunningWhileStreaming | previous turn's deferred setStopReason writes completed over next turn's running | agent/run.go:211-213,951,994 | fixed in PR #208 (reproduced: TestRun_StaleStopReasonAfterHandOff) |
 
 ### Round 2
 
