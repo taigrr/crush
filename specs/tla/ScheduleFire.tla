@@ -42,65 +42,79 @@ Advance == now < MaxClock /\ now' = now + 1
            /\ UNCHANGED <<up, pc, present, runs, nextRun, fireSlot,
                           delivered, deliveries, failedRuns>>
 
+\* Fixed (SCH-2): fireOne first persists the claim (Runs++, NextRun =
+\* next(now)), then calls s.fire, then settles. A crash after the claim
+\* loses that wake-up (at-most-once) instead of re-firing the slot.
+\* failedRuns counts runs lost this way.
+Claim ==
+  /\ up /\ pc = "idle" /\ present /\ runs < MaxRuns /\ nextRun <= now
+  /\ pc' = "claimed" /\ fireSlot' = nextRun
+  /\ runs' = runs + 1 /\ nextRun' = now + 1
+  /\ UNCHANGED <<now, up, present, delivered, deliveries, failedRuns>>
+
 \* s.fire(ctx, j): ok or fail chosen nondeterministically.
 TickFire(ok) ==
-  /\ up /\ pc = "idle" /\ present /\ nextRun <= now
+  /\ up /\ pc = "claimed"
   /\ pc' = (IF ok THEN "firedOk" ELSE "firedFail")
-  /\ fireSlot' = nextRun
   /\ (IF ok THEN /\ deliveries' = deliveries + 1
-                 /\ delivered' = delivered \cup {nextRun}
+                 /\ delivered' = delivered \cup {fireSlot}
             ELSE UNCHANGED <<deliveries, delivered>>)
-  /\ UNCHANGED <<now, up, present, runs, nextRun, failedRuns>>
+  /\ UNCHANGED <<now, up, present, runs, nextRun, fireSlot, failedRuns>>
 
-\* Fixed (SCH-1): a failed delivery is not counted; the same run is
-\* retried after retryDelay (modelled as the next slot).
 UpdateAfter ==
   /\ up /\ pc = "firedOk"
-  /\ runs' = runs + 1
-  /\ (IF runs + 1 >= MaxRuns
-        THEN present' = FALSE /\ UNCHANGED nextRun
-        ELSE present' = TRUE /\ nextRun' = now + 1)
+  /\ present' = (runs < MaxRuns)
   /\ pc' = "idle"
-  /\ UNCHANGED <<now, up, fireSlot, delivered, deliveries, failedRuns>>
-
-UpdateAfterFail ==
-  /\ up /\ pc = "firedFail"
-  /\ nextRun' = now + 1
-  /\ pc' = "idle"
-  /\ UNCHANGED <<now, up, present, runs, fireSlot, delivered, deliveries,
+  /\ UNCHANGED <<now, up, runs, nextRun, fireSlot, delivered, deliveries,
                  failedRuns>>
 
+\* SCH-1: a failed delivery releases the claim and retries after retryDelay.
+UpdateAfterFail ==
+  /\ up /\ pc = "firedFail"
+  /\ runs' = runs - 1 /\ nextRun' = now + 1
+  /\ pc' = "idle"
+  /\ UNCHANGED <<now, up, present, fireSlot, delivered, deliveries,
+                 failedRuns>>
+
+\* Tick removes a job whose final run was claimed before a crash.
+Cleanup ==
+  /\ up /\ pc = "idle" /\ present /\ runs >= MaxRuns
+  /\ present' = FALSE
+  /\ UNCHANGED <<now, up, pc, runs, nextRun, fireSlot, delivered,
+                 deliveries, failedRuns>>
+
 Crash == up /\ up' = FALSE /\ pc' = "idle"
+         /\ failedRuns' = (IF pc \in {"claimed", "firedFail"} THEN failedRuns + 1 ELSE failedRuns)
          /\ UNCHANGED <<now, present, runs, nextRun, fireSlot,
-                        delivered, deliveries, failedRuns>>
+                        delivered, deliveries>>
 
 Restart == ~up /\ up' = TRUE
            /\ UNCHANGED <<now, pc, present, runs, nextRun, fireSlot,
                           delivered, deliveries, failedRuns>>
 
-Next == Advance \/ TickFire(TRUE) \/ TickFire(FALSE) \/ UpdateAfter
-        \/ UpdateAfterFail
-        \/ Crash \/ Restart
+Next == Advance \/ Claim \/ TickFire(TRUE) \/ TickFire(FALSE) \/ UpdateAfter
+        \/ UpdateAfterFail \/ Cleanup \/ Crash \/ Restart
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK == /\ now \in 0..MaxClock /\ runs \in 0..MaxRuns
-          /\ pc \in {"idle", "firedOk", "firedFail"}
+          /\ pc \in {"idle", "claimed", "firedOk", "firedFail"}
 
 Bound == deliveries <= MaxRuns + 1
 
 \* Docs: "Tick fires every due, unpaused job once". A slot (NextRun value)
 \* is delivered at most once.
 FireAtMostOncePerSlot ==
-  [][\A ok \in BOOLEAN : TickFire(ok) /\ ok => nextRun \notin delivered]_vars
+  [][TickFire(TRUE) => fireSlot \notin delivered]_vars
 
 \* MaxRuns "caps the number of wake-ups".
 MaxRunsRespected == deliveries <= MaxRuns
 
 \* A counted run corresponds to a delivered wake-up (no lost fire).
-NoLostFire == runs <= deliveries
+\* Runs lost to a crash between claim and delivery are accepted.
+NoLostFire == pc = "idle" => runs <= deliveries + failedRuns
 
 \* Missed slots fire once, not as a burst: after a fire is recorded the
 \* next run is strictly in the future.
-NoBurst == [][(UpdateAfter \/ UpdateAfterFail) /\ present' => nextRun' > now]_vars
+NoBurst == [][(Claim \/ UpdateAfterFail) => nextRun' > now]_vars
 ====
