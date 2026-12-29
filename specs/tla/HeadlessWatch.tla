@@ -26,7 +26,8 @@
 (*   WSub/WCheck  headless/watch.go:280-286 SubscribeEvents, then          *)
 (*                watch.go:82-89 CheckIdle: !busy -> LastOutcome.          *)
 (*   WRecv        watch.go:118-158 RunComplete: busy -> held, else return. *)
-(*   WPoll        watch.go:112-115 pollTick: !busy -> return *held.        *)
+(*   WPoll        watch.go pollTick: !busy -> settleHeld: history's last   *)
+(*                turn if it differs from *held (HL-2 fix).                *)
 (*   busy         watch.go:77-80 GetAgentSessionInfo.IsBusy ->             *)
 (*                IsSessionBusy: active, acceptedRuns > 0, or queued       *)
 (*                prompts (WBusy, HL-1 fix).                               *)
@@ -148,15 +149,17 @@ WRecv ==
     /\ chan' = Tail(chan)
     /\ IF WBusy THEN /\ held' = Head(chan)
                     /\ UNCHANGED <<wphase, result, snapIdle, snapLatest>>
-               ELSE /\ Return(Head(chan))
+               ELSE /\ Return(lastFinished) \* settleHeld (HL-2 fix)
                     /\ UNCHANGED held
     /\ UNCHANGED <<st, queue, active, accepted, lastFinished>>
 
+\* settleHeld (HL-2 fix): once idle, a later turn's final assistant
+\* message in history wins over the held outcome.
 WPoll ==
     /\ wphase = "watch"
     /\ held # None
     /\ ~WBusy
-    /\ Return(held)
+    /\ Return(lastFinished)
     /\ UNCHANGED <<st, queue, active, accepted, chan, lastFinished, held>>
 
 Next ==

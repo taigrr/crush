@@ -29,6 +29,9 @@ type fakeWatchClient struct {
 	grants    []proto.PermissionGrant
 	answers   []proto.QuestionAnswer
 	resolved  bool
+	// afterBusy, when set, runs (once, under mu) right after the busy
+	// answer is computed, so a test can change state between two polls.
+	afterBusy func(f *fakeWatchClient)
 }
 
 func newFakeWatchClient() *fakeWatchClient {
@@ -61,7 +64,12 @@ func (f *fakeWatchClient) GetAgentSessionInfo(context.Context, string, string) (
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.busyCalls++
-	return &proto.AgentSession{IsBusy: f.busy}, nil
+	busy := f.busy
+	if hook := f.afterBusy; hook != nil {
+		f.afterBusy = nil
+		hook(f)
+	}
+	return &proto.AgentSession{IsBusy: busy}, nil
 }
 
 func (f *fakeWatchClient) GetPendingPrompts(context.Context, string, string) (proto.PendingPrompts, error) {
@@ -71,6 +79,8 @@ func (f *fakeWatchClient) GetPendingPrompts(context.Context, string, string) (pr
 }
 
 func (f *fakeWatchClient) ListMessages(context.Context, string, string) ([]proto.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.messages, f.msgErr
 }
 
@@ -417,4 +427,40 @@ func TestWatch_RechecksPromptsWhenOurTurnStarts(t *testing.T) {
 	}}
 	out := Watch(t.Context(), c, WatchRequest{SessionID: "S", Tracker: tr, Events: c.events, StopOnBlock: true, Timeout: 2 * time.Second})
 	require.Equal(t, StatusBlocked, out.Status, "a prompt that arrived before our user message is still reported")
+}
+
+// TestWatch_FollowSessionPollReturnsLatestTurn covers HL-2: a follow-session
+// watch holds turn A's outcome while the session is busy with queued turn
+// B. B releases its slot before publishing its own RunComplete, so the
+// poll sees idle first; it must report B (the turn that ended last, final
+// in history), not the held A.
+func TestWatch_FollowSessionPollReturnsLatestTurn(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeWatchClient()
+	c.setBusy(true)
+	c.messages = []proto.Message{asst("m1", "first")}
+	c.afterBusy = func(f *fakeWatchClient) {
+		// The held check saw busy; now turn B finishes and releases.
+		f.messages = []proto.Message{asst("m1", "first"), asst("m2", "second")}
+		f.busy = false
+	}
+	c.events <- pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{SessionID: "S", MessageID: "m1", Text: "first"}}
+	out := Watch(t.Context(), c, WatchRequest{WorkspaceID: "ws", SessionID: "S", Tracker: NewTracker("S", "", nil), Events: c.events, Timeout: 5 * time.Second})
+	require.Equal(t, "m2", out.MessageID, "returned the held earlier turn instead of the one that ended last")
+	require.Equal(t, "second", out.Text)
+}
+
+// TestWatch_FollowSessionStaleEventWhenIdle covers the other HL-2 path: the
+// earlier turn's RunComplete is read only after the later turn already
+// released, so the watch is idle on receipt; it must still report the
+// later turn.
+func TestWatch_FollowSessionStaleEventWhenIdle(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeWatchClient()
+	c.messages = []proto.Message{asst("m1", "first"), asst("m2", "second")}
+	c.events <- pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{SessionID: "S", MessageID: "m1", Text: "first"}}
+	out := Watch(t.Context(), c, WatchRequest{WorkspaceID: "ws", SessionID: "S", Tracker: NewTracker("S", "", nil), Events: c.events, Timeout: 5 * time.Second})
+	require.Equal(t, "m2", out.MessageID)
 }
