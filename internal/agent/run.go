@@ -234,13 +234,28 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// in an idle session's queue until some unrelated prompt arrives.
 	// Installed before the stop-reason and RunComplete defers so both
 	// have run when the next turn starts.
+	//
+	// An error before the RunComplete defer is installed still owes this
+	// turn its terminal event: a dequeued prompt has no other publisher
+	// (the backend fallback only covers the prompt it dispatched
+	// directly, and that one carries the coordinator's OnComplete hook,
+	// which publishRunComplete prefers), so a caller waiting on its RunID
+	// would hang.
 	defer func() {
 		if handedOff {
 			return
 		}
 		a.releaseActiveOnce(call.SessionID, cancel, &activeReleased)
+		if !rcInstalled && retErr != nil {
+			a.publishRunComplete(ctx, call, notify.RunComplete{
+				SessionID: call.SessionID,
+				RunID:     call.RunID,
+				Error:     describeRunError(retErr),
+				Cancelled: errors.Is(retErr, context.Canceled),
+			})
+		}
 		var skip bool
-		result, retErr = a.dispatchNextQueued(ctx, call, nil, result, retErr, &skip, rcInstalled)
+		result, retErr = a.dispatchNextQueued(ctx, call, nil, result, retErr, &skip, true)
 	}()
 
 	a.setStopReason(ctx, call.SessionID, session.StopReasonRunning)

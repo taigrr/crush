@@ -25,7 +25,7 @@
 (*  DrainStep   run.go:520 drainQueueForStep (queue.go:174-197) drops      *)
 (*              mark-covered queued calls and publishes their RunComplete. *)
 (*  Cancel-on-entry (AQ-4) and ErrEarly/ErrLate/SumFail (AQ-1) also hand  *)
-(*              off to dispatchNextQueued (edisp/ldisp); for errors via    *)
+(*              off to dispatchNextQueued (ldisp); for errors via          *)
 (*              Run's fallback defer.                                      *)
 (*  Finish      run.go:806/812/924/951 releaseActiveOnce then              *)
 (*              dispatchNextQueued (normal, cancel, provider error).       *)
@@ -193,8 +193,10 @@ ErrEarly(x) ==
   /\ LET r == RelActive(x) IN
        active' = r[1] /\ released' = r[2] /\ epoch' = r[3]
   /\ stop' = "done"
-  /\ pc' = [pc EXCEPT ![x] = "edisp"]
-  /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark, rc, hp,
+  \* AQ-2: Run's fallback defer publishes the turn's RunComplete first.
+  /\ rc' = PubRC(x) /\ hp' = PubHP(x)
+  /\ pc' = [pc EXCEPT ![x] = "ldisp"]
+  /\ UNCHANGED <<seq, origQ, direct, queue, canceled, seqGen, cnt, mark,
                  sumDone, waitFor, cancels, subClk, inQAtCancel, badPoison,
                  badQDrop, wpc, wep, badIdle, child>>
 
@@ -300,7 +302,7 @@ SumRel(x) ==
                  badPoison, badQDrop, wpc, wep, badIdle, child, hp>>
 
 Dispatch(x) ==
-  /\ pc[x] \in {"disp", "edisp", "ldisp"}
+  /\ pc[x] \in {"disp", "ldisp"}
   /\ LET dropIdx == {i \in 1..Len(queue) : Covered(queue[i].qs)}
          fq == SelectSeq(queue, LAMBDA e : ~Covered(e.qs))
          rc1 == DropRC(rc, dropIdx)
@@ -311,11 +313,8 @@ Dispatch(x) ==
      /\ IF fq = <<>> THEN
           /\ queue' = <<>>
           /\ mark' = IF cnt = 0 THEN 0 ELSE mark
-          \* disp: the RunComplete defer; edisp: the backend fallback for a
-          \* direct call (no RunComplete defer yet); ldisp: already published.
-          /\ rc' = CASE pc[x] = "disp" -> (IF Hooked(x) THEN rc1 ELSE [rc1 EXCEPT ![RID(x)] = @ + 1])
-                    [] pc[x] = "edisp" -> (IF direct[x] /\ RID(x) \notin hp1 THEN [rc1 EXCEPT ![RID(x)] = @ + 1] ELSE rc1)
-                    [] OTHER -> rc1
+          \* disp: the RunComplete defer publishes; ldisp: already published.
+          /\ rc' = IF pc[x] = "disp" THEN (IF Hooked(x) THEN rc1 ELSE [rc1 EXCEPT ![RID(x)] = @ + 1]) ELSE rc1
           /\ hp' = IF pc[x] = "disp" /\ Hooked(x) THEN hp1 \cup {RID(x)} ELSE hp1
           /\ pc' = [y \in Procs |-> IF y = x THEN "exit"
                                     ELSE IF y \in dropIds THEN "done" ELSE pc[y]]
