@@ -919,10 +919,7 @@ func TestDeviceStreamCreditBoundedByRing(t *testing.T) {
 		tune: streamTuning{ring: 4, blocked: 50 * time.Millisecond},
 	}
 	s.cond = newCond(s)
-	for {
-		if !s.waitCredit(t.Context()) {
-			break
-		}
+	for s.waitCredit(t.Context()) {
 		s.mu.Lock()
 		s.remember(ringFrame{seq: s.sent, data: []byte("x")})
 		s.sent++

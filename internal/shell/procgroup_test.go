@@ -80,6 +80,7 @@ func killAfterTest(t *testing.T, pids *[]int) {
 }
 
 func TestProcessTreeKilled(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(t *testing.T, m *BackgroundShellManager, bg *BackgroundShell){
 		"kill": func(t *testing.T, m *BackgroundShellManager, bg *BackgroundShell) {
 			require.NoError(t, m.Kill(bg.ID))
