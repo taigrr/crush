@@ -474,6 +474,8 @@ type UI struct {
 	// bundles caches recently loaded session bundles for instant
 	// preview, restore, and commit (see session_bundle_cache.go).
 	bundles bundleCache
+	// loadSeq numbers session-load requests; only the newest may commit.
+	loadSeq uint64
 	// Session move progress (see sidebar_transfers.go).
 	transfers        []proto.TransferStatus
 	transferRoot     string
@@ -659,7 +661,7 @@ func (m *UI) loadInitialSession() tea.Cmd {
 			if err != nil || len(sessions) == 0 {
 				return nil
 			}
-			return m.loadSession(sessions[0].ID)()
+			return loadSessionRequestMsg{sessionID: sessions[0].ID}
 		}
 	default:
 		return nil

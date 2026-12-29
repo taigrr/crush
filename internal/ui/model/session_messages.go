@@ -16,6 +16,9 @@ import (
 // preview, swaps in the new session and files, syncs dialogs, starts LSPs,
 // loads the message history, and refreshes prompt history and layout.
 func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
+	if msg.seq != m.loadSeq {
+		return nil
+	}
 	// Re-sync the cached yolo indicator from the value fetched off the
 	// Update goroutine alongside this session load (msg.yolo).
 	// m.yoloMode is otherwise only refreshed on this client's own
@@ -33,6 +36,9 @@ func (m *UI) handleLoadSession(msg loadSessionMsg) []tea.Cmd {
 // handleLoadSession (without the yolo re-sync or pill auto-expand) and then
 // switches to the session's worktree.
 func (m *UI) handleLoadSessionAndSwitchWorktree(msg loadSessionAndSwitchWorktreeMsg) []tea.Cmd {
+	if msg.seq != m.loadSeq {
+		return nil
+	}
 	cmds, ok := m.applySessionLoad(msg.loadSessionMsg, false)
 	if !ok {
 		return cmds
