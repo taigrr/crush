@@ -580,8 +580,14 @@ func (a *sessionAgent) IsBusy() bool {
 //
 // Run itself must use isSessionActive so a prompt is never queued behind
 // its own accept reservation.
+//
+// Queued prompts also count. A finishing turn releases its active slot
+// before dispatchNextQueued reserves an accept for the next queued prompt
+// (the release must come first, see dispatchNextQueued), and observers
+// such as `crush session wait` must not see the session as idle in that
+// window while a follow-up is still waiting to run.
 func (a *sessionAgent) IsSessionBusy(sessionID string) bool {
-	if a.isSessionActive(sessionID) {
+	if a.isSessionActive(sessionID) || a.QueuedPrompts(sessionID) > 0 {
 		return true
 	}
 	if a.acceptedRuns == nil {

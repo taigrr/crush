@@ -28,8 +28,8 @@
 (*   WRecv        watch.go:118-158 RunComplete: busy -> held, else return. *)
 (*   WPoll        watch.go:112-115 pollTick: !busy -> return *held.        *)
 (*   busy         watch.go:77-80 GetAgentSessionInfo.IsBusy ->             *)
-(*                agent/queue.go:582-593 IsSessionBusy (active or          *)
-(*                acceptedRuns > 0).                                       *)
+(*                IsSessionBusy: active, acceptedRuns > 0, or queued       *)
+(*                prompts (WBusy, HL-1 fix).                               *)
 (*                                                                         *)
 (* Abstracted: message streaming, permissions/blocking, timeouts, cancel,  *)
 (* summarize, errors, denial reconciliation; Submit enqueues whenever the  *)
@@ -62,6 +62,11 @@ TypeOK ==
     /\ snapLatest \in BOOLEAN
 
 Busy == active # None \/ accepted > 0
+
+\* What the watcher sees: IsSessionBusy also counts queued prompts (HL-1
+\* fix, agent/queue.go IsSessionBusy), covering the release -> dispatch
+\* window. Admission (Submit) still only looks at Busy.
+WBusy == Busy \/ queue # <<>>
 
 \* Events published before the watcher subscribed are never seen by it.
 Publish(t) == chan' = IF wphase = "init" THEN chan ELSE Append(chan, t)
@@ -132,7 +137,7 @@ WSub ==
 
 WCheck ==
     /\ wphase = "sub"
-    /\ IF ~Busy THEN Return(lastFinished)
+    /\ IF ~WBusy THEN Return(lastFinished)
                 ELSE /\ wphase' = "watch"
                      /\ UNCHANGED <<result, snapIdle, snapLatest>>
     /\ UNCHANGED <<st, queue, active, accepted, chan, lastFinished, held>>
@@ -141,7 +146,7 @@ WRecv ==
     /\ wphase = "watch"
     /\ chan # <<>>
     /\ chan' = Tail(chan)
-    /\ IF Busy THEN /\ held' = Head(chan)
+    /\ IF WBusy THEN /\ held' = Head(chan)
                     /\ UNCHANGED <<wphase, result, snapIdle, snapLatest>>
                ELSE /\ Return(Head(chan))
                     /\ UNCHANGED held
@@ -150,7 +155,7 @@ WRecv ==
 WPoll ==
     /\ wphase = "watch"
     /\ held # None
-    /\ ~Busy
+    /\ ~WBusy
     /\ Return(held)
     /\ UNCHANGED <<st, queue, active, accepted, chan, lastFinished, held>>
 
