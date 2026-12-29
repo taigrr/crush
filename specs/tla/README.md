@@ -56,7 +56,7 @@ test yet. Confidence comes from re-reading the code along each trace.
 | PERM-2 | PermissionRequestHonest | OutcomeMatchesResolution | Grant wins Take but waiter picks ctx.Done; client told granted, persistent grant stored, tool not run | permission.go:448-459, question/question.go:163-171 | real, low; fixed in PR #160 (also question.Service) |
 | PERM-3 | PermissionRequestLive | CancelUnblocks | per-session mu.Lock not ctx-aware; cancelled request blocks forever behind pending sibling | permission.go:384-386 | real; fixed in PR #163 |
 | JOB-1 | ShellJobs | ReportedAtMostOnce | natural exit then job_kill: kill reports "terminated" and watcher also sends finished notice | shell/background.go:166,197-209; tools/bash.go:228-232 | real; fixed in PR (fix/job-1) |
-| JOB-2 | ShellJobs | SuppressOnlyIfKilled | kill between ExecStream return and killed computation marks natural exit as killed, notice dropped | shell/background.go:163-166 | real, narrow |
+| JOB-2 | ShellJobs | SuppressOnlyIfKilled | kill between ExecStream return and killed computation marks natural exit as killed, notice dropped | shell/background.go:163-166 | real, narrow; fixed in PR (fix/job-2) |
 | JOB-3 | ShellJobs | NoLostNotice | notice dropped when workspace detached/closing; no retry or wake | tools/bash.go:233, backend/backend.go:420-424, backend/agent.go:46,66 | real |
 | REP-1 | ReplicaOwnership | AtMostOneOwner | Import clears owner on target before source releases: transient dual-owner window | backend/transfer.go:185-204,322-359 | real, transient |
 | REP-2 | ReplicaOwnership_QuiescentOneOwner | QuiescentOneOwner | TransferSend error/crash after target import leaves both nodes owning permanently | backend/transfer.go:187-190, cluster.go:370-379 | real |
