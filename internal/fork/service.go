@@ -181,18 +181,9 @@ func (s *service) Fork(ctx context.Context, params ForkParams) (*ForkResult, err
 
 	// Step 2: Snapshot current state as a "stash" before making changes.
 	// This allows us to restore if something goes wrong or if the user wants to undo.
-	var stashSnapshot *checkpoint.Snapshot
-	if s.checkpoints != nil && s.checkpoints.IsEnabled() {
-		// Create a temporary snapshot of current state. We use a synthetic message ID
-		// since this is a pre-fork stash, not tied to a specific message.
-		stash, err := s.checkpoints.CreateSnapshot(ctx, params.SessionID, "pre-fork-stash", "Pre-fork filesystem state")
-		if err != nil {
-			slog.Warn("Failed to create pre-fork stash snapshot", "error", err)
-			// Non-fatal - continue with fork even if stash fails.
-		} else {
-			stashSnapshot = stash
-			_ = stashSnapshot // Stash is created for potential future undo functionality.
-		}
+	// Stash is created for potential future undo functionality.
+	if stash := s.createPreForkStash(ctx, params.SessionID); stash != "" {
+		slog.Debug("Created pre-fork stash", "session_id", params.SessionID, "commit", stash)
 	}
 
 	// Step 3: Get source session to copy title if needed.
@@ -346,4 +337,20 @@ func (s *service) copyMessagesUpTo(ctx context.Context, sourceSessionID, targetS
 	}
 
 	return idMapping, prefillText, nil
+}
+
+// createPreForkStash snapshots the current work tree before a fork changes
+// it and returns the stash commit hash. It is best-effort: failures are
+// logged and "" is returned. The stash is not tied to a message, so it must
+// not go through CreateSnapshot, which keys and dedupes by message ID.
+func (s *service) createPreForkStash(ctx context.Context, sessionID string) string {
+	if s.checkpoints == nil || !s.checkpoints.IsEnabled() {
+		return ""
+	}
+	stash, err := s.checkpoints.CreateStash(ctx, sessionID, "Pre-fork filesystem state")
+	if err != nil {
+		slog.Warn("Failed to create pre-fork stash snapshot", "error", err)
+		return ""
+	}
+	return stash
 }
