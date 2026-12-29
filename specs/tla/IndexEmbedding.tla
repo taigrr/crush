@@ -15,10 +15,9 @@
 (*                 embedding/service.go:195-208, store.go:37-48).          *)
 (*   Delete(m)     message.Service.Delete / DeleteSessionMessages          *)
 (*                 (message.go:141-224, session/session.go:293). Neither   *)
-(*                 calls DeleteEmbeddingsBySource/BySession; those queries *)
-(*                 (db/sql/embeddings.sql:57-61) have no Go callers, and   *)
-(*                 the embeddings table has no FK or trigger (migration    *)
-(*                 20260615000000).                                        *)
+(*                 calls Go-side cleanup; migration 20261228000000 adds   *)
+(*                 triggers that delete vectors with their message or     *)
+(*                 session and ignore inserts for missing messages.       *)
 (*   Backfill      emb.Backfill/PendingDocs (service.go:225-274), manual. *)
 (*                 Not modelled (user-triggered).                          *)
 (*                                                                         *)
@@ -65,8 +64,10 @@ Delete(m) ==
     /\ m \in exists
     /\ exists' = exists \ {m}
     /\ finished' = finished \ {m}
-    \* No embedding cleanup in the delete path.
-    /\ UNCHANGED <<vec, pc, subscribed, queue, cur, created>>
+    \* IDX-1 fix: AFTER DELETE triggers on messages/sessions drop the
+    \* message's vectors in the same statement.
+    /\ vec' = vec \ {m}
+    /\ UNCHANGED <<pc, subscribed, queue, cur, created>>
 
 Reconcile ==
     /\ pc = "reconcile"
@@ -93,9 +94,11 @@ Check ==
          ELSE pc' = "embed" /\ UNCHANGED cur
     /\ UNCHANGED <<exists, finished, vec, subscribed, queue, created>>
 
+\* IDX-1 fix: a BEFORE INSERT trigger ignores vectors for messages that
+\* no longer exist, so a late embed cannot store an orphan.
 Embed ==
     /\ pc = "embed"
-    /\ vec' = vec \cup {cur}
+    /\ vec' = IF cur \in exists THEN vec \cup {cur} ELSE vec
     /\ pc' = "idle" /\ cur' = None
     /\ UNCHANGED <<exists, finished, subscribed, queue, created>>
 
