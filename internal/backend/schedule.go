@@ -165,6 +165,9 @@ func (b *Backend) fireSchedule(ctx context.Context, j schedule.Job) error {
 	if err != nil {
 		return fmt.Errorf("open workspace %s: %w", j.WorkspaceRoot, err)
 	}
+	if err := b.checkOwned(ctx, ws, j.SessionID); err != nil {
+		return err
+	}
 	if _, err := resurrectTargetSession(ctx, ws.Sessions, j.SessionID); err != nil {
 		if errors.Is(err, ErrSwarmAddressNotFound) {
 			return schedule.ErrGone
