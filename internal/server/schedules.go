@@ -18,7 +18,7 @@ var _ schedule.Job
 //	@Produce		json
 //	@Success		200	{array}		schedule.Job
 //	@Failure		500	{object}	proto.Error
-//	@x-crush-scope	"never"
+//	@x-crush-scope	"sessions:read"
 //	@Router			/schedules [get]
 func (c *controllerV1) handleGetSchedules(w http.ResponseWriter, r *http.Request) {
 	jobs, err := c.backend.ListSchedules("")
@@ -40,6 +40,20 @@ func (c *controllerV1) handleDeleteSchedule(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// handlePostScheduleDelete deletes a scheduled wake-up over POST so paired
+// devices can reach it through the GET/POST-only device bridge.
+//
+//	@Summary		Delete scheduled wake-up (POST)
+//	@Tags			schedules
+//	@Param			jid	path	string	true	"Schedule ID"
+//	@Success		200
+//	@Failure		404	{object}	proto.Error
+//	@x-crush-scope	"sessions:prompt"
+//	@Router			/schedules/{jid}/delete [post]
+func (c *controllerV1) handlePostScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	c.handleDeleteSchedule(w, r)
+}
+
 // handlePostSchedulePause pauses or resumes a scheduled wake-up.
 //
 //	@Summary		Pause or resume scheduled wake-up
@@ -50,7 +64,7 @@ func (c *controllerV1) handleDeleteSchedule(w http.ResponseWriter, r *http.Reque
 //	@Success		200
 //	@Failure		400	{object}	proto.Error
 //	@Failure		404	{object}	proto.Error
-//	@x-crush-scope	"never"
+//	@x-crush-scope	"sessions:prompt"
 //	@Router			/schedules/{jid}/pause [post]
 func (c *controllerV1) handlePostSchedulePause(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeJSON[proto.SchedulePause](c, w, r)

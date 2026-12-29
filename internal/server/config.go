@@ -291,7 +291,7 @@ func (c *controllerV1) handleGetWorkspaceProjectInitPrompt(w http.ResponseWriter
 //	@Success		200	{array}		proto.SkillInfo
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
-//	@x-crush-scope	"never"
+//	@x-crush-scope	"sessions:read"
 //	@Router			/workspaces/{id}/skills [get]
 func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -592,7 +592,7 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshResources(w http.ResponseWri
 //	@Success		200	{array}		proto.SkillState
 //	@Failure		404	{object}	proto.Error
 //	@Failure		500	{object}	proto.Error
-//	@x-crush-scope	"never"
+//	@x-crush-scope	"sessions:read"
 //	@Router			/workspaces/{id}/skills/states [get]
 func (c *controllerV1) handleGetWorkspaceSkillsStates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

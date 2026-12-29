@@ -1215,7 +1215,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/schedules/{jid}": {
@@ -1245,6 +1245,35 @@ const docTemplate = `{
                     }
                 },
                 "x-crush-scope": "never"
+            }
+        },
+        "/schedules/{jid}/delete": {
+            "post": {
+                "tags": [
+                    "schedules"
+                ],
+                "summary": "Delete scheduled wake-up (POST)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Schedule ID",
+                        "name": "jid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/schedules/{jid}/pause": {
@@ -1291,7 +1320,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/session-bundle": {
@@ -3862,7 +3891,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/git/branches": {
@@ -3906,7 +3935,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/history/search": {
@@ -4668,7 +4697,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/permissions/grant": {
@@ -6130,7 +6159,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/unarchive": {
@@ -6229,7 +6258,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -6341,7 +6370,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/worktrees/{wtid}/switch": {
@@ -6434,7 +6463,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/skills/read": {
@@ -6537,7 +6566,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/enabled": {
@@ -6578,7 +6607,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/gc": {
@@ -6708,7 +6737,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/{snapid}/diff": {
@@ -6756,7 +6785,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/{snapid}/restore": {
@@ -6842,7 +6871,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/worktrees/enabled": {
@@ -6883,7 +6912,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/worktrees/{wtid}": {
@@ -6931,7 +6960,7 @@ const docTemplate = `{
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             },
             "delete": {
                 "tags": [

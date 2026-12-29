@@ -1208,7 +1208,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/schedules/{jid}": {
@@ -1238,6 +1238,35 @@
                     }
                 },
                 "x-crush-scope": "never"
+            }
+        },
+        "/schedules/{jid}/delete": {
+            "post": {
+                "tags": [
+                    "schedules"
+                ],
+                "summary": "Delete scheduled wake-up (POST)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Schedule ID",
+                        "name": "jid",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/proto.Error"
+                        }
+                    }
+                },
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/schedules/{jid}/pause": {
@@ -1284,7 +1313,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/session-bundle": {
@@ -3855,7 +3884,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:prompt"
             }
         },
         "/workspaces/{id}/git/branches": {
@@ -3899,7 +3928,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/history/search": {
@@ -4661,7 +4690,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/permissions/grant": {
@@ -6123,7 +6152,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/unarchive": {
@@ -6222,7 +6251,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             },
             "post": {
                 "consumes": [
@@ -6334,7 +6363,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/sessions/{sid}/worktrees/{wtid}/switch": {
@@ -6427,7 +6456,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/skills/read": {
@@ -6530,7 +6559,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/enabled": {
@@ -6571,7 +6600,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/gc": {
@@ -6701,7 +6730,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/{snapid}/diff": {
@@ -6749,7 +6778,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/snapshots/{snapid}/restore": {
@@ -6835,7 +6864,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/worktrees/enabled": {
@@ -6876,7 +6905,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             }
         },
         "/workspaces/{id}/worktrees/{wtid}": {
@@ -6924,7 +6953,7 @@
                         }
                     }
                 },
-                "x-crush-scope": "never"
+                "x-crush-scope": "sessions:read"
             },
             "delete": {
                 "tags": [

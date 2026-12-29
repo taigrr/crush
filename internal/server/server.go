@@ -167,6 +167,7 @@ func (s *Server) installHandler() {
 	mux.HandleFunc("GET /v1/swarm/resolve", c.handleGetSwarmResolve)
 	mux.HandleFunc("GET /v1/schedules", c.handleGetSchedules)
 	mux.HandleFunc("DELETE /v1/schedules/{jid}", c.handleDeleteSchedule)
+	mux.HandleFunc("POST /v1/schedules/{jid}/delete", c.handlePostScheduleDelete)
 	mux.HandleFunc("POST /v1/schedules/{jid}/pause", c.handlePostSchedulePause)
 	mux.HandleFunc("POST /v1/voice/client-secret", c.handlePostVoiceClientSecret)
 	mux.HandleFunc("POST /v1/workspaces", c.handlePostWorkspaces)
