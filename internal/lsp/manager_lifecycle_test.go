@@ -94,3 +94,111 @@ func TestLaunchConcurrentKeepsOneServer(t *testing.T) {
 	require.True(t, ok)
 	require.Same(t, live[0], stored)
 }
+
+// TestRestartDuringStartupKeepsStateHonest reproduces LSP-2: lsp_restart
+// closes the server while startup waits for it to become ready; startup
+// must not then mark the closed process Ready.
+func TestRestartDuringStartupKeepsStateHonest(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeServers{closed: map[*Client]bool{}}
+	manager := newFakeManager(fake)
+
+	inWait := make(chan *Client, 1)
+	release := make(chan struct{})
+	manager.hooks.waitReady = func(_ context.Context, client *Client) error {
+		inWait <- client
+		<-release
+		return nil
+	}
+
+	launchDone := make(chan struct{})
+	go func() {
+		defer close(launchDone)
+		manager.launch(t.Context(), "gopls", config.LSPConfig{})
+	}()
+	client := <-inWait
+
+	var processAlive atomic.Bool
+	processAlive.Store(true)
+	var readyWhileClosed atomic.Bool
+	client.testHooks = &clientTestHooks{
+		closeProcess: func(context.Context) error {
+			processAlive.Store(false)
+			// Let startup finish while the process is down.
+			close(release)
+			<-launchDone
+			if client.GetServerState() == StateReady && !processAlive.Load() {
+				readyWhileClosed.Store(true)
+			}
+			return nil
+		},
+		startProcess: func(context.Context) error {
+			processAlive.Store(true)
+			return nil
+		},
+		waitReady: func(context.Context) error { return nil },
+	}
+
+	require.NoError(t, client.Restart())
+	require.False(t, readyWhileClosed.Load(), "startup marked a closed server Ready")
+	require.Equal(t, StateReady, client.GetServerState())
+	stored, ok := manager.clients.Get("gopls")
+	require.True(t, ok)
+	require.Same(t, client, stored)
+}
+
+// TestFailedStartupKeepsOthersClient covers the other half of LSP-2: a
+// failed startup must only remove its own client from the map.
+func TestFailedStartupKeepsOthersClient(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeServers{closed: map[*Client]bool{}}
+	manager := newFakeManager(fake)
+
+	other, err := fake.newClient("gopls", config.LSPConfig{})
+	require.NoError(t, err)
+	manager.hooks.initialize = func(context.Context, *Client) error {
+		// Someone else replaces the entry while we initialize.
+		manager.clients.Set("gopls", other)
+		return context.DeadlineExceeded
+	}
+
+	manager.launch(t.Context(), "gopls", config.LSPConfig{})
+	stored, ok := manager.clients.Get("gopls")
+	require.True(t, ok)
+	require.Same(t, other, stored)
+}
+
+// TestReplacedClientIsStoppedAndNotRevived covers the leak half of LSP-2:
+// a start that replaces a failed client stops it, and a restart that
+// still holds the old client does not bring its server back.
+func TestReplacedClientIsStoppedAndNotRevived(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeServers{closed: map[*Client]bool{}}
+	manager := newFakeManager(fake)
+
+	failed, err := fake.newClient("gopls", config.LSPConfig{})
+	require.NoError(t, err)
+	failed.SetServerState(StateError)
+	manager.clients.Set("gopls", failed)
+
+	manager.launch(t.Context(), "gopls", config.LSPConfig{})
+
+	live := fake.live()
+	require.Len(t, live, 1)
+	require.NotSame(t, failed, live[0])
+
+	var revived atomic.Bool
+	failed.testHooks = &clientTestHooks{
+		closeProcess: func(context.Context) error { return nil },
+		startProcess: func(context.Context) error {
+			revived.Store(true)
+			return nil
+		},
+		waitReady: func(context.Context) error { return nil },
+	}
+	require.ErrorIs(t, failed.Restart(), errClientRetired)
+	require.False(t, revived.Load())
+}

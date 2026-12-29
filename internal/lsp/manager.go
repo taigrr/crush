@@ -259,15 +259,24 @@ func (s *Manager) launch(ctx context.Context, name string, cfg config.LSPConfig)
 	// Check and publish atomically, marking our client Starting before it
 	// becomes visible, so a racing caller sees it as started and backs off
 	// instead of publishing a second server.
-	var existing *Client
+	var existing, stale *Client
 	s.clients.Update(name, func(current *Client, present bool) (*Client, bool) {
 		if present && isAcceptedState(current.GetServerState()) {
 			existing = current
 			return current, true
 		}
+		if present {
+			stale = current
+		}
 		client.serverState.Store(StateStarting)
 		return client, true
 	})
+	if stale != nil {
+		// The replaced client (failed or stopped) is unreachable now;
+		// retire it so a restart holding it cannot revive it, and stop it.
+		stale.retire()
+		s.closeClient(ctx, stale)
+	}
 	if existing != nil {
 		s.closeClient(ctx, client)
 		s.callback(name, existing)
@@ -279,22 +288,30 @@ func (s *Manager) launch(ctx context.Context, name string, cfg config.LSPConfig)
 	defer func() {
 		s.callback(name, client)
 	}()
+	gen := client.currentGeneration()
 
 	initCtx, cancel := context.WithTimeout(ctx, time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
 	defer cancel()
 
 	if err := s.initialize(initCtx, client); err != nil {
 		slog.Error("LSP client initialization failed", "name", name, "error", err)
+		if client.currentGeneration() != gen {
+			// A restart took over this client; it owns the process now.
+			return
+		}
 		s.closeClient(ctx, client)
-		s.clients.Del(name)
+		s.clients.Update(name, func(current *Client, present bool) (*Client, bool) {
+			// Only remove our own client, never one a racing start stored.
+			return current, present && current != client
+		})
 		return
 	}
 
 	if err := s.waitReady(initCtx, client); err != nil {
 		slog.Warn("LSP server not fully ready, continuing anyway", "name", name, "error", err)
-		client.SetServerState(StateError)
+		client.setStateIfCurrent(gen, StateError)
 	} else {
-		client.SetServerState(readyState(client))
+		client.setStateIfCurrent(gen, readyState(client))
 	}
 
 	slog.Debug("LSP client started", "name", name)

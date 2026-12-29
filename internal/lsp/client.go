@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -64,6 +65,71 @@ type Client struct {
 
 	// Server state
 	serverState atomic.Value
+
+	// generation counts lifecycle operations (startup, restarts). A
+	// startup or restart only publishes its final state if no newer
+	// operation began meanwhile, so a stale one cannot mark a restarted
+	// (or closed) process Ready.
+	lifecycleMu sync.Mutex
+	generation  uint64
+	// retired is set when the manager replaced this client with a new
+	// one; a restart still holding it must not bring its process back.
+	retired bool
+
+	// testHooks replace the steps that talk to a real server process.
+	testHooks *clientTestHooks
+}
+
+var errClientRetired = errors.New("lsp client was replaced; restart the current one")
+
+type clientTestHooks struct {
+	closeProcess func(ctx context.Context) error
+	startProcess func(ctx context.Context) error
+	waitReady    func(ctx context.Context) error
+}
+
+// currentGeneration returns the generation of the latest lifecycle
+// operation.
+func (c *Client) currentGeneration() uint64 {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	return c.generation
+}
+
+// nextGeneration starts a new lifecycle operation, superseding any in
+// flight.
+func (c *Client) nextGeneration() uint64 {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	c.generation++
+	return c.generation
+}
+
+// retire marks the client as replaced and supersedes any lifecycle
+// operation in flight.
+func (c *Client) retire() {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	c.retired = true
+	c.generation++
+}
+
+func (c *Client) isRetired() bool {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	return c.retired
+}
+
+// setStateIfCurrent sets state only if gen is still the latest lifecycle
+// operation, and reports whether it did.
+func (c *Client) setStateIfCurrent(gen uint64, state ServerState) bool {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.generation != gen {
+		return false
+	}
+	c.SetServerState(state)
+	return true
 }
 
 // New creates a new LSP client using the powernap implementation.
@@ -201,6 +267,34 @@ func (c *Client) createPowernapClient() error {
 	return nil
 }
 
+func (c *Client) closeProcess(ctx context.Context) error {
+	if c.testHooks != nil {
+		return c.testHooks.closeProcess(ctx)
+	}
+	return c.Close(ctx)
+}
+
+func (c *Client) startProcess(ctx context.Context) error {
+	if c.testHooks != nil {
+		return c.testHooks.startProcess(ctx)
+	}
+	if err := c.createPowernapClient(); err != nil {
+		return err
+	}
+	if err := c.client.Initialize(ctx, false); err != nil {
+		return fmt.Errorf("failed to initialize lsp client: %w", err)
+	}
+	c.registerHandlers()
+	return nil
+}
+
+func (c *Client) waitProcessReady(ctx context.Context) error {
+	if c.testHooks != nil {
+		return c.testHooks.waitReady(ctx)
+	}
+	return c.WaitForServerReady(ctx)
+}
+
 // registerHandlers registers the standard LSP notification and request handlers.
 func (c *Client) registerHandlers() {
 	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit(c.client.GetOffsetEncoding()))
@@ -230,40 +324,46 @@ func (c *Client) Restart() error {
 	// almost always already cancelled by the time a restart is
 	// requested; inheriting it would make these timeouts born cancelled
 	// and cause Initialize to fail immediately with "context canceled".
+	gen := c.nextGeneration()
+
 	closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if err := c.Close(closeCtx); err != nil {
+	if err := c.closeProcess(closeCtx); err != nil {
 		slog.Warn("Error closing client during restart", "name", c.name, "error", err)
 	}
 
-	c.SetServerState(StateStopped)
+	// Report Starting (not Stopped) for the whole restart so the manager
+	// treats this client as live and does not publish a second server.
+	c.setStateIfCurrent(gen, StateStarting)
 
+	c.diagCountsMu.Lock()
 	c.diagCountsCache = DiagnosticCounts{}
 	c.diagCountsVersion = 0
-
-	if err := c.createPowernapClient(); err != nil {
-		return err
-	}
+	c.diagCountsMu.Unlock()
 
 	initCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	c.SetServerState(StateStarting)
-
-	if err := c.client.Initialize(initCtx, false); err != nil {
-		c.SetServerState(StateError)
-		return fmt.Errorf("failed to initialize lsp client: %w", err)
+	if c.isRetired() {
+		return errClientRetired
 	}
-
-	c.registerHandlers()
-
-	if err := c.WaitForServerReady(initCtx); err != nil {
-		slog.Error("Server failed to become ready after restart", "name", c.name, "error", err)
-		c.SetServerState(StateError)
+	if err := c.startProcess(initCtx); err != nil {
+		c.setStateIfCurrent(gen, StateError)
 		return err
 	}
-	c.SetServerState(readyState(c))
+	if c.isRetired() {
+		// Replaced while we were starting: do not leave a second server.
+		_ = c.closeProcess(closeCtx)
+		return errClientRetired
+	}
+
+	if err := c.waitProcessReady(initCtx); err != nil {
+		slog.Error("Server failed to become ready after restart", "name", c.name, "error", err)
+		c.setStateIfCurrent(gen, StateError)
+		return err
+	}
+	c.setStateIfCurrent(gen, readyState(c))
 
 	for _, uri := range openFiles {
 		if err := c.OpenFile(initCtx, uri); err != nil {
@@ -318,10 +418,9 @@ func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
 }
 
 // WaitForServerReady waits for the server to be ready
+//
+// It does not change the server state; callers publish the outcome.
 func (c *Client) WaitForServerReady(ctx context.Context) error {
-	// Set initial state
-	c.SetServerState(StateStarting)
-
 	// Try to ping the server with a simple request
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
@@ -335,7 +434,6 @@ func (c *Client) WaitForServerReady(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
-			c.SetServerState(StateError)
 			return fmt.Errorf("timeout waiting for LSP server to be ready")
 		case <-ticker.C:
 			// Check if client is running
@@ -346,8 +444,6 @@ func (c *Client) WaitForServerReady(ctx context.Context) error {
 				continue
 			}
 
-			// Server is ready
-			c.SetServerState(StateReady)
 			if c.debug {
 				slog.Debug("LSP server is ready")
 			}
