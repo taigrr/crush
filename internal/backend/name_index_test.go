@@ -66,3 +66,37 @@ func TestNameIndexDirtyLifecycle(t *testing.T) {
 	b.refreshNameDir(t.Context(), "/proj/detached", dataDir, true)
 	require.False(t, isDirty())
 }
+
+// TestNameIndexLateReadDoesNotOverwrite reproduces BC-1: a background
+// read that began before a lookup's re-read but commits after it must
+// not replace the newer names, or the lookup misses a session written
+// before it began.
+func TestNameIndexLateReadDoesNotOverwrite(t *testing.T) {
+	t.Cleanup(db.ResetPool)
+	first, second := uuid.NewString(), uuid.NewString()
+	dataDir := newDetachedWorkspaceDB(t, first)
+	b := newTestBackendWithRegistry(t)
+	const root = "/proj/detached"
+	require.NoError(t, b.reg().Add(registry.Entry{Root: root, DataDir: dataDir}))
+
+	reached, proceed, slowDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	b.names.beforeCommit = func(force bool) {
+		if !force {
+			close(reached)
+			<-proceed
+		}
+	}
+	go func() {
+		defer close(slowDone)
+		b.refreshNameDir(t.Context(), root, dataDir, false)
+	}()
+	<-reached
+
+	addDetachedSession(t, dataDir, second)
+	b.names.beforeMatch = func() {
+		b.names.beforeMatch = nil
+		close(proceed)
+		<-slowDone
+	}
+	require.Len(t, lookupByID(t, b, second), 1)
+}
