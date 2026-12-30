@@ -179,3 +179,19 @@ func TestUpgradeStopsWhenCanceledDuringBackoff(t *testing.T) {
 	require.Equal(t, 1, results[0].Attempts)
 	require.Equal(t, UpgradeUnresponsive, results[0].Outcome)
 }
+
+func TestClassifyTransportDialsDeviceHosts(t *testing.T) {
+	t.Parallel()
+	hung := hangingListener(t)
+	_, port, err := net.SplitHostPort(hung)
+	require.NoError(t, err)
+	m := Member{
+		Name:      "mini3",
+		Endpoints: []Endpoint{{Kind: EndpointDirect, Addr: net.JoinHostPort("::1", port)}},
+		Device: &DeviceEndpoints{Client: DeviceListener{Endpoints: []AdvertisedEndpoint{
+			{Addr: net.JoinHostPort("127.0.0.1", "7000"), Kind: KindTailscale},
+		}}},
+	}
+	n := &Node{}
+	require.Equal(t, PingUnresponsive, n.classifyTransport(context.Background(), m, context.DeadlineExceeded))
+}
