@@ -40,6 +40,14 @@ type Node struct {
 	seenMu sync.Mutex
 	seen   map[string]time.Time
 
+	// epoch identifies this process (start time, unix nanos) on every
+	// request it sends; see headerEpoch.
+	epoch int64
+	// releaseMu serializes recording members' releases. peerEpochs is the
+	// newest process epoch heard from each member.
+	releaseMu  sync.Mutex
+	peerEpochs map[string]int64
+
 	// deviceSeq numbers this node's device endpoint advertisements.
 	deviceSeq deviceSeq
 
@@ -115,6 +123,7 @@ func NewNode(dir, version string) (*Node, error) {
 	}
 	return &Node{
 		id: id, store: store, version: version, denied: map[string]bool{}, seen: map[string]time.Time{},
+		epoch: time.Now().UnixNano(), peerEpochs: map[string]int64{},
 		gossipInterval: defaultGossipInterval, broadcastRetryFor: defaultBroadcastRetryFor,
 	}, nil
 }
