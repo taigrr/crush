@@ -143,7 +143,7 @@ func (n *Node) memberOnly(next func(http.ResponseWriter, *http.Request, Member))
 			writeErr(w, http.StatusForbidden, errors.New("not a cluster member"))
 			return
 		}
-		n.touch(peer.NodeID, r.Header.Get(headerVersion))
+		n.touch(peer.NodeID, r.Header.Get(headerVersion), r.Header.Get(headerEpoch))
 		next(w, r, m)
 	}
 }
@@ -160,11 +160,24 @@ func gossipVersion(known, gossiped string) string {
 	return gossiped
 }
 
-// touch updates a member's last-seen time and version.
-func (n *Node) touch(nodeID, version string) {
+// touch updates a member's last-seen time and release. A request carrying
+// an older process epoch than one already heard from the member comes
+// from its previous process (still draining after a restart) and must not
+// overwrite the release the new process reported. Any newer-or-equal
+// epoch wins, so a deliberate downgrade is recorded. Peers that send no
+// epoch (older builds) always update the release.
+func (n *Node) touch(nodeID, version, epochHeader string) {
 	n.MarkSeen(nodeID, time.Now().UTC())
 	if version == "" {
 		return
+	}
+	n.releaseMu.Lock()
+	defer n.releaseMu.Unlock()
+	if epoch, err := strconv.ParseInt(epochHeader, 10, 64); err == nil && epoch > 0 {
+		if epoch < n.peerEpochs[nodeID] {
+			return
+		}
+		n.peerEpochs[nodeID] = epoch
 	}
 	if version == n.version {
 		n.clearVersionReject(nodeID)
@@ -317,7 +330,7 @@ func (n *Node) writeJoinDecision(w http.ResponseWriter, r *http.Request, peer Pe
 		writeErr(w, http.StatusForbidden, errors.New("node ID is pinned to a different key"))
 		return true
 	}
-	n.touch(peer.NodeID, r.Header.Get(headerVersion))
+	n.touch(peer.NodeID, r.Header.Get(headerVersion), r.Header.Get(headerEpoch))
 	st, _ = n.store.Snapshot()
 	writeJSON(w, http.StatusOK, joinResponse{
 		Status:     JoinApproved,

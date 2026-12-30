@@ -21,9 +21,15 @@
 (*              mergeEndpoints cluster/roam.go:48-56 for known members,    *)
 (*              introducedVersion cluster/roam.go:62-67 for new ones       *)
 (*  Relay       t gossips its (possibly stale) record of s to o            *)
-(*  Upgrade     s restarts on a newer release                              *)
-(*  Touch       cluster/rpc.go:164-187: any authenticated request from s   *)
-(*              carries its release header; o snapshots then sets it.      *)
+(*  Upgrade     s restarts (new process) on another release            *)
+(*  Touch       cluster/rpc.go touch: any authenticated request from s     *)
+(*              carries its release and process-epoch headers; o drops a   *)
+(*              request whose epoch is older than the newest it has heard  *)
+(*              from s, all under releaseMu (fixed on branch fix/node-3).  *)
+(*              Release r here stands for the r-th process of s, so the    *)
+(*              epoch order is the release order; a deliberate downgrade   *)
+(*              (newer process, older release) is covered by the Go test   *)
+(*              TestTouchRecordsDowngrade rather than this model.          *)
 (*              gossipVersion cluster/rpc.go:156-161 only fills an empty   *)
 (*              version from a relayer.                                    *)
 (*                                                                         *)
@@ -99,9 +105,9 @@ Upgrade == /\ sRel < Releases /\ sRel' = sRel + 1
 SendReq == /\ touchQ' = touchQ \cup {sRel}
            /\ UNCHANGED <<live, sVer, sEps, pinned, adv, msgs, tRec, oRec, sRel, oRel, touchPc, relSetter>>
 TouchSnap == /\ touchPc = 0 /\ \E r \in touchQ :
-                /\ touchQ' = touchQ \ {r} /\ r # oRel /\ touchPc' = r
+                /\ touchQ' = touchQ \ {r} /\ r > oRel /\ touchPc' = r
              /\ UNCHANGED <<live, sVer, sEps, pinned, adv, msgs, tRec, oRec, sRel, oRel, relSetter>>
-TouchApply == /\ touchPc # 0 /\ oRel' = touchPc /\ touchPc' = 0
+TouchApply == /\ touchPc # 0 /\ oRel' = (IF touchPc > oRel THEN touchPc ELSE oRel) /\ touchPc' = 0
               /\ relSetter' = IF touchPc > oRel THEN "s" ELSE relSetter
               /\ UNCHANGED <<live, sVer, sEps, pinned, adv, msgs, tRec, oRec, sRel, touchQ>>
 \* A relayed record only fills an unknown release (gossipVersion).

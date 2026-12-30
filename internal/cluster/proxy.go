@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"strconv"
 	"strings"
 )
 
@@ -100,6 +101,7 @@ func (n *Node) ProxyAPI(w http.ResponseWriter, r *http.Request, nodeID string) {
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = addr
 			pr.Out.Header.Set(headerVersion, n.version)
+			pr.Out.Header.Set(headerEpoch, strconv.FormatInt(n.epoch, 10))
 			pr.Out.Header.Set(headerProtocol, fmt.Sprint(ProtocolVersion))
 		},
 		Transport:     n.proxyTransport(),
@@ -174,6 +176,7 @@ func (n *Node) StreamAPI(ctx context.Context, m Member, path, contentType string
 		return err
 	}
 	req.Header.Set(headerVersion, n.version)
+	req.Header.Set(headerEpoch, strconv.FormatInt(n.epoch, 10))
 	req.Header.Set(headerProtocol, fmt.Sprint(ProtocolVersion))
 	req.Header.Set("Content-Type", contentType)
 	rsp, err := (&http.Client{Transport: n.proxyTransport()}).Do(req)
