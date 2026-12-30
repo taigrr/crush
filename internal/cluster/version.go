@@ -14,6 +14,10 @@ const ProtocolVersion = 1
 const (
 	headerVersion  = "X-Crush-Version"
 	headerProtocol = "X-Crush-Protocol"
+	// headerEpoch carries the sending process's start time (unix nanos),
+	// so a receiver can tell a late request from a member's previous
+	// process apart from one sent after it restarted on another release.
+	headerEpoch = "X-Crush-Epoch"
 )
 
 // CheckCompatible reports whether a peer running remoteVersion and

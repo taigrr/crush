@@ -72,6 +72,7 @@ func (n *Node) doCall(ctx context.Context, hc *http.Client, addr, wantID, method
 		return 0, err
 	}
 	req.Header.Set(headerVersion, n.version)
+	req.Header.Set(headerEpoch, strconv.FormatInt(n.epoch, 10))
 	req.Header.Set(headerProtocol, strconv.Itoa(ProtocolVersion))
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
