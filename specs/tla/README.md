@@ -150,8 +150,8 @@ Go test or a fix yet.
 
 | ID | Spec/cfg | Invariant | Summary | Go | Confidence |
 |---|---|---|---|---|---|
-| AT-1 | AgentToolsBackground.cfg | NoStraySignal | PromoteNextQueuedToBTW sets bgPending after unlocking; a step that already folded the aside leaves bgPending stuck, so every later tool call in the turn backgrounds itself after 10s | agent/queue.go:406-439,175-198; agent/tool_cancel.go:94-117,151-168; agent/tools/bash.go:385-394 | real |
-| AT-2 | AgentToolsBackgroundMismatch.cfg | NoStraySignal | a /btw with a different permission policy still requests background, but is never folded and never clears bgPending | agent/queue.go:105-123,175-198 | likely |
+| AT-1 | AgentToolsBackground.cfg | NoStraySignal | PromoteNextQueuedToBTW sets bgPending after unlocking; a step that already folded the aside leaves bgPending stuck, so every later tool call in the turn backgrounds itself after 10s | agent/queue.go:406-439,175-198; agent/tool_cancel.go:94-117,151-168; agent/tools/bash.go:385-394 | real; fixed on branch fix/at-1 |
+| AT-2 | AgentToolsBackgroundMismatch.cfg | NoStraySignal | a /btw with a different permission policy still requests background, but is never folded and never clears bgPending | agent/queue.go:105-123,175-198 | real; fixed on branch fix/at-2 |
 | OA-1 | OAuthCallback.cfg | OwnResult | sync.Once and cap-1 authChan outlive a flow: a cancelled flow's redirect is read by the next Authorize on the same handler | oauth/mcp/handler.go:108,360,372-385,417-427 | likely (needs a second Authorize on one Handler) |
 | OA-2 | OAuthCallbackLive.cfg | CallbackDelivered | once already fired, so a later flow's redirect is dropped and its fetcher blocks until ctx/Close | oauth/mcp/handler.go:372-385,417 | likely |
 | OA-3 | OAuthCallbackClose.cfg | CloseReleasesListener | close() is a no-op while r.server is nil; serve then starts and leaks the listener; r.server read outside r.mu (data race) | oauth/mcp/handler.go:142,236-240,388-391,430-436 | real, narrow |

@@ -115,11 +115,14 @@ func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
 	a.messageQueue.Update(call.SessionID, func(existing []SessionAgentCall, _ bool) ([]SessionAgentCall, bool) {
 		return append(existing, queued), true
 	})
-	if queued.RunID == "" && strings.HasPrefix(queued.Prompt, btwPrefix) {
+	if queued.RunID == "" && strings.HasPrefix(queued.Prompt, btwPrefix) && !isQueueModeSwarm(queued) {
 		// A /btw aside is folded in at the next step boundary; ask a
 		// long-running tool call to background itself so that comes
-		// sooner.
-		a.toolCancels.requestBackground(call.SessionID)
+		// sooner. Only when the active turn will fold it (same policy,
+		// see drainQueueForStep): otherwise no fold clears the request.
+		if turn, ok := a.activeTurns.get(call.SessionID); ok && turn.policy == queued.PermissionPolicy {
+			a.toolCancels.requestBackground(call.SessionID)
+		}
 	}
 }
 
@@ -432,11 +435,19 @@ func (a *sessionAgent) PromoteNextQueuedToBTW(sessionID string) bool {
 		}
 		return q, true
 	})
+	if found {
+		// Signal under the dispatch lock: drainQueueForStep clears the
+		// request under the same lock when it folds the aside, so a
+		// fold can never run before the signal and leave it pending.
+		a.toolCancels.requestBackground(sessionID)
+	}
 	mu.Unlock()
+	if a.afterPromoteUnlock != nil {
+		a.afterPromoteUnlock()
+	}
 	if !found {
 		return false
 	}
-	a.toolCancels.requestBackground(sessionID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.publishRunComplete(ctx, promoted, notify.RunComplete{
