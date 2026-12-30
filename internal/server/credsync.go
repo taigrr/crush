@@ -39,6 +39,10 @@ type credsSync struct {
 	mu      sync.Mutex
 	lastSum string
 	lastMod time.Time
+
+	// beforeAdopt, when set, runs after receive has decided to adopt a
+	// peer's file and before it replaces the local one. Test seam.
+	beforeAdopt func()
 }
 
 type credsMsg struct {
@@ -156,7 +160,23 @@ func (c *credsSync) receive(m *nats.Msg) {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return
 	}
-	if err := writeAtomic0600(c.path, msg.Content); err != nil {
+	if c.beforeAdopt != nil {
+		c.beforeAdopt()
+	}
+	// The local config writer is another code path (often another
+	// process), so re-check the file right before replacing it: a local
+	// edit that landed since the read above is newer than the peer's copy
+	// and must win, and the poll loop will announce it.
+	unchanged := func() bool {
+		now, nowMod, nowErr := c.read()
+		if err != nil {
+			return errors.Is(nowErr, fs.ErrNotExist)
+		}
+		return nowErr == nil && nowMod.Equal(mod) && sum(now) == sum(data)
+	}
+	if err := writeAtomic0600(c.path, msg.Content, unchanged); errors.Is(err, errCredsChanged) {
+		return
+	} else if err != nil {
 		slog.Warn("Failed to write synced credentials", "error", err)
 		return
 	}
@@ -168,7 +188,12 @@ func (c *credsSync) receive(m *nats.Msg) {
 	c.bridge.backend.ReloadAllConfigs()
 }
 
-func writeAtomic0600(path string, data []byte) error {
+var errCredsChanged = errors.New("credentials changed locally")
+
+// writeAtomic0600 replaces path with data. When precondition is set it is
+// checked after the new content is staged and immediately before the
+// rename, so the window for a concurrent writer is as small as possible.
+func writeAtomic0600(path string, data []byte, precondition func() bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -187,6 +212,9 @@ func writeAtomic0600(path string, data []byte) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if precondition != nil && !precondition() {
+		return errCredsChanged
 	}
 	return os.Rename(tmp.Name(), path)
 }
