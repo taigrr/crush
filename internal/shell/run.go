@@ -52,6 +52,11 @@ type RunOptions struct {
 // Errors returned from the command itself (non-zero exit, context
 // cancellation, parse failures) follow the same conventions as
 // [Shell.Exec]: inspect with [IsInterrupt] and [ExitCode].
+//
+// Nothing is written to Stdout or Stderr after Run returns, so callers may
+// read a buffer they passed in straight away. Output that a background
+// job (`cmd &`) produces after the command finishes is discarded; the job
+// itself keeps running.
 func Run(ctx context.Context, opts RunOptions) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -77,7 +82,16 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err := newRunner(opts.Cwd, opts.Env, opts.Stdin, stdout, stderr, opts.BlockFuncs)
+	stdin, pipe, err := newStdinPipe(opts.Stdin)
+	if err != nil {
+		return fmt.Errorf("could not run command: %w", err)
+	}
+	defer pipe.close()
+	sout, serr := newSealWriter(stdout), newSealWriter(stderr)
+	defer serr.seal()
+	defer sout.seal()
+
+	runner, err := newRunner(opts.Cwd, opts.Env, stdin, sout, serr, opts.BlockFuncs)
 	if err != nil {
 		return fmt.Errorf("could not run command: %w", err)
 	}
