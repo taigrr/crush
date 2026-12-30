@@ -151,3 +151,47 @@ func TestVersionMismatchIsRecordedInStatus(t *testing.T) {
 	require.Equal(t, "v0.9.0", rejects[0].RemoteVersion)
 	require.Contains(t, rejects[0].Error, "version mismatch")
 }
+
+func TestClassifyTransportAfterCallerDeadline(t *testing.T) {
+	t.Parallel()
+	m := Member{Name: "mini3", Endpoints: []Endpoint{{Kind: EndpointDirect, Addr: hangingListener(t)}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n := &Node{}
+	require.Equal(t, PingUnresponsive, n.classifyTransport(ctx, m, context.DeadlineExceeded))
+}
+
+func TestUpgradeStopsWhenCanceledDuringBackoff(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a, _, _, _ := startCluster(t, ctx)
+	addFakeMember(t, a, "mini3", hangingListener(t))
+
+	uctx, ucancel := context.WithCancel(ctx)
+	defer ucancel()
+	time.AfterFunc(time.Second, ucancel)
+	results := a.UpgradeMembers(uctx, "v9.9.9", UpgradeOptions{
+		Only: []string{"mini3"}, Attempts: 3, AttemptTimeout: 100 * time.Millisecond,
+		BackoffMin: time.Hour, BackoffMax: time.Hour,
+	})
+	require.Len(t, results, 1)
+	require.Equal(t, 1, results[0].Attempts)
+	require.Equal(t, UpgradeUnresponsive, results[0].Outcome)
+}
+
+func TestClassifyTransportDialsDeviceHosts(t *testing.T) {
+	t.Parallel()
+	hung := hangingListener(t)
+	_, port, err := net.SplitHostPort(hung)
+	require.NoError(t, err)
+	m := Member{
+		Name:      "mini3",
+		Endpoints: []Endpoint{{Kind: EndpointDirect, Addr: net.JoinHostPort("::1", port)}},
+		Device: &DeviceEndpoints{Client: DeviceListener{Endpoints: []AdvertisedEndpoint{
+			{Addr: net.JoinHostPort("127.0.0.1", "7000"), Kind: KindTailscale},
+		}}},
+	}
+	n := &Node{}
+	require.Equal(t, PingUnresponsive, n.classifyTransport(context.Background(), m, context.DeadlineExceeded))
+}
