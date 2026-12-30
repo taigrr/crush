@@ -166,12 +166,12 @@ func (n *Node) classifyTransport(ctx context.Context, m Member, err error) PingS
 	// report every hung member as offline.
 	ctx = context.WithoutCancel(ctx)
 	var dialer net.Dialer
-	for _, ep := range m.Endpoints {
-		if ep.Kind != EndpointDirect {
-			continue
-		}
+	// Try every address callMember would, device-record hosts (VPN,
+	// Tailscale) included, so a member reachable only there is not
+	// reported offline.
+	for _, c := range memberDialCandidates(m) {
 		dctx, cancel := context.WithTimeout(ctx, probeDialTimeout)
-		conn, derr := dialer.DialContext(dctx, "tcp", ep.Addr)
+		conn, derr := dialer.DialContext(dctx, "tcp", c.addr)
 		cancel()
 		if derr == nil {
 			_ = conn.Close()
