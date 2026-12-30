@@ -14,10 +14,11 @@
 (*  Classify     cluster/upgrade.go:135 -> classifyTransport               *)
 (*               cluster/upgrade.go:158-176: non-timeout -> offline; else  *)
 (*               TCP-dial each ADVERTISED direct endpoint (m.Endpoints     *)
-(*               only, not device hosts) under the CALLER's ctx            *)
+(*               only, not device hosts) under a fresh probe budget        *)
+(*               (context.WithoutCancel; fixed on branch fix/node-1)       *)
 (*  Backoff      cluster/upgrade.go:136-143 (stop on last attempt or       *)
 (*               ctx.Err(); a ctx that ends during the backoff select      *)
-(*               still loops into another attempt)                         *)
+(*               stops the loop: fixed on branch fix/node-1)               *)
 (*  CtxEnd       caller ctx deadline/cancel, any time                      *)
 (*                                                                         *)
 (* Abstracted: durations, backoff growth, error strings, Only filter (a    *)
@@ -77,7 +78,7 @@ Attempt(m) ==
 Classify(m) ==
   /\ pc[m] = "classify"
   /\ LET timeout == ctxDone \/ kind[m] = "hung"
-         dialOK  == ~ctxDone /\ kind[m] = "hung" /\ ~viaDevice[m]
+         dialOK  == kind[m] = "hung" /\ ~viaDevice[m]
      IN outcome' = [outcome EXCEPT ![m] =
                       IF timeout /\ dialOK THEN "unresponsive" ELSE "offline"]
   /\ IF tries[m] >= Attempts \/ ctxDone
@@ -87,8 +88,10 @@ Classify(m) ==
 
 Backoff(m) ==
   /\ pc[m] = "backoff"
-  /\ pc' = [pc EXCEPT ![m] = "call"]
-  /\ UNCHANGED <<kind, viaDevice, tries, outcome, reported, ctxDone>>
+  /\ IF ctxDone
+       THEN Finish(m)
+       ELSE /\ pc' = [pc EXCEPT ![m] = "call"] /\ UNCHANGED reported
+  /\ UNCHANGED <<kind, viaDevice, tries, outcome, ctxDone>>
 
 CtxEnd ==
   /\ AllowCtxEnd /\ ~ctxDone /\ ctxDone' = TRUE
