@@ -11,7 +11,8 @@
 (*   Compare(p) under s.mu: changed := fields differ; record tok as last  *)
 (*              (oauth/mcp/savingtokensource.go:56-69)                    *)
 (*   Save(p)    s.saver -> Handler.persist sets cachedToken and calls     *)
-(*              onTokenRefresh, outside s.mu                               *)
+(*              onTokenRefresh, still under s.mu (Fetch..Save is one      *)
+(*              critical section)                                          *)
 (*              (oauth/mcp/savingtokensource.go:70-72,                    *)
 (*              oauth/mcp/handler.go:320-347)                              *)
 (*                                                                         *)
@@ -28,7 +29,11 @@ Init == srcVer = 0 /\ last = 0 /\ disk = 0
      /\ pc = [p \in Procs |-> "fetch"] /\ got = [p \in Procs |-> 0]
      /\ chg = [p \in Procs |-> FALSE] /\ saves = [k \in 0..MaxVer |-> 0]
 
-Fetch(p) == pc[p] = "fetch"
+\* The fixed code holds s.mu from src.Token through the save, so a call may
+\* only start while no other call is between Fetch and Save.
+Busy == \E q \in Procs : pc[q] \in {"cmp", "save"}
+
+Fetch(p) == pc[p] = "fetch" /\ ~Busy
      /\ \E v \in {srcVer, srcVer + 1} : v <= MaxVer /\ srcVer' = v
                                           /\ got' = [got EXCEPT ![p] = v]
      /\ pc' = [pc EXCEPT ![p] = "cmp"]
