@@ -42,7 +42,8 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS MaxDrops, AllowStop, AllowRestart, AllowSwitch, MaxIds
+CONSTANTS MaxDrops, AllowStop, AllowRestart, AllowSwitch, MaxIds,
+          Recorded  \* TRUE: test records sent states (fixed WS-6)
 
 Paths == {"p1", "p2"}
 Ids == 1..MaxIds
@@ -158,11 +159,15 @@ LReattach2 ==
                  connState, live, nextId, stopped, stopPc, stopCtx, swPc, swId,
                  swCtx, swEp, rePath, reId, drops, restarts, obs, staleWake>>
 
+\* obs also follows the ConnectionEvents the loop sends (the test's record
+\* callback), see Recorded below.
 LConnected ==
   /\ lpc = "connected" /\ connState' = "connected" /\ lpc' = "consume"
+  /\ obs' = IF ~Recorded THEN obs
+            ELSE CASE obs = "conn" -> "recon" [] obs = "conn2" -> "done" [] OTHER -> obs
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp, ws,
                  live, nextId, stopped, stopPc, stopCtx, swPc, swId, swCtx,
-                 swEp, rePath, reId, drops, restarts, obs, staleWake>>
+                 swEp, rePath, reId, drops, restarts, staleWake>>
 
 \* Stream ends because ctx was cancelled (switch/stop) or it was dropped.
 LStreamEnd ==
@@ -186,9 +191,11 @@ LPrep ==
      ELSE /\ connState' = IF connState = "connecting" THEN "connecting"
                           ELSE "reconnecting"
           /\ lpc' = "backoff"
+  /\ obs' = IF Recorded /\ ~stopped /\ ~switchReq /\ connState # "connecting" /\ obs = "recon"
+            THEN "conn2" ELSE obs
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp, ws,
                  live, nextId, stopped, stopPc, stopCtx, swPc, swId, swCtx,
-                 swEp, rePath, reId, drops, restarts, obs, staleWake>>
+                 swEp, rePath, reId, drops, restarts, staleWake>>
 
 LBackoffTimer ==
   /\ lpc = "backoff" /\ lpc' = "top"
@@ -304,6 +311,13 @@ Spec == Init /\ [][Next]_vars
 TestNext == LoopStep \/ TestDrop \/ Poll
 TestSpec == Init /\ [][TestNext]_vars
             /\ WF_vars(LoopStep) /\ WF_vars(TestDrop) /\ WF_vars(Poll)
+
+\* Fixed test (WS-6): the test asserts on the ConnectionEvents its send
+\* callback recorded (obs advanced by LConnected/LPrep) instead of polling,
+\* so no sample can miss the short Reconnecting window.
+RecordedNext == LoopStep \/ TestDrop
+RecordedSpec == Init /\ [][RecordedNext]_vars
+                /\ WF_vars(LoopStep) /\ WF_vars(TestDrop)
 
 TypeOK ==
   /\ connState \in {"connecting", "connected", "reconnecting"}

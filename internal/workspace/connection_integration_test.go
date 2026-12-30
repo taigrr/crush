@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -80,15 +81,17 @@ func TestClientWorkspace_ConnectionDropIsReportedAndRetried(t *testing.T) {
 	// so give this generous headroom to avoid flaking under load.
 	rt.httpSrv.CloseClientConnections()
 
+	// Assert on the states the loop sent rather than polling
+	// ConnectionState(): Reconnecting lasts only about one backoff (20ms),
+	// shorter than a poll tick on Windows (~15.6ms timer resolution), so
+	// a poll can miss it entirely. The reconnect-grace window keeps the
+	// workspace alive across the drop, so the loop's retries must
+	// recover the connection.
 	require.Eventually(t, func() bool {
-		return ws.ConnectionState() == workspace.ConnectionStateReconnecting
-	}, 15*time.Second, 10*time.Millisecond, "client never reported Reconnecting after the drop")
-
-	// The reconnect-grace window keeps the workspace alive across the
-	// drop, so the loop's retries must recover the connection.
-	require.Eventually(t, func() bool {
-		return ws.ConnectionState() == workspace.ConnectionStateConnected
-	}, 15*time.Second, 10*time.Millisecond, "client never recovered to Connected after the drop")
+		got := snapshot()
+		i := slices.Index(got, workspace.ConnectionStateReconnecting)
+		return i >= 0 && slices.Contains(got[i+1:], workspace.ConnectionStateConnected)
+	}, 30*time.Second, 10*time.Millisecond, "client never reported Reconnecting then Connected after the drop")
 
 	got := snapshot()
 	require.Contains(t, got, workspace.ConnectionStateReconnecting)
