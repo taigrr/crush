@@ -12,7 +12,7 @@
 (*                user.go:152, tools.go:1199, streaming_markdown.go:65).   *)
 (*  Release(g)    mu.Unlock() after Render.                                *)
 (*  Invalidate    ui/common/markdown.go:91-102 (from ui/model/theme.go:23) *)
-(*                clears mdCache and rendererLocks.                        *)
+(*                clears mdCache only; rendererLocks is kept (fixed).      *)
 (*                                                                         *)
 (* Abstracted: widths/quiet cache, renderer contents. Mutexes are minted   *)
 (* ids 1..; only the old renderer r matters since that is the one two      *)
@@ -43,8 +43,8 @@ Acquire(g) == pc[g] = "acquire" /\ mine[g] \notin held
   /\ UNCHANGED <<locks, nextMu, mine, inval>>
 Release(g) == pc[g] = "render" /\ held' = held \ {mine[g]}
   /\ pc' = [pc EXCEPT ![g] = "done"] /\ UNCHANGED <<locks, nextMu, mine, inval>>
-Invalidate == ~inval /\ inval' = TRUE /\ locks' = NoMu
-  /\ UNCHANGED <<pc, nextMu, held, mine>>
+Invalidate == ~inval /\ inval' = TRUE
+  /\ UNCHANGED <<pc, locks, nextMu, held, mine>>
 
 Next == Invalidate \/ \E g \in Gs : Fetch(g) \/ LockLookup(g) \/ Acquire(g) \/ Release(g)
 Spec == Init /\ [][Next]_vars

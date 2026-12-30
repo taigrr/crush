@@ -2,7 +2,9 @@ package common
 
 import (
 	"image/color"
+	"runtime"
 	"sync"
+	"weak"
 
 	"charm.land/glamour/v2"
 	"github.com/alecthomas/chroma/v2/formatters"
@@ -20,11 +22,6 @@ func init() {
 }
 
 // mdCacheMu guards mdCache and quietMDCache.
-//
-// Lock ordering: when both mdCacheMu and rendererLocksMu are
-// needed (only in InvalidateMarkdownRendererCache), acquire
-// mdCacheMu FIRST, then rendererLocksMu. No other call site may
-// hold rendererLocksMu while acquiring mdCacheMu.
 var (
 	mdCacheMu    sync.Mutex
 	mdCache      = map[int]*glamour.TermRenderer{}
@@ -76,64 +73,55 @@ func QuietMarkdownRenderer(sty *styles.Styles, width int) *glamour.TermRenderer 
 	return r
 }
 
-// InvalidateMarkdownRendererCache drops every cached renderer
-// AND every per-renderer mutex in a single atomic critical
-// section so the two maps cannot disagree mid-toggle. Call this
-// whenever the active styles change so subsequent renderers
-// pick up the new ansi.StyleConfig.
+// InvalidateMarkdownRendererCache drops every cached renderer. Call this
+// whenever the active styles change so subsequent renderers pick up the new
+// ansi.StyleConfig.
 //
-// Existing holders of an old mutex (mid-Render goroutines) keep
-// their reference safely; new renderers minted after the
-// invalidation get freshly minted mutexes.
-//
-// Lock ordering: mdCacheMu is acquired first, then
-// rendererLocksMu — see the comments on each mutex.
+// Per-renderer mutexes are not touched: a goroutine still rendering with an
+// old renderer holds its mutex, and a later caller locking that same
+// renderer must get the same mutex. Each mutex is released together with
+// its renderer once the renderer is garbage collected.
 func InvalidateMarkdownRendererCache() {
 	mdCacheMu.Lock()
 	defer mdCacheMu.Unlock()
-	rendererLocksMu.Lock()
-	defer rendererLocksMu.Unlock()
 
 	mdCache = map[int]*glamour.TermRenderer{}
 	quietMDCache = map[int]*glamour.TermRenderer{}
-	rendererLocks = map[*glamour.TermRenderer]*sync.Mutex{}
 }
 
-// rendererLocksMu guards rendererLocks. We key per-renderer
-// mutexes by pointer so the lock granularity matches the
-// renderer cache granularity (one mutex per (width, palette)
-// renderer instance, not one mutex for the entire cache).
-//
-// Lock ordering: when both mdCacheMu and rendererLocksMu are
-// needed (only in InvalidateMarkdownRendererCache), acquire
-// mdCacheMu FIRST, then rendererLocksMu.
+// rendererLocksMu guards rendererLocks. Mutexes are keyed by a weak
+// pointer to their renderer so the registry never keeps a renderer alive;
+// a cleanup removes the entry when the renderer is collected.
 var (
 	rendererLocksMu sync.Mutex
-	rendererLocks   = map[*glamour.TermRenderer]*sync.Mutex{}
+	rendererLocks   = map[weak.Pointer[glamour.TermRenderer]]*sync.Mutex{}
 )
 
 // LockMarkdownRenderer returns the per-renderer mutex used to
 // serialize concurrent Render calls on a shared
 // [glamour.TermRenderer] instance. The returned [*sync.Mutex] is
-// stable for the lifetime of the renderer (i.e. until
-// [InvalidateMarkdownRendererCache] is called).
+// stable for the lifetime of the renderer, including across
+// [InvalidateMarkdownRendererCache].
 //
 // Callers that issue more than one Render call in the same
 // logical operation should hold the mutex for the entire
 // sequence so other goroutines do not interleave their own
-// Render calls and corrupt the renderer state. F8's
-// streamingMarkdown is the immediate consumer; other call
-// sites that today issue exactly one Render call per item
-// render are safe without locking under the single-threaded
-// TUI Update loop, but should adopt this lock if they ever run
-// in parallel (e.g. background prerender workers).
+// Render calls and corrupt the renderer state.
 func LockMarkdownRenderer(r *glamour.TermRenderer) *sync.Mutex {
+	key := weak.Make(r)
 	rendererLocksMu.Lock()
 	defer rendererLocksMu.Unlock()
-	if mu, ok := rendererLocks[r]; ok {
+	if mu, ok := rendererLocks[key]; ok {
 		return mu
 	}
 	mu := &sync.Mutex{}
-	rendererLocks[r] = mu
+	rendererLocks[key] = mu
+	runtime.AddCleanup(r, forgetRendererLock, key)
 	return mu
+}
+
+func forgetRendererLock(key weak.Pointer[glamour.TermRenderer]) {
+	rendererLocksMu.Lock()
+	defer rendererLocksMu.Unlock()
+	delete(rendererLocks, key)
 }
