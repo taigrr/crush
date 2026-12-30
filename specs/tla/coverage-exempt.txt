@@ -1,0 +1,36 @@
+# Concurrent files that need no TLA+ model, one per line:
+#   <path relative to internal/> <reason>
+# coverage.py treats these as covered. Keep reasons specific enough that a
+# reviewer can check them; remove an entry if the file gains real
+# coordination logic.
+ui/anim/anim.go atomic frame counters and a csync cache of rendered frames; only the TUI goroutine advances an animation, other readers tolerate a stale frame
+app/swarm.go single consumer loop that stamps swarm identities on create; idempotent, and backend/session.go:183 and backend/swarm.go:506 also ensure identity lazily, so a dropped event only delays it
+agent/cache_warmer.go one goroutine per tool Run stopped by ctx cancel; reserveWarm is a single mutex
+agent/review_tool.go fan-out of 2 reviewers joined by one WaitGroup, no shared mutable state
+agent/tools/lsp_restart.go WaitGroup fan-out with one mutex around an error slice
+agent/tools/multi_view.go bounded semaphore + WaitGroup, each goroutine writes only its own result slot
+agent/tools/tools.go context keys and helpers only, no coordination
+agent/hyper/provider.go one-shot HTTP fetch behind sync.Once with timeout, no shared state
+oauth/loopback.go cap-1 done channel guarded by handled.CompareAndSwap, so exactly one send and the handler never blocks; deferred Close/Shutdown release the listener on cancel
+server/telemetry.go stats/rtt maps behind one mutex; loops only publish or ping and no invariant spans steps
+server/wsproxy.go ln/conns/sources change only under l.mu with listener-identity checks; onChange kicks are idempotent re-advertisements
+mcpserver/server.go crush_wait is WaitSession(RunID "") (HeadlessWatch); start returns after BeginAccepted so start->wait has no gap; owned map behind one mutex; progress goroutine is cancel+join
+cmd/mcp.go connector: one mutex plus per-key pending dedupe; Close during dial handled (mcp.go:169-176); a dead entry only yields a tool error
+cmd/server.go one select over signal vs ListenAndServe error, then Stop; no shared state
+cmd/server_other.go SIGHUP drain goroutine only
+headless/headlesstest/harness.go test scaffold; scripted agent state behind one mutex
+server/mesh_sessions.go parallel fan-out joined by wg.Wait into a mutex-guarded result map; paging is sequential per member
+backend/history_cluster.go wg fan-out; each goroutine writes only answers[i] and owns a buffered done channel
+backend/overview.go peekOverviews writes distinct out[i]; slices shared with the cache are cloned or clipped before change
+backend/session_sync.go sessionChangeLog and sessionPassCache do all work under one mutex; sync.Once init
+cmd/ready_poll.go single-goroutine poll loop with an injected clock; no shared state
+csync/slices.go one RWMutex per operation; LazySlice loads via WaitGroup.Go and Waits before any read
+skills/manager.go one RWMutex; PublishStates publishes outside the lock but has no non-test callers
+skills/skills.go fastwalk callbacks guard seen/states/skills with one mutex and an atomic counter; no reload or watch loop exists
+sound/sound.go atomic muted flag; PlayAsync is fire-and-forget
+sound/sound_speaker.go sync.Once init; Play waits on a done channel closed by the playback callback
+log/log.go sync.Once and atomics only
+fsext/ls.go sync.OnceValue and csync.Map caches; recomputation is idempotent
+format/spinner.go Start's goroutine closes done; Stop quits and waits on done
+ui/completions/completions.go two WaitGroup loads joined by Wait before use
+app/testing.go test wiring only

@@ -94,6 +94,11 @@ tasks:
     cmds:
       - ./specs/tla/check.sh
 
+  test:tla:coverage:
+    desc: List concurrent Go files that no TLA+ spec covers or exempts
+    cmds:
+      - ./specs/tla/coverage.py
+
   test:record:
     desc: Run tests and record all VCR cassettes again
     aliases: [record]

@@ -1,4 +1,5 @@
 ---- MODULE PermissionRequest ----
+\* Covers: question/question.go
 (***************************************************************************)
 (* As-is model of permission.Service.Request / Grant / GrantPersistent /   *)
 (* Deny / ctx-cancel in internal/permission/permission.go and the client   *)

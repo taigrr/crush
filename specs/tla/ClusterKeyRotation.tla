@@ -1,4 +1,5 @@
 ---- MODULE ClusterKeyRotation ----
+\* Covers: cluster/ops.go cluster/rpc.go cluster/state.go
 (***************************************************************************)
 (* Cluster key rotation and mTLS trust, with the CL-1 key push.             *)
 (*                                                                         *)
