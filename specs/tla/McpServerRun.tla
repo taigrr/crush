@@ -263,7 +263,7 @@ WSendOk ==
 WClosed ==
     /\ wst = "watch" /\ closed
     /\ msgCh = <<>> /\ permCh = <<>> /\ rcCh = <<>>
-    /\ Return(IF Legacy THEN 0 ELSE 1, FALSE)
+    /\ Return(1, FALSE) \* fixed on fix/mcps-5: legacy no longer exits 0
     /\ UNCHANGED <<msgCh, permCh, rcCh, send, started, Rest>>
 
 \* interruptRun after Ctrl+C, or after an isolated timeout.
