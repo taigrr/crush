@@ -6,10 +6,11 @@
 (*                                                                         *)
 (* Action -> Go code:                                                      *)
 (*   ServeSet      go receiver.serve(listener); serve sets r.server under  *)
-(*                 r.mu, then Serve(listener)                              *)
+(*                 r.mu unless close already ran (then it closes the       *)
+(*                 listener and returns), then Serve(listener)             *)
 (*                 (oauth/mcp/handler.go:142, 363-394)                     *)
 (*   Close         Handler.Close / NewHandler error path -> receiver.close:*)
-(*                 closes r.server only if non-nil                         *)
+(*                 sets r.closed and closes r.server if non-nil            *)
 (*                 (oauth/mcp/handler.go:236-240, 350-352, 430-436)        *)
 (*   Callback(f)   browser redirect for flow f hits "/": deliver hands it  *)
 (*                 to the pending flow only if that flow is f (state       *)
@@ -37,8 +38,10 @@ Init == srv = "none" /\ listener = "open" /\ closed = FALSE /\ once = FALSE
      /\ authQ = <<>> /\ fst = [f \in Flows |-> "idle"]
      /\ result = [f \in Flows |-> 0] /\ cbSent = [f \in Flows |-> FALSE]
 
-ServeSet == srv = "none" /\ srv' = "set"
-         /\ UNCHANGED <<listener, closed, once, authQ, fst, result, cbSent>>
+ServeSet == srv = "none"
+         /\ srv' = (IF closed THEN "closed" ELSE "set")
+         /\ listener' = (IF closed THEN "closed" ELSE listener)
+         /\ UNCHANGED <<closed, once, authQ, fst, result, cbSent>>
 
 Close == ~closed /\ closed' = TRUE
       /\ srv' = (IF srv = "set" THEN "closed" ELSE srv)

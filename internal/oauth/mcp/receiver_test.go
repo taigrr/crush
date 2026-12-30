@@ -92,3 +92,29 @@ func TestCallbackReceiver_SecondFlowRedirectDelivered(t *testing.T) {
 		require.Equal(t, want, res.State)
 	}
 }
+
+// TestCallbackReceiver_CloseBeforeServe reproduces OA-3: Close that runs
+// before serve has installed its server must still release the listener.
+func TestCallbackReceiver_CloseBeforeServe(t *testing.T) {
+	t.Parallel()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+
+	r := newCallbackReceiver()
+	r.close()
+
+	done := make(chan struct{})
+	go func() {
+		r.serve(listener)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("serve kept the listener open after close")
+	}
+	_, err = net.Dial("tcp", listener.Addr().String())
+	require.Error(t, err, "listener still accepting after close")
+}

@@ -137,6 +137,9 @@ func NewHandler(
 
 	redirectURL := fmt.Sprintf("http://localhost:%d/callback", port)
 
+	// Record the listener before serve starts so Close releases the port
+	// synchronously even if the serve goroutine has not run yet.
+	receiver.listener = listener
 	go receiver.serve(listener)
 
 	h := &Handler{
@@ -361,11 +364,13 @@ type callbackResult struct {
 // whose state belongs to an earlier flow (for example one that lands after
 // its flow was cancelled), is dropped.
 type callbackReceiver struct {
-	handler *Handler
-	errChan chan error
-	server  *http.Server
-	mu      sync.Mutex
-	pending *pendingFlow
+	handler  *Handler
+	errChan  chan error
+	server   *http.Server
+	closed   bool
+	listener net.Listener
+	mu       sync.Mutex
+	pending  *pendingFlow
 }
 
 // pendingFlow is the authorization flow currently waiting for a redirect.
@@ -417,11 +422,18 @@ func (r *callbackReceiver) serve(listener net.Listener) {
 		fmt.Fprint(w, "Authentication successful! You can close this window.")
 	})
 
+	srv := &http.Server{Handler: mux}
 	r.mu.Lock()
-	r.server = &http.Server{Handler: mux}
+	if r.closed {
+		r.mu.Unlock()
+		_ = listener.Close()
+		return
+	}
+	r.server = srv
+	r.listener = listener
 	r.mu.Unlock()
 
-	if err := r.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		r.errChan <- err
 	}
 }
@@ -478,8 +490,15 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 func (r *callbackReceiver) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	if r.server != nil {
 		_ = r.server.Close()
+	}
+	// Server.Close only closes listeners Serve has already tracked, and a
+	// Serve that has not got that far releases the port asynchronously.
+	// Close the listener here so the port is free when close returns.
+	if r.listener != nil {
+		_ = r.listener.Close()
 	}
 }
 
