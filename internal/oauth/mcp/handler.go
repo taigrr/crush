@@ -364,6 +364,7 @@ type callbackReceiver struct {
 	handler *Handler
 	errChan chan error
 	server  *http.Server
+	closed  bool
 	mu      sync.Mutex
 	pending *pendingFlow
 }
@@ -417,11 +418,17 @@ func (r *callbackReceiver) serve(listener net.Listener) {
 		fmt.Fprint(w, "Authentication successful! You can close this window.")
 	})
 
+	srv := &http.Server{Handler: mux}
 	r.mu.Lock()
-	r.server = &http.Server{Handler: mux}
+	if r.closed {
+		r.mu.Unlock()
+		_ = listener.Close()
+		return
+	}
+	r.server = srv
 	r.mu.Unlock()
 
-	if err := r.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		r.errChan <- err
 	}
 }
@@ -478,6 +485,7 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 func (r *callbackReceiver) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	if r.server != nil {
 		_ = r.server.Close()
 	}
