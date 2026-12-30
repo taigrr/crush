@@ -227,6 +227,15 @@ the endpoint that answered and reports `IDENTITY MISMATCH` (JSON
   to a **pinned member**, so a leaked join token cannot read mesh
   traffic. The NATS client port is loopback-only and token-protected;
   Crush talks to it in-process.
+- Routes are one hop, so two members only exchange mesh traffic if one
+  can dial the other. Each member gets one route at a time. A node first
+  dials the member's first advertised mesh address. While the member has
+  no route, the node probes every candidate address together and moves
+  the route to the first one that accepts a connection. The candidates
+  are each advertised mesh endpoint, then each direct and device host at
+  the mesh port. A member whose first address is on a network this node
+  cannot reach is still routed over its others, the same way member
+  calls pick an endpoint.
 - Subjects: `crush.attention` (permission/question/busy/idle/join events),
   `crush.swarm.lookup` (scatter-gather address resolution),
   `crush.swarm.send.<node>` (delivery), `crush.heartbeat`,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -141,4 +142,79 @@ func TestMeshRejectsNonMembers(t *testing.T) {
 		_ = conn.Close()
 	}
 	require.Error(t, err)
+}
+
+// TestMeshRoutesOverLaterEndpoint reproduces a field outage: each member's
+// first advertised mesh address is unreachable from the other (a LAN
+// address on a network the peer is not on) while a later one works.
+// Membership calls probe every endpoint and saw both nodes online, but
+// the mesh only ever dialed the first address, so no route formed and
+// swarm delivery failed.
+func TestMeshRoutesOverLaterEndpoint(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	a, b := newTestNode(t, "v1.0.0"), newTestNode(t, "v1.0.0")
+	meshA, meshB := freeAddr(t), freeAddr(t)
+	deadA, deadB := freeAddr(t), freeAddr(t)
+
+	apiA := freeAddr(t)
+	token, err := a.Init([]Endpoint{
+		{Kind: EndpointDirect, Addr: apiA},
+		{Kind: EndpointNATS, Addr: deadA},
+		{Kind: EndpointNATS, Addr: meshA},
+	})
+	require.NoError(t, err)
+	require.NoError(t, a.Start(apiA))
+	apiB := freeAddr(t)
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Join(ctx, a.Listening(), token, JoinOptions{
+			Endpoints: []Endpoint{
+				{Kind: EndpointDirect, Addr: apiB},
+				{Kind: EndpointNATS, Addr: deadB},
+				{Kind: EndpointNATS, Addr: meshB},
+			},
+			PollInterval: 20 * time.Millisecond,
+			OnPending: func(string) {
+				go func() { _, _ = a.Approve(ctx, b.Identity().ID) }()
+			},
+		})
+	}()
+	require.NoError(t, <-done)
+	require.NoError(t, b.Start(apiB))
+
+	ma, err := a.StartMesh(meshA)
+	require.NoError(t, err)
+	t.Cleanup(ma.Close)
+	mb, err := b.StartMesh(meshB)
+	require.NoError(t, err)
+	t.Cleanup(mb.Close)
+
+	routed := func(m *Mesh, peer *Node) bool {
+		peers, ok := m.RoutedPeers()
+		return ok && peers[peer.Identity().ID]
+	}
+	require.Eventually(t, func() bool {
+		return routed(ma, b) && routed(mb, a)
+	}, 15*time.Second, 50*time.Millisecond, "no route formed although a later endpoint is reachable")
+}
+
+func TestMeshCandidatesOrder(t *testing.T) {
+	t.Parallel()
+	m := Member{Endpoints: []Endpoint{
+		{Kind: EndpointDirect, Addr: "192.168.9.33:7731"},
+		{Kind: EndpointDirect, Addr: "192.168.2.15:7731"},
+		{Kind: EndpointNATS, Addr: "192.168.9.33:7732"},
+		{Kind: EndpointNATS, Addr: "192.168.2.15:7732"},
+	}}
+	require.Equal(t, []string{"192.168.9.33:7732", "192.168.2.15:7732"}, meshCandidates(m))
+	require.Equal(t, "192.168.9.33:7732", MeshAddr(m))
+
+	direct := Member{Endpoints: []Endpoint{
+		{Kind: EndpointDirect, Addr: "10.0.0.1:7731"},
+		{Kind: EndpointDirect, Addr: "10.0.0.2:7731"},
+	}}
+	port := strconv.Itoa(DefaultRoutePort)
+	require.Equal(t, []string{"10.0.0.1:" + port, "10.0.0.2:" + port}, meshCandidates(direct))
 }
