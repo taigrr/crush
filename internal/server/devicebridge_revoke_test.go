@@ -67,3 +67,34 @@ func TestDeviceBridgeNoReplyAfterRevokeNotice(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, []string{"reply", "control"}, order)
 }
+
+// DB-2: a request admitted just before a revocation gets a born-cancelled
+// context; its handler must not run at all.
+func TestDeviceBridgeNoHandlerForRevoked(t *testing.T) {
+	t.Parallel()
+	srv, c := initPhoneNode(t)
+	ph := pairPhone(t, srv, c)
+	b := srv.pairing.bridge.Load()
+	ran := make(chan struct{}, 1)
+	b.local = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ran <- struct{}{}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	d, ok := srv.pairing.reg.Get(ph.id)
+	require.True(t, ok)
+	_, err := srv.pairing.reg.Revoke(ph.id, "n", time.Now())
+	require.NoError(t, err)
+	ctx := b.work(ph.id)
+	require.Error(t, ctx.Err())
+
+	resp, done := b.execute(ctx, d, bridgeRequest{V: wireVersion, ID: uuid.NewString(), Method: "POST", Path: "/v1/workspaces/w/sessions", IdempotencyKey: "k", JSON: json.RawMessage(`{}`)})
+	<-done
+	require.NotNil(t, resp.Error)
+	select {
+	case <-ran:
+		t.Fatal("handler ran for a revoked device")
+	default:
+	}
+}

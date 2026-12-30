@@ -14,7 +14,8 @@
 \*                  server/devicebridge.go:137-145,515-535
 \*   Begin(r)       execute -> idem.begin leader/follower/replay,
 \*                  server/devicebridge.go:790-814, server/deviceidem.go:57-92
-\*   HStart(r)      execute inner spawn of ServeHTTP (or forget on refusal),
+\*   HStart(r)      execute inner spawn of ServeHTTP (or forget on refusal
+\*                  or dead ctx),
 \*                  server/devicebridge.go:831-850
 \*   HDone(r)       handler returns -> idem.finish(ok = ctx.Err()==nil),
 \*                  server/devicebridge.go:837-845, server/deviceidem.go:130-140
@@ -101,8 +102,10 @@ Begin(r) == /\ pc[r] = "route"
             /\ UNCHANGED <<ctxBorn, hnd, inflight, tasks, revoked, noticed,
                  closed, stopPhase, bctx, okRuns, dupRun, deadStart, lateReply>>
 
+\* DB-2 fix: execute checks ctx.Err() before spawning the handler and
+\* forgets the key instead of running it with a dead context.
 HStart(r) == /\ pc[r] = "leader"
-             /\ IF stopPhase \in {"run", "unsub"}
+             /\ IF stopPhase \in {"run", "unsub"} /\ ~Dead(r)
                 THEN /\ hnd' = [hnd EXCEPT ![r] = "running"]
                      /\ Go(r, "answer")
                      /\ dupRun' = (dupRun \/ (okRuns > 0 /\ ~Dead(r)))
