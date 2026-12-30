@@ -65,6 +65,7 @@ type Tracker struct {
 	emit      Emitter
 
 	awaitStart bool
+	sawStart   bool
 	prompt     string
 
 	text    map[string]string
@@ -98,6 +99,10 @@ func (t *Tracker) AwaitUserPrompt(prompt string) {
 // Started reports whether the tracked run's own turn has begun, i.e.
 // [Tracker.AwaitUserPrompt] is not holding output back.
 func (t *Tracker) Started() bool { return !t.awaitStart }
+
+// SawStart reports whether the tracked run's own user message was
+// observed, proving the server accepted and started it.
+func (t *Tracker) SawStart() bool { return t.sawStart }
 
 // Handle processes one SSE event. It returns a non-nil [Outcome] when
 // the tracked run has ended. The error is non-nil only when emitting an
@@ -169,6 +174,7 @@ func (t *Tracker) handleMessage(msg proto.Message) error {
 	if t.awaitStart {
 		if msg.Role == proto.User && strings.TrimSpace(msg.Content().String()) == t.prompt {
 			t.awaitStart = false
+			t.sawStart = true
 		}
 		return nil
 	}
