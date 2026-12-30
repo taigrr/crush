@@ -22,6 +22,9 @@ type stateEntry struct {
 	at         time.Time
 	stale      bool
 	refreshing bool
+	// gen is bumped by invalidate so a refresh that started earlier
+	// knows its result predates the change and must not be applied.
+	gen uint64
 }
 
 // stateCache serves frequently polled workspace state (agent busy/ready,
@@ -34,6 +37,9 @@ type stateCache struct {
 	mu      sync.Mutex
 	entries map[string]*stateEntry
 	notify  func()
+	// afterRefresh, when non-nil, runs at the end of every background
+	// refresh; tests use it to wait for one to finish.
+	afterRefresh func()
 }
 
 // get returns the value for key, fetching it with fetch on first use and
@@ -59,23 +65,30 @@ func (c *stateCache) get(key string, fetch func() (any, error)) (any, bool) {
 	val := e.val
 	if (e.stale || time.Since(e.at) > stateTTL) && !e.refreshing {
 		e.refreshing = true
-		go c.refresh(key, fetch)
+		go c.refresh(key, e, e.gen, fetch)
 	}
 	c.mu.Unlock()
 	return val, true
 }
 
-func (c *stateCache) refresh(key string, fetch func() (any, error)) {
+func (c *stateCache) refresh(key string, started *stateEntry, gen uint64, fetch func() (any, error)) {
+	if c.afterRefresh != nil {
+		defer c.afterRefresh()
+	}
 	v, err := fetch()
 	c.mu.Lock()
 	e := c.entries[key]
-	if e == nil {
+	if e != started {
+		// set() or clear() replaced the entry while fetching; its value
+		// is newer than ours.
 		c.mu.Unlock()
 		return
 	}
 	e.refreshing = false
 	changed := false
-	if err == nil {
+	// An invalidate() after the fetch started means v may predate the
+	// change; leave the entry stale so the next read refreshes again.
+	if err == nil && e.gen == gen {
 		changed = !reflect.DeepEqual(e.val, v)
 		e.val, e.at, e.stale = v, time.Now(), false
 	}
@@ -102,6 +115,7 @@ func (c *stateCache) invalidate() {
 	defer c.mu.Unlock()
 	for _, e := range c.entries {
 		e.stale = true
+		e.gen++
 	}
 }
 

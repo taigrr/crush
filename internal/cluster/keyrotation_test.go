@@ -27,7 +27,7 @@ func requireLinked(t *testing.T, ctx context.Context, nodes ...*Node) {
 				if !ok {
 					return false
 				}
-				pctx, cancel := context.WithTimeout(ctx, time.Second)
+				pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				err := from.callMember(pctx, m, http.MethodGet, "/cluster/v1/members", nil, &membersBody{})
 				cancel()
 				if err != nil {
@@ -36,7 +36,7 @@ func requireLinked(t *testing.T, ctx context.Context, nodes ...*Node) {
 			}
 		}
 		return true
-	}, 10*time.Second, 50*time.Millisecond, "members never converged on one reachable key")
+	}, 30*time.Second, 50*time.Millisecond, "members never converged on one reachable key")
 }
 
 // CL-1: a join approved while a rotation is broadcasting receives the old

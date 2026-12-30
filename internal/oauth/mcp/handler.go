@@ -104,10 +104,7 @@ func NewHandler(
 	interactive bool,
 	callbackPort int,
 ) (*Handler, error) {
-	receiver := &callbackReceiver{
-		authChan: make(chan *auth.AuthorizationResult, 1),
-		errChan:  make(chan error, 1),
-	}
+	receiver := newCallbackReceiver()
 
 	lc := &net.ListenConfig{}
 	var listener net.Listener
@@ -140,6 +137,9 @@ func NewHandler(
 
 	redirectURL := fmt.Sprintf("http://localhost:%d/callback", port)
 
+	// Record the listener before serve starts so Close releases the port
+	// synchronously even if the serve goroutine has not run yet.
+	receiver.listener = listener
 	go receiver.serve(listener)
 
 	h := &Handler{
@@ -351,13 +351,54 @@ func (h *Handler) Close() {
 	h.receiver.close()
 }
 
+// callbackResult is the outcome of one browser redirect.
+type callbackResult struct {
+	result *auth.AuthorizationResult
+	err    error
+}
+
+// callbackReceiver serves the OAuth redirect for every authorization flow
+// run on its Handler. Flows run one at a time; each registers its own
+// pending channel and expected state, so a redirect is only delivered to
+// the flow that is waiting for it. A redirect with no waiting flow, or
+// whose state belongs to an earlier flow (for example one that lands after
+// its flow was cancelled), is dropped.
 type callbackReceiver struct {
 	handler  *Handler
-	authChan chan *auth.AuthorizationResult
 	errChan  chan error
 	server   *http.Server
+	closed   bool
+	listener net.Listener
 	mu       sync.Mutex
-	once     sync.Once
+	pending  *pendingFlow
+}
+
+// pendingFlow is the authorization flow currently waiting for a redirect.
+type pendingFlow struct {
+	ch    chan callbackResult
+	state string
+}
+
+func newCallbackReceiver() *callbackReceiver {
+	return &callbackReceiver{
+		errChan: make(chan error, 1),
+	}
+}
+
+// deliver hands res to the waiting flow unless its state names a different
+// flow. Some servers omit state on error redirects, so an empty state is
+// accepted. Only the first redirect of a flow is delivered.
+func (r *callbackReceiver) deliver(state string, res callbackResult) {
+	r.mu.Lock()
+	p := r.pending
+	if p == nil || (p.state != "" && state != "" && p.state != state) {
+		r.mu.Unlock()
+		slog.Warn("Ignoring OAuth redirect with no matching authorization flow")
+		return
+	}
+	r.pending = nil
+	r.mu.Unlock()
+	p.ch <- res
 }
 
 func (r *callbackReceiver) serve(listener net.Listener) {
@@ -369,27 +410,30 @@ func (r *callbackReceiver) serve(listener net.Listener) {
 		if errParam := req.URL.Query().Get("error"); errParam != "" {
 			desc := req.URL.Query().Get("error_description")
 			fmt.Fprintf(w, "Authentication failed: %s — %s\nYou can close this window.", errParam, desc)
-			r.once.Do(func() {
-				r.errChan <- fmt.Errorf("OAuth error: %s: %s", errParam, desc)
-			})
+			r.deliver(state, callbackResult{err: fmt.Errorf("OAuth error: %s: %s", errParam, desc)})
 			return
 		}
 
-		r.once.Do(func() {
-			r.authChan <- &auth.AuthorizationResult{
-				Code:  code,
-				State: state,
-			}
-		})
+		r.deliver(state, callbackResult{result: &auth.AuthorizationResult{
+			Code:  code,
+			State: state,
+		}})
 
 		fmt.Fprint(w, "Authentication successful! You can close this window.")
 	})
 
+	srv := &http.Server{Handler: mux}
 	r.mu.Lock()
-	r.server = &http.Server{Handler: mux}
+	if r.closed {
+		r.mu.Unlock()
+		_ = listener.Close()
+		return
+	}
+	r.server = srv
+	r.listener = listener
 	r.mu.Unlock()
 
-	if err := r.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		r.errChan <- err
 	}
 }
@@ -400,6 +444,18 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	// Strip it from the browser URL to avoid server_error responses.
 	authURL := stripResourceParam(args.URL)
 	slog.Info("Opening browser for MCP OAuth authorization")
+
+	pending := &pendingFlow{ch: make(chan callbackResult, 1), state: urlState(args.URL)}
+	r.mu.Lock()
+	r.pending = pending
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if r.pending == pending {
+			r.pending = nil
+		}
+		r.mu.Unlock()
+	}()
 
 	r.handler.mu.Lock()
 	r.handler.authURL = authURL
@@ -415,9 +471,13 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	}
 
 	select {
-	case result := <-r.authChan:
+	case res := <-pending.ch:
+		if res.err != nil {
+			slog.Error("MCP OAuth authorization failed", "error", res.err)
+			return nil, res.err
+		}
 		slog.Info("MCP OAuth authorization completed")
-		return result, nil
+		return res.result, nil
 	case err := <-r.errChan:
 		slog.Error("MCP OAuth authorization failed", "error", err)
 		return nil, err
@@ -430,8 +490,15 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 func (r *callbackReceiver) close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.closed = true
 	if r.server != nil {
 		_ = r.server.Close()
+	}
+	// Server.Close only closes listeners Serve has already tracked, and a
+	// Serve that has not got that far releases the port asynchronously.
+	// Close the listener here so the port is free when close returns.
+	if r.listener != nil {
+		_ = r.listener.Close()
 	}
 }
 
@@ -532,6 +599,15 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 func isMetadataEndpoint(path string) bool {
 	return strings.Contains(path, "/.well-known/oauth-authorization-server") ||
 		strings.Contains(path, "/.well-known/oauth-protected-resource")
+}
+
+// urlState returns the state query parameter of an authorization URL.
+func urlState(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("state")
 }
 
 // stripResourceParam removes the "resource" query parameter from an

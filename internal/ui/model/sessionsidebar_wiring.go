@@ -6,6 +6,8 @@ import (
 	"image"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"charm.land/bubbles/v2/key"
 
@@ -559,23 +561,40 @@ func (m *UI) isCurrentWorkspace(root string) bool {
 // switchWorkspaceThenPickSession re-targets the client at root and then
 // opens the session picker for the now-attached workspace.
 func (m *UI) switchWorkspaceThenPickSession(root string) tea.Cmd {
-	return func() tea.Msg {
-		if err := m.com.Workspace.SwitchWorkspace(context.Background(), root); err != nil {
-			return util.InfoMsg{Type: util.InfoTypeError, Msg: err.Error()}
-		}
-		return workspaceSwitchedMsg{openPicker: true, yolo: m.com.Workspace.PermissionSkipRequests()}
-	}
+	return m.switchWorkspaceCmd(root, workspaceSwitchedMsg{openPicker: true})
 }
 
 // switchWorkspaceAndLoad re-targets the client at the workspace rooted at
 // root, then loads the session. The attach happens off the Update goroutine.
 func (m *UI) switchWorkspaceAndLoad(root, sessionID string) tea.Cmd {
+	return m.switchWorkspaceCmd(root, workspaceSwitchedMsg{sessionID: sessionID})
+}
+
+// switchWorkspaceCmd switches to root off the Update goroutine and
+// reports done, stamped with the switch's generation. Switches run one at
+// a time, so the highest generation is the one whose workspace the client
+// ended up on; Bubble Tea may still deliver the results in any order.
+func (m *UI) switchWorkspaceCmd(root string, done workspaceSwitchedMsg) tea.Cmd {
+	if m.wsSwitch == nil {
+		m.wsSwitch = &workspaceSwitcher{}
+	}
+	sw := m.wsSwitch
 	return func() tea.Msg {
+		sw.mu.Lock()
+		defer sw.mu.Unlock()
 		if err := m.com.Workspace.SwitchWorkspace(context.Background(), root); err != nil {
 			return util.InfoMsg{Type: util.InfoTypeError, Msg: err.Error()}
 		}
-		return workspaceSwitchedMsg{sessionID: sessionID, yolo: m.com.Workspace.PermissionSkipRequests()}
+		done.yolo = m.com.Workspace.PermissionSkipRequests()
+		done.gen = sw.gen.Add(1)
+		return done
 	}
+}
+
+// workspaceSwitcher serializes cross-workspace switches and numbers them.
+type workspaceSwitcher struct {
+	mu  sync.Mutex
+	gen atomic.Uint64
 }
 
 // workspaceSwitchedMsg is emitted after a successful cross-workspace switch
@@ -589,6 +608,33 @@ type workspaceSwitchedMsg struct {
 	sessionID  string
 	openPicker bool
 	yolo       bool
+	// gen numbers the switch; see switchWorkspaceCmd.
+	gen uint64
+}
+
+// handleWorkspaceSwitched acts on a finished cross-workspace switch on the
+// Update goroutine.
+func (m *UI) handleWorkspaceSwitched(msg workspaceSwitchedMsg) tea.Cmd {
+	if m.wsSwitch != nil && msg.gen != m.wsSwitch.gen.Load() {
+		// A later switch moved the client on; its own result carries the
+		// session and yolo state to show.
+		return nil
+	}
+	// Overview roots are qualified relative to the targeted node, so
+	// what was paged in may no longer line up; page in afresh.
+	m.resetBackgroundLoad()
+	// The client re-targeted a new workspace; refresh the cached yolo
+	// indicator from the newly-attached workspace's own skip-requests
+	// flag (fetched alongside the switch itself, off this goroutine)
+	// before doing anything else — each workspace's flag is
+	// independent, so leaving the previous workspace's cached value in
+	// place would show the wrong state (e.g. still "on" after
+	// switching into a workspace that never had yolo enabled).
+	m.setEditorPrompt(msg.yolo)
+	if msg.openPicker {
+		return m.openSessionsDialog()
+	}
+	return m.loadSession(msg.sessionID)
 }
 
 // drawLeftSidebar renders the left session navigator into area.

@@ -16,6 +16,15 @@ func NewVersionedMap[K comparable, V any]() *VersionedMap[K, V] {
 type VersionedMap[K comparable, V any] struct {
 	m *Map[K, V]
 	v atomic.Uint64
+
+	// afterWrite is a test seam run after a write, before it is published.
+	afterWrite func()
+}
+
+func (m *VersionedMap[K, V]) wrote() {
+	if m.afterWrite != nil {
+		m.afterWrite()
+	}
 }
 
 // Get gets the value for the specified key from the map.
@@ -24,15 +33,23 @@ func (m *VersionedMap[K, V]) Get(key K) (V, bool) {
 }
 
 // Set sets the value for the specified key in the map and increments the version.
+// The version is bumped under the map lock so a reader that sees the new
+// content also sees the new version.
 func (m *VersionedMap[K, V]) Set(key K, value V) {
-	m.m.Set(key, value)
+	m.m.mu.Lock()
+	defer m.m.mu.Unlock()
+	m.m.inner[key] = value
 	m.v.Add(1)
+	m.wrote()
 }
 
 // Del deletes the specified key from the map and increments the version.
 func (m *VersionedMap[K, V]) Del(key K) {
-	m.m.Del(key)
+	m.m.mu.Lock()
+	defer m.m.mu.Unlock()
+	delete(m.m.inner, key)
 	m.v.Add(1)
+	m.wrote()
 }
 
 // Seq2 returns an iter.Seq2 that yields key-value pairs from the map.

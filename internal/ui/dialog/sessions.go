@@ -64,6 +64,8 @@ type Session struct {
 	// activeItems mirrors the active-session list items (in order) so their
 	// ✓ marks can be synced from the selection without rebuilding the list.
 	activeItems []*SessionItem
+	// archiveState orders archive/unarchive RPCs; see archiveStateCmd.
+	archiveState *archiveSync
 
 	keyMap struct {
 		Select           key.Binding
@@ -912,8 +914,38 @@ func (s *Session) confirmArchiveSession() Action {
 }
 
 func (s *Session) archiveSessionCmd(id string) tea.Cmd {
+	return s.archiveStateCmd(id, true)
+}
+
+// archiveSync serializes archive/unarchive RPCs and records, per session,
+// the state the dialog last showed.
+type archiveSync struct {
+	mu   sync.Mutex
+	want map[string]bool
+}
+
+// archiveStateCmd records archived as the wanted state for id (on the
+// Update goroutine) and returns a cmd that pushes the wanted state at the
+// time it runs. Archive and unarchive cmds run concurrently and can land
+// in either order; applying the latest wanted state under one lock means
+// whichever RPC runs last leaves the server matching the dialog.
+func (s *Session) archiveStateCmd(id string, archived bool) tea.Cmd {
+	if s.archiveState == nil {
+		s.archiveState = &archiveSync{want: map[string]bool{}}
+	}
+	as := s.archiveState
+	as.mu.Lock()
+	as.want[id] = archived
+	as.mu.Unlock()
 	return func() tea.Msg {
-		err := s.com.Workspace.ArchiveSession(context.TODO(), id)
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		var err error
+		if as.want[id] {
+			err = s.com.Workspace.ArchiveSession(context.TODO(), id)
+		} else {
+			err = s.com.Workspace.UnarchiveSession(context.TODO(), id)
+		}
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}
@@ -949,13 +981,7 @@ func (s *Session) removeArchivedSession(id string) {
 }
 
 func (s *Session) unarchiveSessionCmd(id string) tea.Cmd {
-	return func() tea.Msg {
-		err := s.com.Workspace.UnarchiveSession(context.TODO(), id)
-		if err != nil {
-			return util.NewErrorMsg(err)
-		}
-		return nil
-	}
+	return s.archiveStateCmd(id, false)
 }
 
 func (s *Session) confirmRenameSession() Action {

@@ -256,6 +256,8 @@ type Workspace struct {
 	// waits for it to drain. See startAttentionForwarder.
 	attnCancel context.CancelFunc
 	attnWG     sync.WaitGroup
+	// attnBeforeSelect is a test seam run before each forwarder select.
+	attnBeforeSelect func()
 }
 
 // agentBusy reports whether the workspace currently has an in-flight

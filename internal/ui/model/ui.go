@@ -299,7 +299,10 @@ type UI struct {
 	leftSidebar *SessionsSidebar
 	// bgLoad pages the rest of each workspace's sessions into the left
 	// sidebar after the bounded first overview.
-	bgLoad             backgroundLoader
+	bgLoad backgroundLoader
+	// wsSwitch orders cross-workspace switches so only the result of the
+	// one that wrote the client's workspace last is acted on.
+	wsSwitch           *workspaceSwitcher
 	leftSidebarVisible bool
 	// persistLeftSidebar keeps the navigator open across session switches.
 	persistLeftSidebar bool

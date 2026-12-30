@@ -1,4 +1,5 @@
 ---- MODULE LifecycleHooks ----
+\* Covers: hooks/runner.go
 (***************************************************************************)
 (* Hook runner: parallel execution, timeout/abandon, dedup, aggregation.  *)
 (*                                                                         *)

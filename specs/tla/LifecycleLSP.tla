@@ -1,4 +1,5 @@
 ---- MODULE LifecycleLSP ----
+\* Covers: lsp/client.go lsp/manager.go
 (***************************************************************************)
 (* LSP client lifecycle for ONE server name, with LSP-1/LSP-2 fixes.     *)
 (*                                                                         *)
