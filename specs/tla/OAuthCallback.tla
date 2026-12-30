@@ -11,14 +11,16 @@
 (*   Close         Handler.Close / NewHandler error path -> receiver.close:*)
 (*                 closes r.server only if non-nil                         *)
 (*                 (oauth/mcp/handler.go:236-240, 350-352, 430-436)        *)
-(*   Callback(f)   browser redirect for flow f hits "/": once.Do sends the *)
-(*                 result into authChan (cap 1); later calls are dropped   *)
-(*                 (oauth/mcp/handler.go:365-385, 108)                     *)
+(*   Callback(f)   browser redirect for flow f hits "/": deliver hands it  *)
+(*                 to the pending flow only if that flow is f (state       *)
+(*                 match) and has not had a redirect yet; else dropped     *)
+(*                 (oauth/mcp/handler.go callbackReceiver.deliver)         *)
 (*   Start(f)      Handler.Authorize -> inner.Authorize -> fetcher opens   *)
 (*                 the browser and selects (oauth/mcp/handler.go:283-293,  *)
 (*                 397-416)                                                *)
-(*   Recv(f)       select case <-r.authChan (oauth/mcp/handler.go:417-420) *)
-(*   Cancel(f)     select case <-ctx.Done() (oauth/mcp/handler.go:424-427) *)
+(*   Recv(f)       select case <-pending.ch                                *)
+(*   Cancel(f)     select case <-ctx.Done(); the flow's pending channel is *)
+(*                 discarded with it                                       *)
 (*                                                                         *)
 (* Abstractions: the error callback and errChan are folded into Callback   *)
 (* (same once, same cap-1 buffer); Serve accept errors are omitted. A      *)
@@ -45,9 +47,9 @@ Close == ~closed /\ closed' = TRUE
 
 Callback(f) == fst[f] # "idle" /\ ~cbSent[f] /\ srv = "set" /\ listener = "open"
       /\ cbSent' = [cbSent EXCEPT ![f] = TRUE]
-      /\ once' = TRUE
-      /\ authQ' = (IF once THEN authQ ELSE Append(authQ, f))
-      /\ UNCHANGED <<srv, listener, closed, fst, result>>
+      /\ authQ' = (IF fst[f] = "wait" /\ authQ = <<>> THEN Append(authQ, f)
+                   ELSE authQ)
+      /\ UNCHANGED <<srv, listener, closed, once, fst, result>>
 
 Start(f) == fst[f] = "idle" /\ ~closed
       /\ (IF f = 1 THEN TRUE ELSE fst[f-1] \in {"got", "cancel"})
@@ -60,7 +62,8 @@ Recv(f) == fst[f] = "wait" /\ authQ # <<>>
       /\ UNCHANGED <<srv, listener, closed, once, cbSent>>
 
 Cancel(f) == fst[f] = "wait" /\ fst' = [fst EXCEPT ![f] = "cancel"]
-      /\ UNCHANGED <<srv, listener, closed, once, authQ, result, cbSent>>
+      /\ authQ' = <<>>
+      /\ UNCHANGED <<srv, listener, closed, once, result, cbSent>>
 
 Next == ServeSet \/ Close \/ \E f \in Flows :
           Callback(f) \/ Start(f) \/ Recv(f) \/ Cancel(f)
