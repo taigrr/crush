@@ -111,6 +111,43 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 	poll := time.NewTicker(idlePollInterval)
 	defer poll.Stop()
 
+	// readyOutcome drains the events already delivered and returns our
+	// run's outcome if its RunComplete is among them. A run-scoped watch
+	// checks it before acting on anything else (a prompt, the deadline,
+	// Ctrl+C): select picks among ready cases at random,
+	// and a run that already ended must be reported as ended, not as
+	// blocked on a later turn's prompt, timed out, or interrupted (which
+	// would cancel whatever turn runs next).
+	readyOutcome := func() (Outcome, bool) {
+		if followSession {
+			return Outcome{}, false
+		}
+		for {
+			select {
+			case ev, ok := <-req.Events:
+				if !ok {
+					return Outcome{}, false
+				}
+				out, err := req.Tracker.Handle(ev)
+				if err == nil && out != nil {
+					return reconcileDenial(ctx, c, req, *out), true
+				}
+			default:
+				return Outcome{}, false
+			}
+		}
+	}
+	settleBlocked := func() (Outcome, bool) {
+		out, ok := blocked()
+		if !ok {
+			return out, false
+		}
+		if done, ok := readyOutcome(); ok {
+			return done, true
+		}
+		return out, true
+	}
+
 	for {
 		select {
 		case <-pollTick:
@@ -131,7 +168,7 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 			}
 			switch e := ev.(type) {
 			case pubsub.Event[proto.PermissionRequest], pubsub.Event[proto.QuestionRequest]:
-				if out, ok := blocked(); ok {
+				if out, ok := settleBlocked(); ok {
 					return out
 				}
 				continue
@@ -146,7 +183,7 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 				// Events from different brokers are not ordered: a
 				// prompt our turn raised may have arrived before our
 				// own user message and been set aside. Re-check now.
-				if blockedOut, ok := blocked(); ok {
+				if blockedOut, ok := settleBlocked(); ok {
 					return blockedOut
 				}
 			}
@@ -169,9 +206,15 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 			if held != nil && !busy() {
 				return settleHeld(ctx, c, req, *held)
 			}
+			if done, ok := readyOutcome(); ok {
+				return done
+			}
 			return Outcome{Status: StatusTimeout, Error: "timed out waiting for the run to finish"}
 
 		case <-ctx.Done():
+			if done, ok := readyOutcome(); ok {
+				return done
+			}
 			return Outcome{Status: StatusCancelled, Error: "interrupted", Interrupted: true}
 
 		case err := <-sendErr:
