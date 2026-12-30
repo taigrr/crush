@@ -287,7 +287,14 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err = s.newInterp(nil, stdout, stderr)
+	// Seal the writers when the command finishes: a background job (`cmd
+	// &`) may still be writing to them, and callers read the buffers
+	// straight away.
+	sout, serr := newSealWriter(stdout), newSealWriter(stderr)
+	defer serr.seal()
+	defer sout.seal()
+
+	runner, err = s.newInterp(nil, sout, serr)
 	if err != nil {
 		return fmt.Errorf("could not run command: %w", err)
 	}
