@@ -25,7 +25,7 @@
 \*   Finish(r)      <-done, release slot, wg done,
 \*                  server/devicebridge.go:518-519,528-529
 \*   RegRevoke      registry marks device revoked (pairing.go reg.Watch)
-\*   Notice         revoked -> control(controlRevoked),
+\*   Notice         revoked -> control(controlRevoked) under answerMu,
 \*                  server/devicebridge.go:1119-1126, server/pairing.go:126-136
 \*   CloseDevice    closeDevice: cancel device work, idem.forget,
 \*                  server/devicebridge.go:978-993
@@ -157,7 +157,10 @@ RegRevoke == /\ ~revoked /\ revoked' = TRUE
              /\ UNCHANGED <<pc, ctxBorn, hnd, entry, inflight, tasks, noticed,
                   closed, stopPhase, bctx, okRuns, dupRun, deadStart, lateReply>>
 
-Notice == /\ revoked /\ ~noticed /\ noticed' = TRUE
+\* DB-1 fix: revoked takes answerMu exclusively; a reply holds it shared
+\* from Check through Send, so the notice waits for in-flight replies.
+Notice == /\ revoked /\ ~noticed /\ \A r \in Reqs : pc[r] # "send"
+          /\ noticed' = TRUE
           /\ UNCHANGED <<pc, ctxBorn, hnd, entry, inflight, tasks, revoked,
                closed, stopPhase, bctx, okRuns, dupRun, deadStart, lateReply>>
 
