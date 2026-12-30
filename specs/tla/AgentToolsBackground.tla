@@ -14,9 +14,9 @@
 (*  EnqueueBtw(a)   agent/queue.go:105-123 enqueueCall: append + request-  *)
 (*                  Background, atomic under the dispatch mutex            *)
 (*                  (enqueueIfActive :134-143, run.go:186-218)             *)
-(*  PromoteQueue(a) agent/queue.go:406-436 PromoteNextQueuedToBTW: queue   *)
-(*                  rewritten to /btw under mu, mu released at :436        *)
-(*  PromoteSignal(a) queue.go:439 requestBackground, outside mu            *)
+(*  PromoteQueue(a) agent/queue.go PromoteNextQueuedToBTW: queue rewritten *)
+(*                  to /btw and requestBackground, both under mu (AT-1    *)
+(*                  fix; previously the signal ran after unlocking)       *)
 (*  Drain           queue.go:175-198 drainQueueForStep: fold asides whose  *)
 (*                  policy matches the turn; clearBackgroundRequest :196   *)
 (*                  only when something was folded; runs between steps,   *)
@@ -107,16 +107,10 @@ EnqueueBtw(a) ==
 
 PromoteQueue(a) ==
   /\ a \in PromAsides /\ ppc[a] = "idle"
-  /\ ppc' = [ppc EXCEPT ![a] = "promoted"]
-  /\ queued' = queued \cup {a}
-  /\ UNCHANGED <<tstate, bgWait, bgClosed, bgPending, folded, stray>>
-  /\ UNCHANGED CancelVars /\ UNCHANGED DiagVars
-
-PromoteSignal(a) ==
-  /\ ppc[a] = "promoted"
   /\ ppc' = [ppc EXCEPT ![a] = "done"]
-  /\ DoRequest(queued)
-  /\ UNCHANGED <<tstate, queued, folded>>
+  /\ queued' = queued \cup {a}
+  /\ DoRequest(queued')
+  /\ UNCHANGED <<tstate, folded>>
   /\ UNCHANGED CancelVars /\ UNCHANGED DiagVars
 
 Drain ==
@@ -154,7 +148,7 @@ Others == <<tstate, bgWait, bgClosed, bgPending, queued, folded, ppc, stray,
 
 Next ==
   \/ \E c \in Calls : ToolStart(c) \/ ToolFinish(c)
-  \/ \E a \in Asides : EnqueueBtw(a) \/ PromoteQueue(a) \/ PromoteSignal(a)
+  \/ \E a \in Asides : EnqueueBtw(a) \/ PromoteQueue(a)
   \/ Drain \/ CancelSnap \/ CancelApply
   \/ ((DiagChange \/ DiagTick \/ DiagTimer) /\ UNCHANGED Others)
 

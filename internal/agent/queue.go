@@ -432,11 +432,19 @@ func (a *sessionAgent) PromoteNextQueuedToBTW(sessionID string) bool {
 		}
 		return q, true
 	})
+	if found {
+		// Signal under the dispatch lock: drainQueueForStep clears the
+		// request under the same lock when it folds the aside, so a
+		// fold can never run before the signal and leave it pending.
+		a.toolCancels.requestBackground(sessionID)
+	}
 	mu.Unlock()
+	if a.afterPromoteUnlock != nil {
+		a.afterPromoteUnlock()
+	}
 	if !found {
 		return false
 	}
-	a.toolCancels.requestBackground(sessionID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a.publishRunComplete(ctx, promoted, notify.RunComplete{
