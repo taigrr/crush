@@ -48,26 +48,28 @@ type savingTokenSource struct {
 }
 
 func (s *savingTokenSource) Token() (*oauth2.Token, error) {
+	// Hold s.mu across the fetch, compare and save so concurrent callers
+	// observe and persist tokens in the order the source issued them. With
+	// the lock released in between, a caller holding an older token could
+	// compare and save after one holding a newer token, overwriting it on
+	// disk and saving the newer one again on the next call.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	tok, err := s.src.Token()
 	if err != nil {
 		slog.Debug("Token refresh failed", "error", err)
 		return nil, err
 	}
-	s.mu.Lock()
 	// Persist whenever any persisted field changes. Comparing only the
 	// access token would miss refresh-token rotation (some providers issue
 	// a new refresh token while returning the same access token), which
 	// would strand the stale refresh token across restarts.
-	changed := s.accessToken != tok.AccessToken ||
+	if s.accessToken != tok.AccessToken ||
 		s.refreshToken != tok.RefreshToken ||
-		!s.expiry.Equal(tok.Expiry)
-	if changed {
+		!s.expiry.Equal(tok.Expiry) {
 		s.accessToken = tok.AccessToken
 		s.refreshToken = tok.RefreshToken
 		s.expiry = tok.Expiry
-	}
-	s.mu.Unlock()
-	if changed {
 		s.saver(s.config, tok)
 	}
 	return tok, nil
