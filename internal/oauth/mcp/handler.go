@@ -137,6 +137,9 @@ func NewHandler(
 
 	redirectURL := fmt.Sprintf("http://localhost:%d/callback", port)
 
+	// Record the listener before serve starts so Close releases the port
+	// synchronously even if the serve goroutine has not run yet.
+	receiver.listener = listener
 	go receiver.serve(listener)
 
 	h := &Handler{
@@ -361,12 +364,13 @@ type callbackResult struct {
 // whose state belongs to an earlier flow (for example one that lands after
 // its flow was cancelled), is dropped.
 type callbackReceiver struct {
-	handler *Handler
-	errChan chan error
-	server  *http.Server
-	closed  bool
-	mu      sync.Mutex
-	pending *pendingFlow
+	handler  *Handler
+	errChan  chan error
+	server   *http.Server
+	closed   bool
+	listener net.Listener
+	mu       sync.Mutex
+	pending  *pendingFlow
 }
 
 // pendingFlow is the authorization flow currently waiting for a redirect.
@@ -426,6 +430,7 @@ func (r *callbackReceiver) serve(listener net.Listener) {
 		return
 	}
 	r.server = srv
+	r.listener = listener
 	r.mu.Unlock()
 
 	if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -488,6 +493,12 @@ func (r *callbackReceiver) close() {
 	r.closed = true
 	if r.server != nil {
 		_ = r.server.Close()
+	}
+	// Server.Close only closes listeners Serve has already tracked, and a
+	// Serve that has not got that far releases the port asynchronously.
+	// Close the listener here so the port is free when close returns.
+	if r.listener != nil {
+		_ = r.listener.Close()
 	}
 }
 
