@@ -13,8 +13,8 @@
 (*              subscribeEventsFn; client/proto.go:118-169 (ctx cancelled  *)
 (*              or unknown id -> error; ErrNotFound for a dead id)         *)
 (*  LReattach1/2 workspace/client_workspace.go:1332-1344, 1591-1618        *)
-(*              (cached() read, CreateWorkspace, w.ws = created, continue  *)
-(*              without consulting switchRequested)                        *)
+(*              (cached() read, CreateWorkspace, w.ws = created unless a  *)
+(*              switch replaced w.ws meanwhile, continue)                  *)
 (*  LConnected  workspace/client_workspace.go:1378-1394 setConnState       *)
 (*  LStreamEnd  workspace/client_workspace.go:1396-1397 consumeEvents      *)
 (*              returns when ctx is cancelled or the stream drops;         *)
@@ -145,9 +145,12 @@ LReattachFail ==
                  swId, swCtx, swEp, rePath, reId, drops, restarts, obs,
                  staleWake>>
 
+\* Fixed (WS-1): reattach adopts the re-created workspace only if no
+\* SwitchWorkspace replaced w.ws meanwhile. The Go code compares ids; the
+\* model's only switch changes the path, so comparing paths is the same.
 LReattach2 ==
   /\ lpc = "reattach2"
-  /\ ws' = [path |-> rePath, id |-> reId]
+  /\ ws' = IF ws.path = rePath THEN [path |-> rePath, id |-> reId] ELSE ws
   /\ lpc' = "top"
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp,
                  connState, live, nextId, stopped, stopPc, stopCtx, swPc, swId,

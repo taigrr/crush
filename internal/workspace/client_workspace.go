@@ -117,6 +117,11 @@ type ClientWorkspace struct {
 	// progression (e.g. that a switch resets it to the base delay).
 	backoffObserver func(time.Duration)
 
+	// afterReattachCreate, when non-nil, runs in reattach after the
+	// server re-created the workspace and before the client adopts it,
+	// so tests can race a SwitchWorkspace into that window.
+	afterReattachCreate func()
+
 	// worktrees caches each session's active worktree (nil meaning
 	// "checked, none") so WorkingDir and the header/sidebar, which ask on
 	// every render, do not make an HTTP round-trip each time. It is keyed
@@ -1608,7 +1613,16 @@ func (w *ClientWorkspace) reattach(ctx context.Context) error {
 	if created.Config != nil {
 		created.Config.SetupAgents()
 	}
+	if w.afterReattachCreate != nil {
+		w.afterReattachCreate()
+	}
 	w.mu.Lock()
+	if w.ws.ID != cur.ID {
+		// A SwitchWorkspace landed while the re-create was in flight;
+		// it is newer, so keep it and let the loop connect to it.
+		w.mu.Unlock()
+		return nil
+	}
 	w.ws = *created
 	w.worktrees = nil
 	w.worktreesEnabledAt = time.Time{}
