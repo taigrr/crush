@@ -109,6 +109,18 @@ type deviceBridge struct {
 	// list devices were last told about (or had at start).
 	membersMu  sync.Mutex
 	membersSig string
+
+	// answerMu orders replies against revocation notices: a reply holds
+	// it shared from its revocation check through the publish, and
+	// revoked holds it exclusively while it sends the notice, so no reply
+	// follows the notice.
+	answerMu sync.RWMutex
+
+	// Test seams: replyChecked runs once a bridged request passed its
+	// revocation check and is about to be answered; published sees the
+	// kind ("reply" or "control") of each answer or notice sent.
+	replyChecked func()
+	published    func(kind string)
 }
 
 // deviceWork is one device's in-flight bridged requests.
@@ -320,6 +332,9 @@ func (b *deviceBridge) encode(nc *nats.Conn, v any, id string) []byte {
 // replyOK).
 func (b *deviceBridge) reply(m *nats.Msg, v any, id string) {
 	_ = b.nc.Publish(m.Reply, b.encode(b.nc, v, id))
+	if b.published != nil {
+		b.published("reply")
+	}
 }
 
 func (b *deviceBridge) onInfo(m *nats.Msg) {
@@ -523,9 +538,14 @@ func (b *deviceBridge) onAPI(m *nats.Msg) {
 			release()
 		}
 		// A device revoked while the request ran gets no answer.
+		b.answerMu.RLock()
 		if ctx.Err() == nil && b.active(d.DeviceID) {
+			if b.replyChecked != nil {
+				b.replyChecked()
+			}
 			b.reply(m, resp, req.ID)
 		}
+		b.answerMu.RUnlock()
 		b.logRequest(d.DeviceID, req, resp, start)
 		// The slot stays taken until the handler really returned.
 		<-done
@@ -829,6 +849,17 @@ func (b *deviceBridge) execute(ctx context.Context, d pairing.Device, req bridge
 	if ct := req.contentType(); ct != "" {
 		hreq.Header.Set("Content-Type", ct)
 	}
+	// A request admitted just before its device was revoked (or the node
+	// began stopping) has a dead context: never start its handler, and
+	// forget the key, so no action runs for a revoked device.
+	if ctx.Err() != nil {
+		cancel()
+		forget()
+		if b.ctx.Err() != nil {
+			return fail(unavailable("node is shutting down"))
+		}
+		return fail(newBridgeError(codeDeviceRevoked, "device is revoked or unknown"))
+	}
 	done := make(chan struct{})
 	result := make(chan bridgeResponse, 1)
 	if !b.spawn(func() {
@@ -1111,7 +1142,11 @@ func (b *deviceBridge) publishControl(n controlNotice) bool {
 	if err != nil {
 		return false
 	}
-	return b.nc.Publish(subjClientRoot+n.DeviceID+"."+verbControl, data) == nil
+	ok := b.nc.Publish(subjClientRoot+n.DeviceID+"."+verbControl, data) == nil
+	if b.published != nil {
+		b.published("control")
+	}
+	return ok
 }
 
 // revoked tells a device it was revoked and ends its streams and
@@ -1121,7 +1156,9 @@ func (b *deviceBridge) revoked(d pairing.Device) {
 	if d.RevokedAt != nil {
 		n.At = d.RevokedAt.UTC().Format(atFormat)
 	}
+	b.answerMu.Lock()
 	b.control(n)
+	b.answerMu.Unlock()
 	b.closeDevice(d.DeviceID)
 }
 
