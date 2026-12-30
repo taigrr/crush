@@ -43,6 +43,9 @@ type Mesh struct {
 	stop   chan struct{}
 	// redialed records when a peer's route was last re-solicited.
 	redialed map[string]time.Time
+	// chosen is the route address in use for each member (by node ID):
+	// its preferred address, or another candidate a probe found reachable.
+	chosen map[string]string
 
 	devMu   sync.RWMutex
 	devices map[string]string
@@ -70,7 +73,7 @@ func (n *Node) StartMesh(routeAddr string) (*Mesh, error) {
 		host = "0.0.0.0"
 	}
 
-	m := &Mesh{node: n, conns: newDeviceConns(DefaultDeviceMaxConns)}
+	m := &Mesh{node: n, conns: newDeviceConns(DefaultDeviceMaxConns), chosen: map[string]string{}}
 	clientToken := rand.Text()
 	bridgeToken := rand.Text()
 	eventsToken := rand.Text()
@@ -285,7 +288,8 @@ func (m *Mesh) redialLoop(stop <-chan struct{}) {
 	}
 }
 
-func (m *Mesh) missingRoutes() []string {
+// missingRoutes returns the members with no connected route.
+func (m *Mesh) missingRoutes() []Member {
 	st, err := m.node.store.Snapshot()
 	if err != nil {
 		return nil
@@ -305,33 +309,77 @@ func (m *Mesh) missingRoutes() []string {
 	for _, r := range rz.Routes {
 		connected[r.RemoteName] = true
 	}
-	var out []string
+	var out []Member
 	for _, mem := range st.Members {
 		if mem.NodeID == m.node.id.ID || connected[mem.NodeID] {
 			continue
 		}
-		if addr := MeshAddr(mem); addr != "" {
-			out = append(out, addr)
+		if len(meshCandidates(mem)) > 0 {
+			out = append(out, mem)
 		}
 	}
 	return out
 }
 
+// redialMissing finds a reachable address for every member without a
+// route. Its candidates are probed together, the way membership calls
+// pick an endpoint (see memberDialCandidates), so a member whose first
+// address is unreachable from here is still routed over another one. A
+// newly chosen address replaces the route; the same address is
+// re-solicited so the server dials it now.
 func (m *Mesh) redialMissing() {
-	for _, addr := range m.missingRoutes() {
+	for _, mem := range m.missingRoutes() {
 		m.mu.Lock()
-		recent := time.Since(m.redialed[addr]) < redialCooldown
+		recent := time.Since(m.redialed[mem.NodeID]) < redialCooldown
+		if !recent {
+			m.redialed[mem.NodeID] = time.Now()
+		}
+		current := m.routeAddrLocked(mem)
 		m.mu.Unlock()
 		if recent {
 			continue
 		}
-		conn, err := (&net.Dialer{Timeout: redialProbeTimeout}).DialContext(context.Background(), "tcp", addr)
-		if err != nil {
+		addr := probeFirst(meshCandidates(mem), redialProbeTimeout)
+		if addr == "" {
 			continue
 		}
-		_ = conn.Close()
+		if addr != current {
+			m.mu.Lock()
+			m.chosen[mem.NodeID] = addr
+			m.mu.Unlock()
+			slog.Info("Cluster mesh route address changed", "member", mem.Name, "from", current, "to", addr)
+			m.Reconcile()
+			continue
+		}
 		m.resolicit(addr)
 	}
+}
+
+// probeFirst dials every address at once and returns the earliest
+// candidate (in preference order) that accepted a TCP connection, or ""
+// when none did within timeout.
+func probeFirst(addrs []string, timeout time.Duration) string {
+	if len(addrs) == 0 {
+		return ""
+	}
+	ok := make([]bool, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Go(func() {
+			conn, err := (&net.Dialer{Timeout: timeout}).DialContext(context.Background(), "tcp", addr)
+			if err == nil {
+				_ = conn.Close()
+				ok[i] = true
+			}
+		})
+	}
+	wg.Wait()
+	for i, addr := range addrs {
+		if ok[i] {
+			return addr
+		}
+	}
+	return ""
 }
 
 // resolicit drops and re-adds the route URL for addr so the server starts
@@ -342,7 +390,6 @@ func (m *Mesh) resolicit(addr string) {
 	if m.srv == nil {
 		return
 	}
-	m.redialed[addr] = time.Now()
 	var without []*url.URL
 	found := false
 	for _, u := range m.opts.Routes {
@@ -369,16 +416,18 @@ func (m *Mesh) resolicit(addr string) {
 	m.opts = next
 }
 
-// routeURLs returns one NATS route URL per other member, preferring an
-// advertised nats endpoint and otherwise deriving one from the member's
-// direct endpoint host and the default route port.
+// routeURLs returns one NATS route URL per other member: the address a
+// probe last found reachable while it is still advertised, otherwise the
+// member's preferred address (see MeshAddr). One URL per member keeps a
+// single solicitor per peer; redialMissing moves it to another candidate
+// when the preferred one cannot be reached. Callers hold m.mu.
 func (m *Mesh) routeURLs(st State) []*url.URL {
 	var out []*url.URL
 	for _, mem := range st.Members {
 		if mem.NodeID == m.node.id.ID {
 			continue
 		}
-		if addr := MeshAddr(mem); addr != "" {
+		if addr := m.routeAddrLocked(mem); addr != "" {
 			out = append(out, &url.URL{Scheme: "nats-route", Host: addr})
 		}
 	}
@@ -394,7 +443,56 @@ func (m *Mesh) routeURLs(st State) []*url.URL {
 	return out
 }
 
-// MeshAddr returns the NATS route address for a member.
+// routeAddrLocked is the route address for mem and records it: the
+// address already in use while mem still advertises it, else its
+// preferred address. Keeping the address in use means a re-advertisement
+// that puts a new (possibly unreachable) address first does not drop a
+// working route; redialMissing moves the route only once it is down.
+// Callers hold m.mu.
+func (m *Mesh) routeAddrLocked(mem Member) string {
+	if addr, ok := m.chosen[mem.NodeID]; ok && slices.Contains(meshCandidates(mem), addr) {
+		return addr
+	}
+	addr := MeshAddr(mem)
+	if addr == "" {
+		delete(m.chosen, mem.NodeID)
+	} else {
+		m.chosen[mem.NodeID] = addr
+	}
+	return addr
+}
+
+// meshCandidates lists every address a route to m may use, preferred
+// first: its advertised nats endpoints, then each direct and device host
+// at its route port (the port of its first nats endpoint, or the default
+// route port).
+func meshCandidates(m Member) []string {
+	var out []string
+	add := func(addr string) {
+		if addr != "" && !slices.Contains(out, addr) {
+			out = append(out, addr)
+		}
+	}
+	port := strconv.Itoa(DefaultRoutePort)
+	havePort := false
+	for _, e := range m.Endpoints {
+		if e.Kind != EndpointNATS {
+			continue
+		}
+		add(e.Addr)
+		if _, p, err := net.SplitHostPort(e.Addr); err == nil && p != "" && !havePort {
+			port, havePort = p, true
+		}
+	}
+	for _, c := range memberDialCandidates(m) {
+		if host, _, err := net.SplitHostPort(c.addr); err == nil {
+			add(net.JoinHostPort(host, port))
+		}
+	}
+	return out
+}
+
+// MeshAddr returns the preferred NATS route address for a member.
 func MeshAddr(m Member) string {
 	for _, e := range m.Endpoints {
 		if e.Kind == EndpointNATS {
