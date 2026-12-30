@@ -12,7 +12,8 @@
 (*  TurnEnd    backend/agent.go:124 deferred publishAttention(Idle)        *)
 (*  FwdReq     backend/attention.go:68-74 permReqs -> BlockedPermission    *)
 (*  FwdNotif   backend/attention.go:75-85 permNotifs (granted/denied)      *)
-(*             -> Resolved. The select (:67) picks any ready channel.      *)
+(*             -> Resolved, after first forwarding every queued request    *)
+(*             (drainPermReqs), so Resolved never overtakes its Blocked.    *)
 (*  Client     ui/model/attention.go:20-55 Blocked sets attentionPending,  *)
 (*             Resolved/Idle clears it.                                    *)
 (*  Read       the user opens the session: nothing in ui/model clears      *)
@@ -60,9 +61,11 @@ FwdReq ==
   /\ reqQ # <<>> /\ out' = Append(out, Head(reqQ)) /\ reqQ' = Tail(reqQ)
   /\ UNCHANGED <<turn, turns, notifQ, pending, read>>
 
+\* Fix for BC-3: queued requests are forwarded before a resolution.
 FwdNotif ==
-  /\ notifQ # <<>> /\ out' = Append(out, Head(notifQ)) /\ notifQ' = Tail(notifQ)
-  /\ UNCHANGED <<turn, turns, reqQ, pending, read>>
+  /\ notifQ # <<>> /\ out' = Append(out \o reqQ, Head(notifQ)) /\ notifQ' = Tail(notifQ)
+  /\ reqQ' = <<>>
+  /\ UNCHANGED <<turn, turns, pending, read>>
 
 Client ==
   /\ out # <<>> /\ out' = Tail(out)
