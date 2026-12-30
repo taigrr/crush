@@ -16,6 +16,7 @@
 (*              as PermissionSetSkipRequests)                              *)
 (*  TTL         stateTTL expiry (state_cache.go:18), nondeterministic      *)
 (*                                                                         *)
+(* entry counts both set() replacements and invalidate() gen bumps.      *)
 (* Abstracted: key scoping, notify/StateRefreshedMsg, first blocking       *)
 (* fetch (entry starts populated), clear(). Server value is a counter.     *)
 (***************************************************************************)
@@ -42,23 +43,28 @@ Init == server = 0 /\ val = 0 /\ stale = FALSE /\ ttlExpired = FALSE
 
 Get ==
   /\ (stale \/ ttlExpired) /\ ~refreshing /\ rpc = "idle"
-  /\ refreshing' = TRUE /\ rpc' = "started"
-  /\ UNCHANGED <<server, val, stale, ttlExpired, got, entry, rEntry>>
+  /\ refreshing' = TRUE /\ rpc' = "started" /\ rEntry' = entry
+  /\ UNCHANGED <<server, val, stale, ttlExpired, got, entry>>
 
 Fetch ==
   /\ rpc = "started" /\ got' = server /\ rpc' = "fetched"
   /\ UNCHANGED <<server, val, stale, ttlExpired, refreshing, entry, rEntry>>
 
-\* refresh looks up c.entries[key] again: after set() that is the new entry.
+\* Fixed (WS-3): refresh applies only if the entry it started on is still
+\* there and no invalidate() bumped its gen since; otherwise it leaves the
+\* entry as is (stale stays set, set()'s newer value stays).
 Apply ==
   /\ rpc = "fetched"
-  /\ val' = got /\ stale' = FALSE /\ ttlExpired' = FALSE
+  /\ IF rEntry = entry
+       THEN val' = got /\ stale' = FALSE /\ ttlExpired' = FALSE
+       ELSE UNCHANGED <<val, stale, ttlExpired>>
   /\ refreshing' = FALSE /\ rpc' = "idle"
   /\ UNCHANGED <<server, got, entry, rEntry>>
 
 ServerChange ==
   /\ AllowEvent /\ server < MaxVer /\ server' = server + 1 /\ stale' = TRUE
-  /\ UNCHANGED <<val, ttlExpired, refreshing, rpc, got, entry, rEntry>>
+  /\ entry' = entry + 1  \* invalidate() bumps gen
+  /\ UNCHANGED <<val, ttlExpired, refreshing, rpc, got, rEntry>>
 
 LocalSet ==
   /\ AllowSet /\ server < MaxVer
