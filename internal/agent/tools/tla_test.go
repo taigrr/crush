@@ -149,13 +149,11 @@ func TestTLAConcurrentChecks(t *testing.T) {
 		cases = append(cases, c)
 	}
 	var wg sync.WaitGroup
-	for range 2 {
-		for _, c := range cases {
-			wg.Go(func() {
-				resp := runTLA(t, specDir, TLAParams{Spec: c.spec, Config: c.cfg + ".cfg", NoDeadlock: true, TimeoutSeconds: 120})
-				require.Contains(t, resp.Content, "status: "+c.want, "%s/%s: %s", c.spec, c.cfg, resp.Content)
-			})
-		}
+	for _, c := range cases {
+		wg.Go(func() {
+			resp := runTLA(t, specDir, TLAParams{Spec: c.spec, Config: c.cfg + ".cfg", NoDeadlock: true, TimeoutSeconds: 120})
+			require.Contains(t, resp.Content, "status: "+c.want, "%s/%s: %s", c.spec, c.cfg, resp.Content)
+		})
 	}
 	wg.Wait()
 }

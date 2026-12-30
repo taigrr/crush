@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,10 +54,9 @@ type TLAParams struct {
 
 // tlaSlots bounds how many checks run at once in this process. goat keeps
 // all check state per call, so checks are independent; the bound only
-// stops many parallel checks from exhausting memory. Each check already
-// spreads over half the cores, so a few at once saturate the machine.
-// Callers beyond the bound wait for a slot rather than fail.
-var tlaSlots = make(chan struct{}, max(4, runtime.NumCPU()/2))
+// stops many parallel checks from exhausting CPU and memory. Callers beyond
+// the bound wait for a slot rather than fail.
+var tlaSlots = make(chan struct{}, max(4, runtime.NumCPU()))
 
 // NewTLATool returns the tla tool, which runs the goat TLA+ model checker
 // in-process. Specs run sandboxed: commands, file writes and environment
@@ -65,7 +65,15 @@ func NewTLATool(permissions permission.Service, workingDir WorkingDirFunc) fanta
 	return fantasy.NewAgentTool(
 		TLAToolName,
 		tlaDescription,
-		func(ctx context.Context, params TLAParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params TLAParams, call fantasy.ToolCall) (resp fantasy.ToolResponse, retErr error) {
+			// goat v0.0.1 can panic out of its API (GOAT-1); never let a
+			// model take the whole Crush process down with it.
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("TLA+ model checker panicked", "spec", params.Spec, "panic", r)
+					resp, retErr = fantasy.NewTextErrorResponse(fmt.Sprintf("model checker crashed: %v; nothing was proven", r)), nil
+				}
+			}()
 			action := params.Action
 			if action == "" {
 				action = tlaActionCheck
@@ -180,9 +188,13 @@ func tlaCheck(ctx context.Context, spec, config string, params TLAParams, timeou
 		maxStates = min(params.MaxStates, tlaMaxMaxStates)
 	}
 	res, err := goat.Check(ctx, goat.Options{
-		Spec:       spec,
-		Config:     config,
-		Workers:    max(1, runtime.NumCPU()/2),
+		Spec:   spec,
+		Config: config,
+		// One worker per check: goat v0.0.1's parallel search can report a
+		// violated temporal property as ok (GOAT-3), crash during periodic
+		// liveness checks (GOAT-1) and overshoot max_states (GOAT-2).
+		// Concurrency comes from running several checks at once instead.
+		Workers:    1,
 		NoDeadlock: params.NoDeadlock,
 		Text:       true,
 		Sandbox:    true,
