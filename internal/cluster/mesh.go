@@ -43,8 +43,8 @@ type Mesh struct {
 	stop   chan struct{}
 	// redialed records when a peer's route was last re-solicited.
 	redialed map[string]time.Time
-	// chosen is the route address picked for each member (by node ID)
-	// after probing its candidates; absent until a probe succeeds.
+	// chosen is the route address in use for each member (by node ID):
+	// its preferred address, or another candidate a probe found reachable.
 	chosen map[string]string
 
 	devMu   sync.RWMutex
@@ -443,16 +443,23 @@ func (m *Mesh) routeURLs(st State) []*url.URL {
 	return out
 }
 
-// routeAddrLocked is the route address for mem: the probed choice while
-// mem still advertises it, else its preferred address. Callers hold m.mu.
+// routeAddrLocked is the route address for mem and records it: the
+// address already in use while mem still advertises it, else its
+// preferred address. Keeping the address in use means a re-advertisement
+// that puts a new (possibly unreachable) address first does not drop a
+// working route; redialMissing moves the route only once it is down.
+// Callers hold m.mu.
 func (m *Mesh) routeAddrLocked(mem Member) string {
-	if addr, ok := m.chosen[mem.NodeID]; ok {
-		if slices.Contains(meshCandidates(mem), addr) {
-			return addr
-		}
-		delete(m.chosen, mem.NodeID)
+	if addr, ok := m.chosen[mem.NodeID]; ok && slices.Contains(meshCandidates(mem), addr) {
+		return addr
 	}
-	return MeshAddr(mem)
+	addr := MeshAddr(mem)
+	if addr == "" {
+		delete(m.chosen, mem.NodeID)
+	} else {
+		m.chosen[mem.NodeID] = addr
+	}
+	return addr
 }
 
 // meshCandidates lists every address a route to m may use, preferred

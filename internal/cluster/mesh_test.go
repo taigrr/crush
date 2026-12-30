@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -217,4 +218,36 @@ func TestMeshCandidatesOrder(t *testing.T) {
 	}}
 	port := strconv.Itoa(DefaultRoutePort)
 	require.Equal(t, []string{"10.0.0.1:" + port, "10.0.0.2:" + port}, meshCandidates(direct))
+}
+
+// TestMeshKeepsRouteWhenRoamingAddsUnreachableFirst covers MESH-2: a
+// member re-advertising with a new, unreachable address first must not
+// make Reconcile swap its working route for the dead one.
+func TestMeshKeepsRouteWhenRoamingAddsUnreachableFirst(t *testing.T) {
+	t.Parallel()
+	nodes, addrs := pairedTrio(t)
+	var meshes []*Mesh
+	for i, n := range nodes[:2] {
+		m, err := n.StartMesh(addrs[i])
+		require.NoError(t, err)
+		t.Cleanup(m.Close)
+		meshes = append(meshes, m)
+	}
+	a, b := nodes[0], nodes[1]
+	routed := func(m *Mesh, peer *Node) bool {
+		peers, ok := m.RoutedPeers()
+		return ok && peers[peer.Identity().ID]
+	}
+	require.Eventually(t, func() bool { return routed(meshes[0], b) }, 15*time.Second, 50*time.Millisecond)
+
+	bm := memberOf(t, a, b.Identity().ID)
+	roamed := append([]Endpoint{{Kind: EndpointNATS, Addr: freeAddr(t)}}, bm.Endpoints...)
+	setMemberEndpoints(t, a, b.Identity().ID, roamed)
+	meshes[0].Reconcile()
+
+	meshes[0].mu.Lock()
+	routes := slices.Clone(meshes[0].routes)
+	meshes[0].mu.Unlock()
+	require.Contains(t, routes, "nats-route://"+addrs[1], "reconcile dropped the working route")
+	require.True(t, routed(meshes[0], b))
 }
