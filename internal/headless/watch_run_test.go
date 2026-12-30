@@ -2,6 +2,7 @@ package headless
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -67,4 +68,37 @@ func TestWatch_RunCompleteBeatsDeadline(t *testing.T) {
 		})
 		require.Equal(t, StatusCompleted, out.Status)
 	}
+}
+
+// MCPS-4: the send call failed after the server accepted the prompt and our
+// turn is running. Exit 1 would leave a live run behind; follow it instead.
+func TestWatch_SendErrorAfterAcceptFollowsRun(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeWatchClient()
+	c.setBusy(true)
+	sendErr := make(chan error, 1)
+	sendErr <- errors.New("transport reset")
+	tr := NewTracker("S", "R", nil)
+	tr.AwaitUserPrompt("hi")
+	c.afterBusy = func(f *fakeWatchClient) {
+		f.events <- pubsub.Event[proto.Message]{Payload: userMsg("u", "hi")}
+		f.events <- ourRC("R")
+	}
+	out := Watch(t.Context(), c, WatchRequest{WorkspaceID: "ws", SessionID: "S", Tracker: tr, Events: c.events, SendErr: sendErr})
+	require.Equal(t, StatusCompleted, out.Status)
+}
+
+// A send error when nothing is running still fails right away.
+func TestWatch_SendErrorIdleFails(t *testing.T) {
+	t.Parallel()
+
+	c := newFakeWatchClient()
+	sendErr := make(chan error, 1)
+	sendErr <- errors.New("refused")
+	tr := NewTracker("S", "R", nil)
+	tr.AwaitUserPrompt("hi")
+	out := Watch(t.Context(), c, WatchRequest{WorkspaceID: "ws", SessionID: "S", Tracker: tr, Events: c.events, SendErr: sendErr})
+	require.Equal(t, StatusError, out.Status)
+	require.Equal(t, ExitFailure, out.ExitCode)
 }

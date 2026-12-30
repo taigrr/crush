@@ -114,7 +114,7 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 	// readyOutcome drains the events already delivered and returns our
 	// run's outcome if its RunComplete is among them. A run-scoped watch
 	// checks it before acting on anything else (a prompt, the deadline,
-	// Ctrl+C): select picks among ready cases at random,
+	// Ctrl+C, a send error): select picks among ready cases at random,
 	// and a run that already ended must be reported as ended, not as
 	// blocked on a later turn's prompt, timed out, or interrupted (which
 	// would cancel whatever turn runs next).
@@ -148,9 +148,27 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 		return out, true
 	}
 
+	// sendFailure holds a send error whose prompt may still have been
+	// accepted: the call can fail in transport after the server took it.
+	// Until the session is idle the run may be ours, so it is followed.
+	var sendFailure *Outcome
+
 	for {
 		select {
 		case <-pollTick:
+			if sendFailure != nil {
+				if done, ok := readyOutcome(); ok {
+					return done
+				}
+				if req.Tracker.SawStart() {
+					sendFailure, pollTick = nil, nil
+					continue
+				}
+				if !busy() {
+					return *sendFailure
+				}
+				continue
+			}
 			if !busy() {
 				return settleHeld(ctx, c, req, *held)
 			}
@@ -218,14 +236,25 @@ func Watch(ctx context.Context, c WatchClient, req WatchRequest) Outcome {
 			return Outcome{Status: StatusCancelled, Error: "interrupted", Interrupted: true}
 
 		case err := <-sendErr:
-			if err != nil {
-				return Outcome{
-					Status:   StatusError,
-					Error:    "failed to send message: " + err.Error(),
-					ExitCode: ExitFailure,
-				}
-			}
 			sendErr = nil
+			if err == nil {
+				continue
+			}
+			failure := Outcome{
+				Status:   StatusError,
+				Error:    "failed to send message: " + err.Error(),
+				ExitCode: ExitFailure,
+			}
+			if done, ok := readyOutcome(); ok {
+				return done
+			}
+			if req.Tracker.SawStart() {
+				continue
+			}
+			if followSession || !busy() {
+				return failure
+			}
+			sendFailure, pollTick = &failure, poll.C
 		}
 	}
 }

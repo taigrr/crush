@@ -236,15 +236,28 @@ WSig ==
     /\ ReturnSettled(4, TRUE)
     /\ UNCHANGED <<msgCh, permCh, send, started, Rest>>
 
+\* Fixed (fix/mcps-4): a send error may come after the server accepted the
+\* prompt. Once our turn was seen it is followed; while the session is busy
+\* the error is held and busy state polled; only an idle session fails.
 WSendErr ==
     /\ wst = "watch" /\ send = "err"
+    /\ IF rcCh # <<>>
+         THEN /\ send' = "consumed" /\ ReturnSettled(1, FALSE)
+         ELSE IF started \/ Busy
+           THEN /\ send' = IF started THEN "followed" ELSE "failing"
+                /\ UNCHANGED <<wst, code, snap, interrupted, rcCh>>
+           ELSE /\ send' = "consumed" /\ Return(1, FALSE) /\ UNCHANGED rcCh
+    /\ UNCHANGED <<msgCh, permCh, started, Rest>>
+
+WSendFailPoll ==
+    /\ wst = "watch" /\ send = "failing" /\ ~started /\ ~Busy
     /\ send' = "consumed"
-    /\ Return(1, FALSE)
-    /\ UNCHANGED <<msgCh, permCh, rcCh, started, Rest>>
+    /\ ReturnSettled(1, FALSE)
+    /\ UNCHANGED <<msgCh, permCh, started, Rest>>
 
 WSendOk ==
     /\ wst = "watch" /\ send = "ok"
-    /\ send' = "consumed"
+    /\ send' = "delivered"
     /\ UNCHANGED <<msgCh, permCh, rcCh, wst, started, code, snap, interrupted, Rest>>
 
 WClosed ==
@@ -272,7 +285,7 @@ Next ==
     \/ SendStart \/ SubmitT \/ SubmitO \/ SendReply \/ SendFailEarly
     \/ \E t \in Turns : Activate(t) \/ Ask(t) \/ Answer(t) \/ Release(t) \/ Finish(t)
     \/ FireDeadline \/ Signal \/ CloseStream
-    \/ WMsg \/ WPerm \/ WRC \/ WDeadline \/ WSig \/ WSendErr \/ WSendOk \/ WClosed
+    \/ WMsg \/ WPerm \/ WRC \/ WDeadline \/ WSig \/ WSendErr \/ WSendFailPoll \/ WSendOk \/ WClosed
     \/ Interrupt
 
 Spec == Init /\ [][Next]_vars
