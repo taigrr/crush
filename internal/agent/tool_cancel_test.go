@@ -272,3 +272,27 @@ func TestPromoteNextQueuedToBTW_FoldBeforeSignalClearsRequest(t *testing.T) {
 	sa.toolCancels.mu.Unlock()
 	require.False(t, pending, "no aside is waiting, so no background request may remain")
 }
+
+// TestEnqueueBtw_OtherPolicyDoesNotRequestBackground covers AT-2: a /btw
+// aside the active turn will not fold (different permission policy) must
+// not ask running tool calls to background, since no fold would ever
+// clear the request.
+func TestEnqueueBtw_OtherPolicyDoesNotRequestBackground(t *testing.T) {
+	t.Parallel()
+	const sessionID = "s1"
+	sa, _ := newPromoteTestAgent(t)
+	startTurn(sa, sessionID, "active-run", "")
+
+	require.True(t, sa.enqueueIfActive(SessionAgentCall{
+		SessionID:        sessionID,
+		Prompt:           btwPrefix + "aside",
+		PermissionPolicy: permission.SessionPolicy("yolo"),
+	}))
+	fold, _ := sa.drainQueueForStep(sessionID, permission.SessionPolicy(""))
+	require.Empty(t, fold, "the aside is not folded across policies")
+
+	sa.toolCancels.mu.Lock()
+	pending := sa.toolCancels.bgPending[sessionID]
+	sa.toolCancels.mu.Unlock()
+	require.False(t, pending, "an unfoldable aside must not leave a background request")
+}

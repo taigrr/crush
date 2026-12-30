@@ -115,11 +115,14 @@ func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
 	a.messageQueue.Update(call.SessionID, func(existing []SessionAgentCall, _ bool) ([]SessionAgentCall, bool) {
 		return append(existing, queued), true
 	})
-	if queued.RunID == "" && strings.HasPrefix(queued.Prompt, btwPrefix) {
+	if queued.RunID == "" && strings.HasPrefix(queued.Prompt, btwPrefix) && !isQueueModeSwarm(queued) {
 		// A /btw aside is folded in at the next step boundary; ask a
 		// long-running tool call to background itself so that comes
-		// sooner.
-		a.toolCancels.requestBackground(call.SessionID)
+		// sooner. Only when the active turn will fold it (same policy,
+		// see drainQueueForStep): otherwise no fold clears the request.
+		if turn, ok := a.activeTurns.get(call.SessionID); ok && turn.policy == queued.PermissionPolicy {
+			a.toolCancels.requestBackground(call.SessionID)
+		}
 	}
 }
 
