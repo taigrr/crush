@@ -179,7 +179,7 @@ Go test or a fix yet.
 | WS-6 | WorkspaceSubscribeFlake | TestObservesReconnect | Windows CI flake: Reconnecting lasts ~20ms, the 10ms Eventually poll ticks at ~15.6ms on Windows and can miss it; test should assert on recorded send-callback states | workspace/connection_integration_test.go:83-85; workspace/client_workspace.go:1404-1434 | likely (test bug) |
 | UT-1 | UtilCsyncVersion | VersionMatchesContent | VersionedMap.Set/Del bump the version after unlocking, so a reader can see new content at the old version | csync/versionedmap.go:27-36 | real, benign unless cached by version |
 | UT-2 | UtilMarkdownLock | NoConcurrentRender | InvalidateMarkdownRendererCache clears the per-renderer locks while a render holds one; a second caller gets a new mutex and renders the same renderer concurrently | ui/common/markdown.go:91-102,130-139; ui/model/theme.go:23 | real, low (renders mostly on the Update goroutine) |
-| UT-3 | UtilCsyncGetOrSet | GetOrSetSingleValue | concurrent GetOrSet on an absent key both run fn; documented in maps.go:81-86 | csync/maps.go:87-95 | by design (documented) |
+| UT-3 | UtilCsyncGetOrSet | GetOrSetSingleValue | concurrent GetOrSet on an absent key both run fn; documented in maps.go:81-86 | csync/maps.go:87-95 | by design (documented); pinned by TestMap_GetOrSetNotExactlyOnce on branch fix/ut-3; audited callers (fsext/ls.go dirPatterns, combinedMatchers) are idempotent caches |
 
 ### Production incidents
 
