@@ -443,24 +443,40 @@ func runNonInteractive(
 		_, _ = fmt.Fprintln(os.Stdout)
 	}()
 
-	for {
+	return stream.follow(ctx, events, sendErr, stopSpinner, func() {
 		if progress && stderrTTY {
 			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
 		}
+	}, func() {
+		// The legacy loop cannot tell whether our turn started, so
+		// only a prompt still queued is dropped; otherwise the
+		// active turn is ours.
+		interruptRun(c, ws.ID, sess.ID, runID, true)
+	})
+}
+
+// follow consumes the event stream until the tracked run ends, the send
+// fails, or ctx is done. tick runs before each wait; interrupt stops the
+// run when ctx ends the wait.
+func (s *runStream) follow(ctx context.Context, events <-chan any, sendErr <-chan error, stopSpinner, tick, interrupt func()) error {
+	for {
+		tick()
 
 		select {
 		case ev, ok := <-events:
 			if !ok {
 				stopSpinner()
-				return nil
+				// Exit 0 means the run completed; a stream that ends
+				// before our RunComplete proves nothing of the sort.
+				return headless.NewExitError(headless.ExitFailure, errors.New("event stream closed before the run finished"))
 			}
 
-			done, err := stream.handle(ev, stopSpinner)
+			done, err := s.handle(ev, stopSpinner)
 			if err != nil {
 				return headless.NewExitError(headless.ExitAgentError, err)
 			}
 			if done {
-				if stream.cancelled {
+				if s.cancelled {
 					return headless.NewExitError(headless.ExitCancelled, errors.New("run cancelled"))
 				}
 				return nil
@@ -468,10 +484,7 @@ func runNonInteractive(
 
 		case <-ctx.Done():
 			stopSpinner()
-			// The legacy loop cannot tell whether our turn started, so
-			// only a prompt still queued is dropped; otherwise the
-			// active turn is ours.
-			interruptRun(c, ws.ID, sess.ID, runID, true)
+			interrupt()
 			return headless.NewExitError(headless.ExitCancelled, ctx.Err())
 		case err := <-sendErr:
 			if err != nil {
