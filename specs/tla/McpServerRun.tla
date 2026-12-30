@@ -63,7 +63,10 @@ vars == <<st, queue, active, accepted, asked, msgCh, permCh, rcCh, closed,
           send, wst, started, deadline, doneAtDeadline, sig,
           code, snap, cancelled, interrupted>>
 
-Busy == active # None \/ accepted > 0
+\* A turn publishes RunComplete before it releases its slot (agent/run.go;
+\* see headless/watch.go "the terminal event is published just before the
+\* run is released"), so a released-but-unfinished turn still holds it.
+Busy == active # None \/ accepted > 0 \/ \E t \in Turns : st[t] = "released"
 Done(t) == st[t] \in {"released", "done"}
 PendingAny == \E t \in Turns : st[t] = "pending"
 
@@ -163,7 +166,10 @@ Finish(t) ==
 \* Environment: deadline timer, Ctrl+C, server-side stream end.
 FireDeadline ==
     /\ ~Legacy /\ wst = "watch" /\ ~deadline
-    /\ deadline' = TRUE /\ doneAtDeadline' = Done(T)
+    /\ deadline' = TRUE
+    \* Finished = its RunComplete is published; a released turn has not
+    \* published yet in this model (Go publishes before releasing).
+    /\ doneAtDeadline' = (st[T] = "done")
     /\ UNCHANGED <<st, queue, active, accepted, asked, msgCh, permCh, rcCh,
                    closed, send, wst, started, sig, code, snap, cancelled, interrupted>>
 
@@ -186,6 +192,14 @@ Return(c, intr) ==
     /\ snap' = [pendT |-> st[T] = "pending", doneT |-> Done(T),
                 acceptedT |-> st[T] # "new"]
 
+\* Fixed (fix/mcps-1): before returning on a prompt, the deadline, or
+\* Ctrl+C, the watcher drains already-delivered events (readyOutcome) and
+\* reports our RunComplete when it is there.
+ReturnSettled(c, intr) ==
+    IF rcCh # <<>>
+      THEN /\ rcCh' = Tail(rcCh) /\ Return(0, FALSE)
+      ELSE /\ UNCHANGED rcCh /\ Return(c, intr)
+
 Rest == <<st, queue, active, accepted, asked, closed, deadline,
           doneAtDeadline, sig, cancelled>>
 
@@ -195,16 +209,16 @@ WMsg ==
     /\ LET s == started \/ Head(msgCh) = T IN
        /\ started' = s
        /\ IF ~Legacy /\ Delegate /\ s /\ PendingAny
-            THEN Return(2, FALSE)
-            ELSE UNCHANGED <<wst, code, snap, interrupted>>
-    /\ UNCHANGED <<permCh, rcCh, send, Rest>>
+            THEN ReturnSettled(2, FALSE)
+            ELSE UNCHANGED <<wst, code, snap, interrupted, rcCh>>
+    /\ UNCHANGED <<permCh, send, Rest>>
 
 WPerm ==
     /\ wst = "watch" /\ permCh # <<>> /\ ~Legacy
     /\ permCh' = Tail(permCh)
-    /\ IF Blocked THEN Return(2, FALSE)
-                  ELSE UNCHANGED <<wst, code, snap, interrupted>>
-    /\ UNCHANGED <<msgCh, rcCh, send, started, Rest>>
+    /\ IF Blocked THEN ReturnSettled(2, FALSE)
+                  ELSE UNCHANGED <<wst, code, snap, interrupted, rcCh>>
+    /\ UNCHANGED <<msgCh, send, started, Rest>>
 
 WRC ==
     /\ wst = "watch" /\ rcCh # <<>>
@@ -214,23 +228,36 @@ WRC ==
 
 WDeadline ==
     /\ wst = "watch" /\ deadline
-    /\ Return(124, FALSE)
-    /\ UNCHANGED <<msgCh, permCh, rcCh, send, started, Rest>>
+    /\ ReturnSettled(124, FALSE)
+    /\ UNCHANGED <<msgCh, permCh, send, started, Rest>>
 
 WSig ==
     /\ wst = "watch" /\ sig
-    /\ Return(4, TRUE)
-    /\ UNCHANGED <<msgCh, permCh, rcCh, send, started, Rest>>
+    /\ ReturnSettled(4, TRUE)
+    /\ UNCHANGED <<msgCh, permCh, send, started, Rest>>
 
+\* Fixed (fix/mcps-4): a send error may come after the server accepted the
+\* prompt. Once our turn was seen it is followed; while the session is busy
+\* the error is held and busy state polled; only an idle session fails.
 WSendErr ==
     /\ wst = "watch" /\ send = "err"
+    /\ IF rcCh # <<>>
+         THEN /\ send' = "consumed" /\ ReturnSettled(1, FALSE)
+         ELSE IF started \/ Busy
+           THEN /\ send' = IF started THEN "followed" ELSE "failing"
+                /\ UNCHANGED <<wst, code, snap, interrupted, rcCh>>
+           ELSE /\ send' = "consumed" /\ Return(1, FALSE) /\ UNCHANGED rcCh
+    /\ UNCHANGED <<msgCh, permCh, started, Rest>>
+
+WSendFailPoll ==
+    /\ wst = "watch" /\ send = "failing" /\ ~started /\ ~Busy
     /\ send' = "consumed"
-    /\ Return(1, FALSE)
-    /\ UNCHANGED <<msgCh, permCh, rcCh, started, Rest>>
+    /\ ReturnSettled(1, FALSE)
+    /\ UNCHANGED <<msgCh, permCh, started, Rest>>
 
 WSendOk ==
     /\ wst = "watch" /\ send = "ok"
-    /\ send' = "consumed"
+    /\ send' = "delivered"
     /\ UNCHANGED <<msgCh, permCh, rcCh, wst, started, code, snap, interrupted, Rest>>
 
 WClosed ==
@@ -258,7 +285,7 @@ Next ==
     \/ SendStart \/ SubmitT \/ SubmitO \/ SendReply \/ SendFailEarly
     \/ \E t \in Turns : Activate(t) \/ Ask(t) \/ Answer(t) \/ Release(t) \/ Finish(t)
     \/ FireDeadline \/ Signal \/ CloseStream
-    \/ WMsg \/ WPerm \/ WRC \/ WDeadline \/ WSig \/ WSendErr \/ WSendOk \/ WClosed
+    \/ WMsg \/ WPerm \/ WRC \/ WDeadline \/ WSig \/ WSendErr \/ WSendFailPoll \/ WSendOk \/ WClosed
     \/ Interrupt
 
 Spec == Init /\ [][Next]_vars
