@@ -10,7 +10,9 @@
 (*  GStamp    :143-146 dbStamp; non-force with same stamp: unchanged       *)
 (*  GRead     :147-148 PeekSessionsWithArchived                            *)
 (*  Release   backend/stall_guard.go:105-106 deferred release when fn ends *)
-(*  Commit    :154-178 Lock: drop when gen moved, force clears dirty,      *)
+(*  Commit    Lock: drop when gen moved or a later-started read already  *)
+(*            committed (reads/committed tickets, fix for BC-1),           *)
+(*            force clears dirty,                                          *)
 (*            store the new names and stamp                                *)
 (*  LStart    :236 lookupNameIndex begins (detachedEntries)                *)
 (*  LCheck    :240-244, :217-229 staleNameEntries (RLock): unknown, dirty  *)
@@ -34,10 +36,10 @@ Procs == {"P", "K"}
 
 VARIABLES ver, gen, dirty, est, edat, guard,
           rpc, prevOK, prevSt, sgen, rst, rdat, chg,
-          rounds, kpc, katt, ksv, kans, wpc
+          rounds, kpc, katt, ksv, kans, wpc, reads, tk, ctk
 
 vars == <<ver, gen, dirty, est, edat, guard, rpc, prevOK, prevSt, sgen, rst, rdat, chg,
-          rounds, kpc, katt, ksv, kans, wpc>>
+          rounds, kpc, katt, ksv, kans, wpc, reads, tk, ctk>>
 
 TypeOK ==
   /\ ver \in 0..MaxVer
@@ -52,10 +54,11 @@ Init ==
   /\ rdat = [p \in Procs |-> 0] /\ chg = [p \in Procs |-> FALSE]
   /\ rounds = 0 /\ kpc = "idle" /\ katt = 0 /\ ksv = 0 /\ kans = None
   /\ wpc = "idle"
+  /\ reads = 0 /\ tk = [p \in Procs |-> 0] /\ ctk = 0
 
 Force(p) == p = "K"
 KVars == <<kpc, katt, ksv, kans>>
-RVars == <<prevOK, prevSt, sgen, rst, rdat, chg>>
+RVars == <<prevOK, prevSt, sgen, rst, rdat, chg, reads, tk, ctk>>
 
 \* ---- shared refresh (refreshNameDir) ----
 Snap(p) ==
@@ -63,8 +66,9 @@ Snap(p) ==
   /\ prevOK' = [prevOK EXCEPT ![p] = est # None]
   /\ prevSt' = [prevSt EXCEPT ![p] = est]
   /\ sgen' = [sgen EXCEPT ![p] = gen]
+  /\ reads' = reads + 1 /\ tk' = [tk EXCEPT ![p] = reads + 1]
   /\ rpc' = [rpc EXCEPT ![p] = "acq"]
-  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, rst, rdat, chg, rounds, KVars, wpc>>
+  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, rst, rdat, chg, ctk, rounds, KVars, wpc>>
 
 Done(p) == IF p = "K" THEN kpc' = "check" /\ katt' = katt + 1 /\ UNCHANGED <<ksv, kans>>
            ELSE UNCHANGED KVars
@@ -85,13 +89,13 @@ GStamp(p) ==
   /\ IF ~Force(p) /\ prevOK[p] /\ prevSt[p] = ver
      THEN chg' = [chg EXCEPT ![p] = FALSE] /\ rpc' = [rpc EXCEPT ![p] = "rel"]
      ELSE rpc' = [rpc EXCEPT ![p] = "read"] /\ UNCHANGED chg
-  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, prevOK, prevSt, sgen, rdat, rounds, KVars, wpc>>
+  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, prevOK, prevSt, sgen, rdat, reads, tk, ctk, rounds, KVars, wpc>>
 
 GRead(p) ==
   /\ rpc[p] = "read"
   /\ rdat' = [rdat EXCEPT ![p] = ver] /\ chg' = [chg EXCEPT ![p] = TRUE]
   /\ rpc' = [rpc EXCEPT ![p] = "rel"]
-  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, prevOK, prevSt, sgen, rst, rounds, KVars, wpc>>
+  /\ UNCHANGED <<ver, gen, dirty, est, edat, guard, prevOK, prevSt, sgen, rst, reads, tk, ctk, rounds, KVars, wpc>>
 
 Release(p) ==
   /\ rpc[p] = "rel" /\ guard' = "free" /\ rpc' = [rpc EXCEPT ![p] = "commit"]
@@ -99,12 +103,13 @@ Release(p) ==
 
 Commit(p) ==
   /\ rpc[p] = "commit"
-  /\ IF gen # sgen[p]
-     THEN UNCHANGED <<dirty, est, edat>>
-     ELSE /\ dirty' = (IF Force(p) THEN FALSE ELSE dirty)
+  /\ IF gen # sgen[p] \/ ctk > tk[p]
+     THEN UNCHANGED <<dirty, est, edat, ctk>>
+     ELSE /\ ctk' = tk[p]
+          /\ dirty' = (IF Force(p) THEN FALSE ELSE dirty)
           /\ IF chg[p] THEN est' = rst[p] /\ edat' = rdat[p] ELSE UNCHANGED <<est, edat>>
   /\ rpc' = [rpc EXCEPT ![p] = "idle"] /\ Done(p)
-  /\ UNCHANGED <<ver, gen, guard, RVars, rounds, wpc>>
+  /\ UNCHANGED <<ver, gen, guard, prevOK, prevSt, sgen, rst, rdat, chg, reads, tk, rounds, wpc>>
 
 \* ---- periodic pass ----
 PStart ==

@@ -37,6 +37,15 @@ type nameIndex struct {
 	guard stallGuard
 	// refreshMu serializes full refreshes.
 	refreshMu sync.Mutex
+	// reads numbers every directory read in start order, and committed
+	// holds the number of the read whose names are in dirs, so a read
+	// that finishes late never replaces names from one that began after it.
+	reads     uint64
+	committed map[string]uint64
+	// Test seams: beforeCommit runs before a read's names are stored,
+	// beforeMatch before a lookup matches against the index.
+	beforeCommit func(force bool)
+	beforeMatch  func()
 }
 
 type nameDir struct {
@@ -148,6 +157,10 @@ func (b *Backend) refreshNameDir(ctx context.Context, root, dataDir string, forc
 	prev, had := idx.dirs[dd]
 	startGen := idx.gen[dd]
 	idx.mu.RUnlock()
+	idx.mu.Lock()
+	idx.reads++
+	ticket := idx.reads
+	idx.mu.Unlock()
 	r, err := guarded(ctx, &idx.guard, filepath.Clean(dataDir), func(ctx context.Context) (read, error) {
 		stamp := dbStamp(dataDir)
 		if !force && had && prev.stamp == stamp && prev.root == root {
@@ -160,15 +173,23 @@ func (b *Backend) refreshNameDir(ctx context.Context, root, dataDir string, forc
 		slog.Warn("Failed to index session names", "root", root, "error", err)
 		return
 	}
+	if idx.beforeCommit != nil {
+		idx.beforeCommit(force)
+	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-	if idx.gen[dd] != startGen {
-		// Marked dirty mid-read: these names may predate the mark.
+	if idx.gen[dd] != startGen || idx.committed[dd] > ticket {
+		// Marked dirty mid-read, or a later read already committed:
+		// these names may be older than what the index holds.
 		return
 	}
 	if force {
 		delete(idx.dirty, dd)
 	}
+	if idx.committed == nil {
+		idx.committed = make(map[string]uint64)
+	}
+	idx.committed[dd] = ticket
 	if !r.changed {
 		return
 	}
@@ -242,6 +263,9 @@ func (b *Backend) lookupNameIndex(ctx context.Context, addr swarm.Address) []Swa
 		b.refreshNameDirs(ctx, stale, true)
 	}
 
+	if b.names.beforeMatch != nil {
+		b.names.beforeMatch()
+	}
 	var out []SwarmLookupResult
 	b.names.mu.RLock()
 	defer b.names.mu.RUnlock()
