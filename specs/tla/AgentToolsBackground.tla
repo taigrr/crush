@@ -11,8 +11,9 @@
 (*  ToolFinish(c)   tool_cancel.go:256-269 (+ unregister :118-126); a tool *)
 (*                  whose bg is closed backgrounds itself after            *)
 (*                  BackgroundOnRequestAfter (agent/tools/bash.go:371-394) *)
-(*  EnqueueBtw(a)   agent/queue.go:105-123 enqueueCall: append + request-  *)
-(*                  Background, atomic under the dispatch mutex            *)
+(*  EnqueueBtw(a)   agent/queue.go enqueueCall: append + requestBackground *)
+(*                  only when the turn's policy matches (AT-2 fix), atomic *)
+(*                  under the dispatch mutex                               *)
 (*                  (enqueueIfActive :134-143, run.go:186-218)             *)
 (*  PromoteQueue(a) agent/queue.go PromoteNextQueuedToBTW: queue rewritten *)
 (*                  to /btw and requestBackground, both under mu (AT-1    *)
@@ -101,7 +102,9 @@ EnqueueBtw(a) ==
   /\ a \in EnqAsides /\ ppc[a] = "idle"
   /\ ppc' = [ppc EXCEPT ![a] = "done"]
   /\ queued' = queued \cup {a}
-  /\ DoRequest(queued')
+  /\ IF a \in Mismatch
+       THEN UNCHANGED <<bgPending, bgWait, bgClosed, stray>>
+       ELSE DoRequest(queued')
   /\ UNCHANGED <<tstate, folded>>
   /\ UNCHANGED CancelVars /\ UNCHANGED DiagVars
 
