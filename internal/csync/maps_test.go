@@ -811,3 +811,32 @@ func BenchmarkMap_ConcurrentReadWrite(b *testing.B) {
 		}
 	})
 }
+
+// TestMap_GetOrSetNotExactlyOnce pins the documented behaviour that fn is
+// run outside the lock, so two callers racing on an absent key both run fn
+// and get different values; the last Set wins (UtilCsyncGetOrSet).
+func TestMap_GetOrSetNotExactlyOnce(t *testing.T) {
+	t.Parallel()
+
+	m := NewMap[string, int]()
+	inFirst := make(chan struct{})
+	secondDone := make(chan int)
+
+	go func() {
+		<-inFirst
+		secondDone <- m.GetOrSet("key", func() int { return 2 })
+	}()
+
+	var second int
+	first := m.GetOrSet("key", func() int {
+		close(inFirst)
+		second = <-secondDone
+		return 1
+	})
+
+	require.Equal(t, 1, first)
+	require.Equal(t, 2, second, "both callers ran fn")
+	got, ok := m.Get("key")
+	require.True(t, ok)
+	require.Equal(t, 1, got, "last Set wins")
+}
