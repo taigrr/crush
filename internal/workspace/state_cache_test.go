@@ -53,3 +53,60 @@ func TestStateCacheServesStaleAndRefreshesInBackground(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, true, v)
 }
+
+// TestStateCacheRefreshDoesNotClearNewerInvalidate covers WS-3: a
+// refresh whose fetch started before an invalidate() must not store its
+// pre-event value as fresh.
+func TestStateCacheRefreshDoesNotClearNewerInvalidate(t *testing.T) {
+	t.Parallel()
+	refreshed := make(chan struct{})
+	c := &stateCache{afterRefresh: func() { close(refreshed) }}
+	c.set("k", 1)
+	c.invalidate()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	v, ok := c.get("k", func() (any, error) {
+		close(started)
+		<-release
+		return 2, nil
+	})
+	require.True(t, ok)
+	require.Equal(t, 1, v)
+	<-started
+	c.invalidate()
+	close(release)
+	<-refreshed
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.True(t, c.entries["k"].stale, "pre-event fetch was stored as fresh")
+	require.False(t, c.entries["k"].refreshing)
+}
+
+// TestStateCacheRefreshDoesNotOverwriteNewerSet covers the same race
+// against a local set().
+func TestStateCacheRefreshDoesNotOverwriteNewerSet(t *testing.T) {
+	t.Parallel()
+	refreshed := make(chan struct{})
+	c := &stateCache{afterRefresh: func() { close(refreshed) }}
+	c.set("k", 1)
+	c.invalidate()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	_, _ = c.get("k", func() (any, error) {
+		close(started)
+		<-release
+		return 2, nil
+	})
+	<-started
+	c.set("k", 3)
+	close(release)
+	<-refreshed
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Equal(t, 3, c.entries["k"].val, "stale fetch overwrote a newer set")
+	require.False(t, c.entries["k"].stale)
+}
