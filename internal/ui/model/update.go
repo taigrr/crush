@@ -557,21 +557,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.loadWorkspaceOverviews())
 		}
 	case workspaceSwitchedMsg:
-		// Overview roots are qualified relative to the targeted node, so
-		// what was paged in may no longer line up; page in afresh.
-		m.resetBackgroundLoad()
-		// The client re-targeted a new workspace; refresh the cached yolo
-		// indicator from the newly-attached workspace's own skip-requests
-		// flag (fetched alongside the switch itself, off this goroutine)
-		// before doing anything else — each workspace's flag is
-		// independent, so leaving the previous workspace's cached value in
-		// place would show the wrong state (e.g. still "on" after
-		// switching into a workspace that never had yolo enabled).
-		m.setEditorPrompt(msg.yolo)
-		if msg.openPicker {
-			cmds = append(cmds, m.openSessionsDialog())
-		} else {
-			cmds = append(cmds, m.loadSession(msg.sessionID))
+		if cmd := m.handleWorkspaceSwitched(msg); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 	case backfillCountMsg:
 		if msg.err != nil {
