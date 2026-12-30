@@ -3,8 +3,10 @@ package backend
 import (
 	"context"
 
+	"github.com/taigrr/crush/internal/permission"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/pubsub"
+	"github.com/taigrr/crush/internal/question"
 	"github.com/taigrr/crush/internal/sound"
 )
 
@@ -69,16 +71,60 @@ func (b *Backend) startAttentionForwarder(ws *Workspace) {
 	qReqs := ws.Questions.Subscribe(attnCtx)
 	qNotifs := ws.Questions.SubscribeNotifications(attnCtx)
 
+	// A prompt's request is published before its resolution, but the
+	// two arrive on separate channels and select picks among ready ones
+	// at random. So before forwarding a resolution, forward every request
+	// already queued: otherwise a client could see Resolved then Blocked
+	// and keep the session marked pending forever.
+	forwardPermReq := func(ev pubsub.Event[permission.PermissionRequest]) {
+		b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionBlockedPermission)
+		b.playSound(ws, sound.Blocked)
+	}
+	forwardQReq := func(ev pubsub.Event[question.Request]) {
+		b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionBlockedQuestion)
+		b.playSound(ws, sound.Blocked)
+	}
+	drainPermReqs := func() {
+		for {
+			select {
+			case ev, ok := <-permReqs:
+				if !ok {
+					permReqs = nil
+					return
+				}
+				forwardPermReq(ev)
+			default:
+				return
+			}
+		}
+	}
+	drainQReqs := func() {
+		for {
+			select {
+			case ev, ok := <-qReqs:
+				if !ok {
+					qReqs = nil
+					return
+				}
+				forwardQReq(ev)
+			default:
+				return
+			}
+		}
+	}
+
 	ws.attnWG.Go(func() {
 		for {
+			if ws.attnBeforeSelect != nil {
+				ws.attnBeforeSelect()
+			}
 			select {
 			case ev, ok := <-permReqs:
 				if !ok {
 					permReqs = nil
 					break
 				}
-				b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionBlockedPermission)
-				b.playSound(ws, sound.Blocked)
+				forwardPermReq(ev)
 			case ev, ok := <-permNotifs:
 				if !ok {
 					permNotifs = nil
@@ -88,6 +134,7 @@ func (b *Backend) startAttentionForwarder(ws *Workspace) {
 				// initial "opened" notification (neither granted nor
 				// denied) is not a resolution.
 				if ev.Payload.Granted || ev.Payload.Denied {
+					drainPermReqs()
 					b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionResolved)
 				}
 			case ev, ok := <-qReqs:
@@ -95,14 +142,14 @@ func (b *Backend) startAttentionForwarder(ws *Workspace) {
 					qReqs = nil
 					break
 				}
-				b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionBlockedQuestion)
-				b.playSound(ws, sound.Blocked)
+				forwardQReq(ev)
 			case ev, ok := <-qNotifs:
 				if !ok {
 					qNotifs = nil
 					break
 				}
 				if ev.Payload.Answered || ev.Payload.Cancelled {
+					drainQReqs()
 					b.publishAttention(ws, ev.Payload.SessionID, ev.Payload.ToolCallID, proto.AttentionResolved)
 				}
 			}

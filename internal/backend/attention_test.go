@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,4 +115,42 @@ func TestPublishAttention_TagsWorkspace(t *testing.T) {
 	ev := waitAttention(t, sub, "sb", proto.AttentionBusy)
 	require.Equal(t, "ws-b", ev.WorkspaceID)
 	require.Equal(t, "/root/b", ev.WorkspaceRoot)
+}
+
+// TestAttentionForwarder_ResolvedNeverPrecedesBlocked reproduces BC-3:
+// with a prompt's request and its resolution both queued, the forwarder
+// must publish Blocked before Resolved, or a client keeps the session
+// marked pending after the prompt is gone.
+func TestAttentionForwarder_ResolvedNeverPrecedesBlocked(t *testing.T) {
+	t.Parallel()
+	for i := range 50 {
+		b := &Backend{attention: pubsub.NewBroker[proto.AttentionEvent]()}
+		ws := newAttentionTestWorkspace("ws-1", "/root/one")
+		hold := make(chan struct{})
+		var once sync.Once
+		ws.attnBeforeSelect = func() { once.Do(func() { <-hold }) }
+
+		sub := b.AttentionEvents(t.Context())
+		reqs := ws.Permissions.Subscribe(t.Context())
+		b.startAttentionForwarder(ws)
+
+		toolCall := fmt.Sprintf("tc%d", i)
+		go func() {
+			_, _ = ws.Permissions.Request(t.Context(), permission.CreatePermissionRequest{
+				SessionID: "s1", ToolCallID: toolCall, ToolName: "view", Action: "read", Path: "/tmp",
+			})
+		}()
+		req := <-reqs
+		require.True(t, ws.Permissions.Grant(req.Payload))
+		close(hold)
+
+		var kinds []proto.AttentionKind
+		for len(kinds) < 2 {
+			ev := <-sub
+			if ev.Payload.ToolCallID == toolCall {
+				kinds = append(kinds, ev.Payload.Kind)
+			}
+		}
+		require.Equal(t, []proto.AttentionKind{proto.AttentionBlockedPermission, proto.AttentionResolved}, kinds, "iteration %d", i)
+	}
 }
