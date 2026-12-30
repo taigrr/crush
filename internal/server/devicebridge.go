@@ -849,6 +849,17 @@ func (b *deviceBridge) execute(ctx context.Context, d pairing.Device, req bridge
 	if ct := req.contentType(); ct != "" {
 		hreq.Header.Set("Content-Type", ct)
 	}
+	// A request admitted just before its device was revoked (or the node
+	// began stopping) has a dead context: never start its handler, and
+	// forget the key, so no action runs for a revoked device.
+	if ctx.Err() != nil {
+		cancel()
+		forget()
+		if b.ctx.Err() != nil {
+			return fail(unavailable("node is shutting down"))
+		}
+		return fail(newBridgeError(codeDeviceRevoked, "device is revoked or unknown"))
+	}
 	done := make(chan struct{})
 	result := make(chan bridgeResponse, 1)
 	if !b.spawn(func() {
