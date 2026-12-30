@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/taigrr/fantasy"
@@ -68,10 +71,89 @@ func TestTLAToolSandboxAndLimit(t *testing.T) {
 	require.Contains(t, resp.Content, "nothing was proven")
 }
 
-func TestTLAToolBusy(t *testing.T) {
-	require.True(t, tlaMu.TryLock())
-	defer tlaMu.Unlock()
-	resp := runTLA(t, t.TempDir(), TLAParams{Spec: "X.tla"})
+// TestTLAToolWaitsForSlot fills every check slot and confirms a further
+// check waits for one instead of failing, and that a caller cancelled while
+// waiting gets a clear error. Not parallel: it holds the shared slots.
+func TestTLAToolWaitsForSlot(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Counter.tla"), []byte(tlaTestSpec), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Counter.cfg"), []byte("INIT Init\nNEXT Next\nINVARIANT Small\nCHECK_DEADLOCK FALSE\n"), 0o644))
+	for range cap(tlaSlots) {
+		tlaSlots <- struct{}{}
+	}
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		for range cap(tlaSlots) {
+			<-tlaSlots
+		}
+	}
+	defer release()
+
+	tool := NewTLATool(&mockPermissionService{}, func(context.Context) string { return dir })
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), SessionIDContextKey, "s"), 50*time.Millisecond)
+	defer cancel()
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "c", Name: TLAToolName, Input: `{"spec":"Counter"}`})
+	require.NoError(t, err)
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "another TLA+ check")
+	require.Contains(t, resp.Content, "waiting for other TLA+ checks")
+
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() { done <- runTLA(t, dir, TLAParams{Spec: "Counter"}) }()
+	select {
+	case <-done:
+		t.Fatal("check ran while every slot was taken")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	select {
+	case resp := <-done:
+		require.False(t, resp.IsError, resp.Content)
+		require.Contains(t, resp.Content, "status: ")
+	case <-time.After(30 * time.Second):
+		t.Fatal("check never got a slot after release")
+	}
+}
+
+// TestTLAConcurrentChecks runs several real specs from specs/tla at once
+// through goat in one process, so -race catches any state goat shares
+// between checks.
+func TestTLAConcurrentChecks(t *testing.T) {
+	t.Parallel()
+	specDir, err := filepath.Abs(filepath.Join("..", "..", "..", "specs", "tla"))
+	require.NoError(t, err)
+	if _, err := os.Stat(specDir); err != nil {
+		t.Skip("specs/tla not present")
+	}
+	cfgs := []string{
+		"TurnAdmission", "TurnAdmissionFixed", "ShellJobsKillConfirm", "LifecycleHooks",
+		"PermissionRequestPass", "ScheduleFireBurst", "GitSyncSafety", "ClusterPairOffer",
+	}
+	type tlaCase struct{ spec, cfg, want string }
+	var cases []tlaCase
+	for _, cfg := range cfgs {
+		body, err := os.ReadFile(filepath.Join(specDir, cfg+".cfg"))
+		require.NoError(t, err)
+		c := tlaCase{spec: cfg, cfg: cfg, want: "ok"}
+		for line := range strings.SplitSeq(string(body), "\n") {
+			if v, ok := strings.CutPrefix(line, `\* spec: `); ok {
+				c.spec = strings.TrimSpace(v)
+			}
+			if v, ok := strings.CutPrefix(line, `\* expect: `); ok {
+				c.want = map[string]string{"ok": "ok", "safety": "invariant", "liveness": "liveness", "deadlock": "deadlock"}[strings.TrimSpace(v)]
+			}
+		}
+		cases = append(cases, c)
+	}
+	var wg sync.WaitGroup
+	for _, c := range cases {
+		wg.Go(func() {
+			resp := runTLA(t, specDir, TLAParams{Spec: c.spec, Config: c.cfg + ".cfg", NoDeadlock: true, TimeoutSeconds: 120})
+			require.Contains(t, resp.Content, "status: "+c.want, "%s/%s: %s", c.spec, c.cfg, resp.Content)
+		})
+	}
+	wg.Wait()
 }

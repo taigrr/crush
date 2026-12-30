@@ -125,4 +125,5 @@ Use it to compare an implementation's logs with its design.
 - Specs run sandboxed: `IOExec*`, file writes (`IOSerialize`, `Serialize`,
   `JsonSerialize`, `CSVWrite`) and `IOEnv` are unavailable.
 - Integers are 32-bit, as in TLC. PlusCal is not translated; write TLA+.
-- One check at a time per Crush process.
+- Each check runs single-threaded. Several checks run at once, up to one per
+  core; more wait for a slot.
