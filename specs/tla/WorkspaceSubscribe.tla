@@ -100,13 +100,15 @@ LTop ==
   /\ lpc = "top"
   /\ IF stopped
        THEN lpc' = "exit"
-            /\ UNCHANGED <<switchReq, topEp, cancelled, swCtx, stopCtx>>
+            /\ UNCHANGED <<switchReq, topEp, cancelled, swCtx, stopCtx, pulse>>
        ELSE \* Fresh ctx: grabbed cancel funcs now refer to a stale ctx.
             /\ cancelled' = FALSE /\ switchReq' = FALSE /\ topEp' = epoch
+            \* Fixed (WS-2): the pulse is drained under subMu with the flag.
+            /\ pulse' = FALSE
             /\ swCtx' = IF swCtx = "cur" THEN "stale" ELSE swCtx
             /\ stopCtx' = IF stopCtx = "cur" THEN "stale" ELSE stopCtx
             /\ lpc' = "drain"
-  /\ UNCHANGED <<ctx, pulse, pulseEp, epoch, connState, ws, live, nextId,
+  /\ UNCHANGED <<ctx, pulseEp, epoch, connState, ws, live, nextId,
                  stopped, stopPc, swPc, swId, swEp, rePath,
                  reId, drops, restarts, obs, staleWake>>
 
@@ -229,7 +231,10 @@ Sw2 ==
 RS1 ==
   /\ swPc = "rs1" /\ switchReq' = TRUE /\ swCtx' = "cur"
   /\ epoch' = epoch + 1 /\ swEp' = epoch + 1 /\ swPc' = "rs2"
-  /\ UNCHANGED <<lpc, ctx, cancelled, pulse, pulseEp, topEp, connState, ws,
+  \* Fixed (WS-2): requestSwitch pulses under subMu with the flag.
+  /\ IF pulse THEN UNCHANGED <<pulse, pulseEp>>
+     ELSE pulse' = TRUE /\ pulseEp' = epoch + 1
+  /\ UNCHANGED <<lpc, ctx, cancelled, topEp, connState, ws,
                  live, nextId, stopped, stopPc, stopCtx, swId, rePath, reId,
                  drops, restarts, obs, staleWake>>
 
@@ -241,9 +246,7 @@ RS2 ==
 
 RS3 ==
   /\ swPc = "rs3" /\ swPc' = "done"
-  /\ IF pulse THEN UNCHANGED <<pulse, pulseEp>>
-     ELSE pulse' = TRUE /\ pulseEp' = swEp
-  /\ UNCHANGED <<lpc, ctx, cancelled, switchReq, epoch, topEp, connState, ws,
+  /\ UNCHANGED <<pulse, pulseEp, lpc, ctx, cancelled, switchReq, epoch, topEp, connState, ws,
                  live, nextId, stopped, stopPc, stopCtx, swId, swCtx, swEp,
                  rePath, reId, drops, restarts, obs, staleWake>>
 
