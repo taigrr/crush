@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/taigrr/crush/internal/headless"
 	"github.com/taigrr/crush/internal/proto"
 	"github.com/taigrr/crush/internal/pubsub"
 )
@@ -427,4 +428,20 @@ func TestRunStream_NoRunIDFallsBackToSessionID(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, done)
 	require.Equal(t, "DONE", buf.String())
+}
+
+// MCPS-5: the legacy text loop must not exit 0 when the event stream
+// closes before our RunComplete.
+func TestRunStream_StreamClosedBeforeRunCompleteFails(t *testing.T) {
+	t.Parallel()
+
+	s := &runStream{sessionID: "S", runID: "R", out: &bytes.Buffer{}, read: map[string]int{}}
+	events := make(chan any)
+	close(events)
+	noop := func() {}
+	err := s.follow(t.Context(), events, nil, noop, noop, noop)
+	require.Error(t, err)
+	var exitErr *headless.ExitError
+	require.True(t, errors.As(err, &exitErr))
+	require.Equal(t, headless.ExitFailure, exitErr.Code)
 }
