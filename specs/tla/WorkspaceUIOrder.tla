@@ -21,7 +21,7 @@
 (* Abstracted: session list contents, errors (both RPCs succeed), the      *)
 (* subscribe loop (WorkspaceSubscribe), overview refresh.                  *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences
+EXTENDS Naturals, Sequences, FiniteSets
 
 Cmds == {"c1", "c2"}
 Target == [c \in Cmds |-> IF c = "c1" THEN "A" ELSE "B"]
@@ -58,9 +58,22 @@ Emit(c) == pc[c] = "written" /\ pc' = [pc EXCEPT ![c] = "sent"]
            /\ inbox' = Append(inbox, [sess |-> Target[c], yolo |-> Yolo[ws]])
            /\ UNCHANGED <<ws, loaded, loadedFor, yoloShown>> /\ UNCHANGED P2
 
-Handle == inbox # <<>>
-          /\ loaded' = ws /\ loadedFor' = Head(inbox).sess
-          /\ yoloShown' = Head(inbox).yolo /\ inbox' = Tail(inbox)
+\* Fixed (WS-4): switchWorkspaceCmd holds the UI's workspaceSwitcher mutex
+\* across SwitchWorkspace (Create+Write) and stamps the result with the
+\* next generation (sessionsidebar_wiring.go switchWorkspaceCmd), so each
+\* switch is one atomic step; delivery order is still arbitrary.
+Sent == {c \in Cmds : pc[c] = "sent"}
+Switch(c) == pc[c] = "idle" /\ pc' = [pc EXCEPT ![c] = "sent"] /\ ws' = Target[c]
+             /\ inbox' = Append(inbox, [sess |-> Target[c], yolo |-> Yolo[Target[c]],
+                                         gen |-> Cardinality(Sent) + 1])
+             /\ UNCHANGED <<loaded, loadedFor, yoloShown>> /\ UNCHANGED P2
+
+\* handleWorkspaceSwitched drops a result whose gen is not the latest.
+Handle == inbox # <<>> /\ inbox' = Tail(inbox)
+          /\ (IF Head(inbox).gen = Cardinality(Sent)
+                THEN loaded' = ws /\ loadedFor' = Head(inbox).sess
+                     /\ yoloShown' = Head(inbox).yolo
+                ELSE UNCHANGED <<loaded, loadedFor, yoloShown>>)
           /\ UNCHANGED <<ws, pc>> /\ UNCHANGED P2
 
 UIArchive == apc = "idle" /\ ~uiArchived /\ uiArchived' = TRUE
@@ -74,7 +87,7 @@ RpcArchive == apc = "pending" /\ srvArchived' = TRUE /\ apc' = "done"
 RpcUnarchive == upc = "pending" /\ srvArchived' = FALSE /\ upc' = "done"
                 /\ UNCHANGED <<uiArchived, apc, ws, pc, inbox, loaded, loadedFor, yoloShown>>
 
-Next == \/ \E c \in Cmds : Create(c) \/ Write(c) \/ Emit(c)
+Next == \/ \E c \in Cmds : Switch(c)
         \/ Handle \/ UIArchive \/ UIUnarchive \/ RpcArchive \/ RpcUnarchive
 
 Spec == Init /\ [][Next]_vars
