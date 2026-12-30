@@ -82,9 +82,12 @@ UIArchive == apc = "idle" /\ ~uiArchived /\ uiArchived' = TRUE
 UIUnarchive == upc = "idle" /\ uiArchived /\ uiArchived' = FALSE
                /\ upc' = "pending"
                /\ UNCHANGED <<srvArchived, apc, ws, pc, inbox, loaded, loadedFor, yoloShown>>
-RpcArchive == apc = "pending" /\ srvArchived' = TRUE /\ apc' = "done"
+\* Fixed (WS-5): each RPC runs under the dialog's archiveSync lock and
+\* pushes the state the dialog last showed (archiveStateCmd), so the
+\* server gets uiArchived whichever RPC lands last.
+RpcArchive == apc = "pending" /\ srvArchived' = uiArchived /\ apc' = "done"
               /\ UNCHANGED <<uiArchived, upc, ws, pc, inbox, loaded, loadedFor, yoloShown>>
-RpcUnarchive == upc = "pending" /\ srvArchived' = FALSE /\ upc' = "done"
+RpcUnarchive == upc = "pending" /\ srvArchived' = uiArchived /\ upc' = "done"
                 /\ UNCHANGED <<uiArchived, apc, ws, pc, inbox, loaded, loadedFor, yoloShown>>
 
 Next == \/ \E c \in Cmds : Switch(c)
