@@ -13,8 +13,8 @@
 (*              subscribeEventsFn; client/proto.go:118-169 (ctx cancelled  *)
 (*              or unknown id -> error; ErrNotFound for a dead id)         *)
 (*  LReattach1/2 workspace/client_workspace.go:1332-1344, 1591-1618        *)
-(*              (cached() read, CreateWorkspace, w.ws = created, continue  *)
-(*              without consulting switchRequested)                        *)
+(*              (cached() read, CreateWorkspace, w.ws = created unless a  *)
+(*              switch replaced w.ws meanwhile, continue)                  *)
 (*  LConnected  workspace/client_workspace.go:1378-1394 setConnState       *)
 (*  LStreamEnd  workspace/client_workspace.go:1396-1397 consumeEvents      *)
 (*              returns when ctx is cancelled or the stream drops;         *)
@@ -42,7 +42,8 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS MaxDrops, AllowStop, AllowRestart, AllowSwitch, MaxIds
+CONSTANTS MaxDrops, AllowStop, AllowRestart, AllowSwitch, MaxIds,
+          Recorded  \* TRUE: test records sent states (fixed WS-6)
 
 Paths == {"p1", "p2"}
 Ids == 1..MaxIds
@@ -100,13 +101,15 @@ LTop ==
   /\ lpc = "top"
   /\ IF stopped
        THEN lpc' = "exit"
-            /\ UNCHANGED <<switchReq, topEp, cancelled, swCtx, stopCtx>>
+            /\ UNCHANGED <<switchReq, topEp, cancelled, swCtx, stopCtx, pulse>>
        ELSE \* Fresh ctx: grabbed cancel funcs now refer to a stale ctx.
             /\ cancelled' = FALSE /\ switchReq' = FALSE /\ topEp' = epoch
+            \* Fixed (WS-2): the pulse is drained under subMu with the flag.
+            /\ pulse' = FALSE
             /\ swCtx' = IF swCtx = "cur" THEN "stale" ELSE swCtx
             /\ stopCtx' = IF stopCtx = "cur" THEN "stale" ELSE stopCtx
             /\ lpc' = "drain"
-  /\ UNCHANGED <<ctx, pulse, pulseEp, epoch, connState, ws, live, nextId,
+  /\ UNCHANGED <<ctx, pulseEp, epoch, connState, ws, live, nextId,
                  stopped, stopPc, swPc, swId, swEp, rePath,
                  reId, drops, restarts, obs, staleWake>>
 
@@ -145,19 +148,26 @@ LReattachFail ==
                  swId, swCtx, swEp, rePath, reId, drops, restarts, obs,
                  staleWake>>
 
+\* Fixed (WS-1): reattach adopts the re-created workspace only if no
+\* SwitchWorkspace replaced w.ws meanwhile. The Go code compares ids; the
+\* model's only switch changes the path, so comparing paths is the same.
 LReattach2 ==
   /\ lpc = "reattach2"
-  /\ ws' = [path |-> rePath, id |-> reId]
+  /\ ws' = IF ws.path = rePath THEN [path |-> rePath, id |-> reId] ELSE ws
   /\ lpc' = "top"
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp,
                  connState, live, nextId, stopped, stopPc, stopCtx, swPc, swId,
                  swCtx, swEp, rePath, reId, drops, restarts, obs, staleWake>>
 
+\* obs also follows the ConnectionEvents the loop sends (the test's record
+\* callback), see Recorded below.
 LConnected ==
   /\ lpc = "connected" /\ connState' = "connected" /\ lpc' = "consume"
+  /\ obs' = IF ~Recorded THEN obs
+            ELSE CASE obs = "conn" -> "recon" [] obs = "conn2" -> "done" [] OTHER -> obs
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp, ws,
                  live, nextId, stopped, stopPc, stopCtx, swPc, swId, swCtx,
-                 swEp, rePath, reId, drops, restarts, obs, staleWake>>
+                 swEp, rePath, reId, drops, restarts, staleWake>>
 
 \* Stream ends because ctx was cancelled (switch/stop) or it was dropped.
 LStreamEnd ==
@@ -181,9 +191,11 @@ LPrep ==
      ELSE /\ connState' = IF connState = "connecting" THEN "connecting"
                           ELSE "reconnecting"
           /\ lpc' = "backoff"
+  /\ obs' = IF Recorded /\ ~stopped /\ ~switchReq /\ connState # "connecting" /\ obs = "recon"
+            THEN "conn2" ELSE obs
   /\ UNCHANGED <<ctx, cancelled, switchReq, pulse, pulseEp, epoch, topEp, ws,
                  live, nextId, stopped, stopPc, stopCtx, swPc, swId, swCtx,
-                 swEp, rePath, reId, drops, restarts, obs, staleWake>>
+                 swEp, rePath, reId, drops, restarts, staleWake>>
 
 LBackoffTimer ==
   /\ lpc = "backoff" /\ lpc' = "top"
@@ -226,7 +238,10 @@ Sw2 ==
 RS1 ==
   /\ swPc = "rs1" /\ switchReq' = TRUE /\ swCtx' = "cur"
   /\ epoch' = epoch + 1 /\ swEp' = epoch + 1 /\ swPc' = "rs2"
-  /\ UNCHANGED <<lpc, ctx, cancelled, pulse, pulseEp, topEp, connState, ws,
+  \* Fixed (WS-2): requestSwitch pulses under subMu with the flag.
+  /\ IF pulse THEN UNCHANGED <<pulse, pulseEp>>
+     ELSE pulse' = TRUE /\ pulseEp' = epoch + 1
+  /\ UNCHANGED <<lpc, ctx, cancelled, topEp, connState, ws,
                  live, nextId, stopped, stopPc, stopCtx, swId, rePath, reId,
                  drops, restarts, obs, staleWake>>
 
@@ -238,9 +253,7 @@ RS2 ==
 
 RS3 ==
   /\ swPc = "rs3" /\ swPc' = "done"
-  /\ IF pulse THEN UNCHANGED <<pulse, pulseEp>>
-     ELSE pulse' = TRUE /\ pulseEp' = swEp
-  /\ UNCHANGED <<lpc, ctx, cancelled, switchReq, epoch, topEp, connState, ws,
+  /\ UNCHANGED <<pulse, pulseEp, lpc, ctx, cancelled, switchReq, epoch, topEp, connState, ws,
                  live, nextId, stopped, stopPc, stopCtx, swId, swCtx, swEp,
                  rePath, reId, drops, restarts, obs, staleWake>>
 
@@ -298,6 +311,13 @@ Spec == Init /\ [][Next]_vars
 TestNext == LoopStep \/ TestDrop \/ Poll
 TestSpec == Init /\ [][TestNext]_vars
             /\ WF_vars(LoopStep) /\ WF_vars(TestDrop) /\ WF_vars(Poll)
+
+\* Fixed test (WS-6): the test asserts on the ConnectionEvents its send
+\* callback recorded (obs advanced by LConnected/LPrep) instead of polling,
+\* so no sample can miss the short Reconnecting window.
+RecordedNext == LoopStep \/ TestDrop
+RecordedSpec == Init /\ [][RecordedNext]_vars
+                /\ WF_vars(LoopStep) /\ WF_vars(TestDrop)
 
 TypeOK ==
   /\ connState \in {"connecting", "connected", "reconnecting"}

@@ -117,6 +117,16 @@ type ClientWorkspace struct {
 	// progression (e.g. that a switch resets it to the base delay).
 	backoffObserver func(time.Duration)
 
+	// afterReattachCreate, when non-nil, runs in reattach after the
+	// server re-created the workspace and before the client adopts it,
+	// so tests can race a SwitchWorkspace into that window.
+	afterReattachCreate func()
+
+	// afterSwitchCancel, when non-nil, runs in requestSwitch after the
+	// live stream was cancelled, so tests can let the loop consume the
+	// switch before requestSwitch returns.
+	afterSwitchCancel func()
+
 	// worktrees caches each session's active worktree (nil meaning
 	// "checked, none") so WorkingDir and the header/sidebar, which ask on
 	// every render, do not make an HTTP round-trip each time. It is keyed
@@ -1317,14 +1327,15 @@ func (w *ClientWorkspace) subscribeLoop(send func(tea.Msg)) {
 		}
 		w.subCancel = cancel
 		w.switchRequested = false
-		w.subMu.Unlock()
-
 		// Drain any pending switch pulse so it only ever aborts the
 		// backoff sleep that follows the switch, not a later one.
+		// requestSwitch pulses under subMu too, so a switch is either
+		// consumed here with its pulse or lands wholly after.
 		select {
 		case <-w.reconnectNow:
 		default:
 		}
+		w.subMu.Unlock()
 
 		wsID := w.workspaceID()
 		evc, err := w.subscribeEventsFn(ctx, wsID)
@@ -1608,7 +1619,16 @@ func (w *ClientWorkspace) reattach(ctx context.Context) error {
 	if created.Config != nil {
 		created.Config.SetupAgents()
 	}
+	if w.afterReattachCreate != nil {
+		w.afterReattachCreate()
+	}
 	w.mu.Lock()
+	if w.ws.ID != cur.ID {
+		// A SwitchWorkspace landed while the re-create was in flight;
+		// it is newer, so keep it and let the loop connect to it.
+		w.mu.Unlock()
+		return nil
+	}
 	w.ws = *created
 	w.worktrees = nil
 	w.worktreesEnabledAt = time.Time{}
@@ -1628,13 +1648,16 @@ func (w *ClientWorkspace) requestSwitch() {
 	w.subMu.Lock()
 	w.switchRequested = true
 	cancel := w.subCancel
+	select {
+	case w.reconnectNow <- struct{}{}:
+	default:
+	}
 	w.subMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	select {
-	case w.reconnectNow <- struct{}{}:
-	default:
+	if w.afterSwitchCancel != nil {
+		w.afterSwitchCancel()
 	}
 }
 

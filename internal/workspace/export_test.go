@@ -75,3 +75,16 @@ func (w *ClientWorkspace) RequestSwitchForTest() {
 func (w *ClientWorkspace) SetBackoffObserverForTest(fn func(time.Duration)) {
 	w.backoffObserver = fn
 }
+
+// SetAfterReattachCreateForTest installs a hook run inside reattach
+// between the server re-creating the workspace and the client adopting
+// it.
+func (w *ClientWorkspace) SetAfterReattachCreateForTest(fn func()) {
+	w.afterReattachCreate = fn
+}
+
+// SetAfterSwitchCancelForTest installs a hook run inside requestSwitch
+// right after it cancelled the live stream.
+func (w *ClientWorkspace) SetAfterSwitchCancelForTest(fn func()) {
+	w.afterSwitchCancel = fn
+}

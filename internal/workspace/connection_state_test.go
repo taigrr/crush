@@ -601,3 +601,41 @@ func TestConnectionState_DropDuringSwitchDoesNotFlashReconnecting(t *testing.T) 
 		t.Fatal("subscribeLoop did not exit after Shutdown")
 	}
 }
+
+// TestRequestSwitch_NoLeftoverPulseAfterLoopConsumedSwitch covers WS-2:
+// if the loop consumes the switch (stream cancelled, loop back at the
+// top and resubscribed) before requestSwitch pulses reconnectNow, the
+// pulse must not linger and cut a later, unrelated backoff short.
+func TestRequestSwitch_NoLeftoverPulseAfterLoopConsumedSwitch(t *testing.T) {
+	t.Parallel()
+	w := newTestClientWorkspace()
+	w.SetReconnectDelayForTest(time.Hour)
+
+	subscribed := make(chan struct{}, 4)
+	w.SetSubscribeEventsFnForTest(func(ctx context.Context, _ string) (<-chan any, error) {
+		ch := make(chan any)
+		go func() {
+			<-ctx.Done()
+			close(ch)
+		}()
+		subscribed <- struct{}{}
+		return ch, nil
+	})
+	w.SetAfterSwitchCancelForTest(func() {
+		// Let the loop consume the switch and resubscribe first.
+		<-subscribed
+	})
+
+	done := make(chan struct{})
+	go func() {
+		w.SubscribeLoopForTest(func(tea.Msg) {})
+		close(done)
+	}()
+	<-subscribed
+
+	w.RequestSwitchForTest()
+	require.Empty(t, w.reconnectNow, "switch pulse outlived the switch it was for")
+
+	w.StopSubscribeLoopForTest()
+	<-done
+}
