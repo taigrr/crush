@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/taigrr/fantasy"
@@ -295,47 +294,17 @@ func (c *coordinator) reviewTool(ctx context.Context) (fantasy.AgentTool, error)
 				change = change[:cut] + "\n\n[... change truncated; review the largest/most relevant subset in a follow-up call ...]"
 			}
 
-			// Run reviewers in parallel. Each reviewer is independent: a
-			// failure in one must not cancel the others or discard their
-			// completed reports, so we collect per-reviewer outcomes
-			// rather than using errgroup's fail-fast cancellation.
-			results := make([]string, reviewerCount)
-			failures := make([]bool, reviewerCount)
-			var wg sync.WaitGroup
-			for i := range reviewerCount {
-				wg.Go(func() {
-					resp, err := c.runSubAgent(ctx, subAgentParams{
-						Agent:            agent,
-						SessionID:        sessionID,
-						AgentMessageID:   agentMessageID,
-						ToolCallID:       reviewSubToolCallID(call.ID, i),
-						Prompt:           buildReviewPrompt(params, change, i),
-						SessionTitle:     fmt.Sprintf("Adversarial Review %d", i+1),
-						Model:            model,
-						UseWorkerDefault: true,
-					})
-					switch {
-					case err != nil:
-						results[i] = fmt.Sprintf("_Reviewer failed: %s_", err)
-						failures[i] = true
-					case resp.IsError:
-						results[i] = fmt.Sprintf("_Reviewer failed: %s_", resp.Content)
-						failures[i] = true
-					default:
-						results[i] = resp.Content
-					}
-				})
-			}
-			wg.Wait()
-
-			// Only fail the whole call if every reviewer failed.
-			allFailed := true
-			for _, f := range failures {
-				if !f {
-					allFailed = false
-					break
-				}
-			}
+			idle, total := c.cfg.Config().Options.ReviewerTimeouts()
+			results, allFailed := c.runReviewers(ctx, reviewRun{
+				Agent:          agent,
+				SessionID:      sessionID,
+				AgentMessageID: agentMessageID,
+				ToolCallID:     call.ID,
+				Prompt:         func(i int) string { return buildReviewPrompt(params, change, i) },
+				Model:          model,
+				IdleTimeout:    idle,
+				Timeout:        total,
+			})
 			if allFailed {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf(
 					"All reviewers failed. First error: %s", strings.TrimSpace(results[0]),

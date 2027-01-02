@@ -687,6 +687,24 @@
             "6h",
             "0"
           ]
+        },
+        "reviewer_idle_timeout": {
+          "type": "string",
+          "description": "Cancel a review tool reviewer that shows no activity (no streamed output, tool start or finish) for this long, including while a tool call hangs. Go duration; 0 disables it.",
+          "default": "10m",
+          "examples": [
+            "5m",
+            "0"
+          ]
+        },
+        "reviewer_timeout": {
+          "type": "string",
+          "description": "Overall run-time cap for each review tool reviewer. Go duration; 0 disables it.",
+          "default": "30m",
+          "examples": [
+            "1h",
+            "0"
+          ]
         }
       },
       "additionalProperties": false,
