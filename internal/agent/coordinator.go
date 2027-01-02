@@ -2236,8 +2236,12 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err)), nil
 	}
 
-	// Update parent session cost
-	if err := c.updateParentSessionCost(ctx, session.ID, params.SessionID); err != nil {
+	// Update parent session cost. The sub-agent already finished, so a
+	// parent cancellation arriving now must not turn its report into a
+	// failure: detach from cancellation but keep the work bounded.
+	costCtx, cancelCost := context.WithTimeout(context.WithoutCancel(ctx), reviewerBookkeepingTimeout)
+	defer cancelCost()
+	if err := c.updateParentSessionCost(costCtx, session.ID, params.SessionID); err != nil {
 		return fantasy.ToolResponse{}, err
 	}
 

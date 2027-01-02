@@ -473,8 +473,10 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.Cmd {
 	var cmds []tea.Cmd
 
-	// Only process messages with tool calls or results.
-	if len(event.Payload.ToolCalls()) == 0 && len(event.Payload.ToolResults()) == 0 {
+	// Only assistant messages (streamed output, tool calls) and tool
+	// results matter: they drive nested tools and reviewer activity.
+	hasTools := len(event.Payload.ToolCalls()) > 0 || len(event.Payload.ToolResults()) > 0
+	if !hasTools && event.Payload.Role != message.Assistant {
 		return nil
 	}
 
@@ -490,6 +492,22 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 	// map back to the single parent review tool call.
 	reviewerGroup, isReviewer := agent.ReviewerIndexFromToolCallID(toolCallID)
 	toolCallID = agent.StripReviewSuffix(toolCallID)
+
+	// Every reviewer event, streamed text included, counts as activity
+	// for the reviewer's live status line.
+	if isReviewer {
+		if item := m.chat.MessageItem(toolCallID); item != nil {
+			if tracker, ok := item.(chat.ReviewerActivityTracker); ok {
+				tool, outcome := reviewerEventSummary(event.Payload)
+				tracker.RecordReviewerActivity(reviewerGroup, time.Now(), tool, outcome)
+			}
+		}
+	}
+
+	// Only process messages with tool calls or results.
+	if !hasTools {
+		return nil
+	}
 
 	// Find the parent agent tool item.
 	var agentItem chat.NestedToolContainer
@@ -569,4 +587,25 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 	}
 
 	return tea.Sequence(cmds...)
+}
+
+// reviewerEventSummary returns the latest tool a reviewer's message
+// called and, when the message ends the reviewer's run, its outcome.
+func reviewerEventSummary(msg message.Message) (tool, outcome string) {
+	if calls := msg.ToolCalls(); len(calls) > 0 {
+		tool = calls[len(calls)-1].Name
+	}
+	if msg.Role != message.Assistant || !msg.IsFinished() {
+		return tool, ""
+	}
+	switch msg.FinishReason() {
+	case message.FinishReasonToolUse:
+		return tool, ""
+	case message.FinishReasonEndTurn, message.FinishReasonMaxTokens:
+		return tool, "done"
+	case message.FinishReasonCanceled:
+		return tool, "cancelled"
+	default:
+		return tool, "failed"
+	}
 }

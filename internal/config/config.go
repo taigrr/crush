@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -383,6 +384,41 @@ type Options struct {
 	// BackgroundJobMaxDuration caps the wall-clock time of a background
 	// bash job (Go duration). "0" disables the cap.
 	BackgroundJobMaxDuration string `json:"background_job_max_duration,omitempty" jsonschema:"description=Wall-clock cap for background bash jobs as a Go duration; the job and its whole process tree are killed when it is reached. 0 disables the cap.,default=24h,example=6h,example=0"`
+	// ReviewerIdleTimeout cancels a review tool reviewer that makes no
+	// progress (Go duration). "0" disables it.
+	ReviewerIdleTimeout string `json:"reviewer_idle_timeout,omitempty" jsonschema:"description=Cancel a review tool reviewer that shows no activity (no streamed output\\, tool start or finish) for this long\\, including while a tool call hangs. Go duration; 0 disables it.,default=10m,example=5m,example=0"`
+	// ReviewerTimeout caps the total run time of each review tool
+	// reviewer (Go duration). "0" disables it.
+	ReviewerTimeout string `json:"reviewer_timeout,omitempty" jsonschema:"description=Overall run-time cap for each review tool reviewer. Go duration; 0 disables it.,default=30m,example=1h,example=0"`
+}
+
+// Default reviewer deadlines for the review tool.
+const (
+	DefaultReviewerIdleTimeout = 10 * time.Minute
+	DefaultReviewerTimeout     = 30 * time.Minute
+)
+
+// ReviewerTimeouts returns the review tool's per-reviewer idle timeout
+// and overall cap. Zero means disabled; unset or invalid values fall
+// back to the defaults.
+func (o *Options) ReviewerTimeouts() (idle, total time.Duration) {
+	idle, total = DefaultReviewerIdleTimeout, DefaultReviewerTimeout
+	if o == nil {
+		return idle, total
+	}
+	parse := func(name, value string, fallback time.Duration) time.Duration {
+		if value == "" {
+			return fallback
+		}
+		d, err := time.ParseDuration(value)
+		if err != nil || d < 0 {
+			slog.Warn("Invalid reviewer timeout; using default", "option", name, "value", value, "error", err)
+			return fallback
+		}
+		return d
+	}
+	return parse("reviewer_idle_timeout", o.ReviewerIdleTimeout, idle),
+		parse("reviewer_timeout", o.ReviewerTimeout, total)
 }
 
 // VoiceOptions configures the realtime voice credentials Crush mints for

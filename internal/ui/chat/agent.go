@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/tree"
@@ -382,6 +383,32 @@ type ReviewToolMessageItem struct {
 
 	// groups[i] holds the nested tool calls made by reviewer i.
 	groups [][]ToolMessageItem
+
+	// activity[i] is reviewer i's live status, derived from its child
+	// session's message events.
+	activity []reviewerActivity
+
+	// now is the clock used for elapsed and idle durations. Tests
+	// replace it.
+	now func() time.Time
+}
+
+// reviewerActivity is the live status of one reviewer sub-agent.
+type reviewerActivity struct {
+	started  time.Time
+	last     time.Time
+	lastTool string
+	ended    time.Time
+	outcome  string
+}
+
+// ReviewerActivityTracker is implemented by containers that show a live
+// status line per reviewer.
+type ReviewerActivityTracker interface {
+	// RecordReviewerActivity notes that reviewer g did something at at.
+	// tool is the name of the latest tool it called, if any. A non-empty
+	// outcome (e.g. "done") marks the reviewer as finished.
+	RecordReviewerActivity(g int, at time.Time, tool, outcome string)
 }
 
 var (
@@ -397,7 +424,7 @@ func NewReviewToolMessageItem(
 	result *message.ToolResult,
 	canceled bool,
 ) *ReviewToolMessageItem {
-	t := &ReviewToolMessageItem{}
+	t := &ReviewToolMessageItem{now: time.Now}
 	t.baseToolMessageItem = newBaseToolMessageItem(sty, toolCall, result, &ReviewToolRenderContext{review: t}, canceled)
 	// Keep spinning until the tool call is finished.
 	t.spinningFunc = func(state SpinningState) bool {
@@ -480,6 +507,74 @@ func (a *ReviewToolMessageItem) GroupCount() int {
 	return len(a.groups)
 }
 
+// RecordReviewerActivity implements [ReviewerActivityTracker].
+func (a *ReviewToolMessageItem) RecordReviewerActivity(g int, at time.Time, tool, outcome string) {
+	if g < 0 {
+		return
+	}
+	for len(a.groups) <= g {
+		a.groups = append(a.groups, nil)
+	}
+	for len(a.activity) <= g {
+		a.activity = append(a.activity, reviewerActivity{})
+	}
+	act := &a.activity[g]
+	if act.started.IsZero() {
+		act.started = at
+	}
+	act.last = at
+	if tool != "" {
+		act.lastTool = tool
+	}
+	if outcome != "" && act.outcome == "" {
+		act.outcome = outcome
+		act.ended = at
+	}
+	a.clearCache()
+	a.Bump()
+}
+
+// reviewerStatus renders reviewer g's label and live status, e.g.
+// "Reviewer 1 · running 4m12s · 23 tool calls · last: grep 18s ago".
+func (a *ReviewToolMessageItem) reviewerStatus(g int, finished bool) string {
+	label := fmt.Sprintf("Reviewer %d", g+1)
+	if g >= len(a.activity) || a.activity[g].started.IsZero() {
+		if finished {
+			return label
+		}
+		return label + " · starting"
+	}
+	act := a.activity[g]
+	calls := len(a.NestedToolsForGroup(g))
+	callWord := "tool calls"
+	if calls == 1 {
+		callWord = "tool call"
+	}
+	if act.outcome != "" {
+		return fmt.Sprintf("%s · %s · %s · %d %s", label, act.outcome,
+			formatReviewerDuration(act.ended.Sub(act.started)), calls, callWord)
+	}
+	if finished {
+		return fmt.Sprintf("%s · %d %s", label, calls, callWord)
+	}
+	now := a.now()
+	last := "last activity"
+	if act.lastTool != "" {
+		last = "last: " + prettifyToolName(act.lastTool)
+	}
+	return fmt.Sprintf("%s · running %s · %d %s · %s %s ago", label,
+		formatReviewerDuration(now.Sub(act.started)), calls, callWord,
+		last, formatReviewerDuration(now.Sub(act.last)))
+}
+
+// formatReviewerDuration renders d to whole seconds, e.g. "4m12s".
+func formatReviewerDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	return d.Truncate(time.Second).String()
+}
+
 // ReviewToolRenderContext renders review tool messages.
 type ReviewToolRenderContext struct {
 	review *ReviewToolMessageItem
@@ -529,8 +624,9 @@ func (r *ReviewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts
 	// One sub-tree per reviewer group, so N reviewers render as N
 	// independent branches.
 	childTools := tree.Root(header)
+	finished := opts.HasResult() || opts.IsCanceled()
 	for i, group := range r.review.groups {
-		reviewerLabel := sty.Tool.AgentPrompt.Render(fmt.Sprintf("Reviewer %d", i+1))
+		reviewerLabel := sty.Tool.AgentPrompt.Render(r.review.reviewerStatus(i, finished))
 		reviewerNode := tree.Root(reviewerLabel)
 		for _, nestedTool := range group {
 			reviewerNode.Child(nestedTool.Render(remainingWidth - 2))
